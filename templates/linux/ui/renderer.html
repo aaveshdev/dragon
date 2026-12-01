@@ -96,6 +96,8 @@ function showErr(msg){
   b.textContent = String(msg).slice(0, 4000);
   b.style.display = 'block';
 }
+window.addEventListener('error', (e)=>{ showErr('Renderer error: '+(e && e.message ? e.message : e)); });
+window.addEventListener('unhandledrejection', (e)=>{ showErr('Renderer error: '+(e && e.reason ? e.reason : e)); });
 function toast(msg){
   if(!msg) return;
   const t = el('div','toast');

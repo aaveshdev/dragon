@@ -326,6 +326,11 @@ DragonRendererGtk* dragon_renderer_new(
 
     WebKitWebContext* wctx = webkit_web_context_get_default();
     webkit_web_context_register_uri_scheme(wctx, "dragon", on_dragon_uri_scheme, r, NULL);
+    WebKitSecurityManager* sm = webkit_web_context_get_security_manager(wctx);
+    if (sm) {
+        webkit_security_manager_register_uri_scheme_as_secure(sm, "dragon");
+        webkit_security_manager_register_uri_scheme_as_cors_enabled(sm, "dragon");
+    }
 
     WebKitUserContentManager* ucm = webkit_user_content_manager_new();
     webkit_user_content_manager_register_script_message_handler(ucm, "dragon");
@@ -336,7 +341,9 @@ DragonRendererGtk* dragon_renderer_new(
 
     WebKitSettings* settings = webkit_web_view_get_settings(r->webview);
     webkit_settings_set_enable_smooth_scrolling(settings, TRUE);
-    webkit_settings_set_enable_developer_extras(settings, getenv("DRAGON_INSPECTOR") != NULL);
+    gboolean inspector = (getenv("DRAGON_INSPECTOR") != NULL);
+    webkit_settings_set_enable_developer_extras(settings, inspector);
+    webkit_settings_set_enable_write_console_messages_to_stdout(settings, inspector);
 
     g_signal_connect(r->webview, "decide-policy", G_CALLBACK(on_decide_policy), r);
     g_signal_connect(r->webview, "context-menu", G_CALLBACK(on_context_menu), r);

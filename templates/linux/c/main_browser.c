@@ -262,7 +262,7 @@ typedef struct ReplyNode {
 } ReplyNode;
 
 static char              g_token[64];
-static char              g_resources_dir[PATH_MAX];
+static char              g_resources_dir[PATH_MAX + 32];
 static char              g_docs_dir[PATH_MAX];
 static volatile sig_atomic_t g_should_exit = 0;
 static pid_t             g_browser_pid = -1;
@@ -970,7 +970,7 @@ static void handle_client(int fd) {
     }
 
     if (strcmp(method, "GET") == 0 && strcmp(target, "/icons.ttf") == 0) {
-        char p[PATH_MAX];
+        char p[PATH_MAX + 96];
         snprintf(p, sizeof(p), "%s/MaterialIcons-Regular.ttf", g_resources_dir);
         send_file(fd, p);
         free(req);
@@ -982,7 +982,7 @@ static void handle_client(int fd) {
         if (strstr(rel, "..")) {
             send_response(fd, 403, "Forbidden", "text/plain", "forbidden", 9);
         } else {
-            char p[PATH_MAX];
+            char p[PATH_MAX * 2 + 64];
             snprintf(p, sizeof(p), "%s/assets/%s", g_resources_dir, rel);
             send_file(fd, p);
         }
@@ -999,7 +999,7 @@ static void handle_client(int fd) {
     drain_pending_replies_and_calls();
 
     if (strcmp(method, "GET") == 0 && (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0)) {
-        char p[PATH_MAX];
+        char p[PATH_MAX + 96];
         snprintf(p, sizeof(p), "%s/renderer.html", g_resources_dir);
         send_file(fd, p);
     } else if (strcmp(method, "GET") == 0 && strcmp(target, "/file") == 0) {
