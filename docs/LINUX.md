@@ -56,6 +56,7 @@ linux/
   src/
     dragon_app.h              C ABI header for libdragon_app.so
     dragon_app_info.h         generated: app name, window title, initial width/height
+    dragon_json.h             zero-dependency JSON parser for host and platform channels
     dragon_plugin.h           C plugin interface for Linux packages
     dragon_plugins.c          generated: plugin factory registry
     dragon_host_gtk.{h,c}     GTK3 single-thread C ABI host & tick loop

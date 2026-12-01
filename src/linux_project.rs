@@ -5,6 +5,7 @@ use std::process::Command;
 
 const C_FILES: &[(&str, &str)] = &[
     ("dragon_plugin.h", include_str!("../templates/linux/c/dragon_plugin.h")),
+    ("dragon_json.h", include_str!("../templates/linux/c/dragon_json.h")),
     ("dragon_host_gtk.h", include_str!("../templates/linux/c/dragon_host_gtk.h")),
     ("dragon_host_gtk.c", include_str!("../templates/linux/c/dragon_host_gtk.c")),
     ("dragon_platform_gtk.h", include_str!("../templates/linux/c/dragon_platform_gtk.h")),

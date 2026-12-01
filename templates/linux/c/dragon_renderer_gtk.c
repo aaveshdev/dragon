@@ -1,5 +1,6 @@
 #include "dragon_renderer_gtk.h"
 #include "dragon_host_gtk.h"
+#include "dragon_json.h"
 
 #include <jsc/jsc.h>
 #include <webkit2/webkit2.h>
@@ -11,7 +12,6 @@ struct DragonRendererGtk {
     GtkWindow*      window;
     WebKitWebView*  webview;
     DragonHostGtk*  host;
-    JSCContext*     jsc;
     char*           resources_dir;
     gboolean        page_ready;
 };
@@ -196,53 +196,41 @@ static void on_script_message(WebKitUserContentManager* ucm, WebKitJavascriptRes
     char* json = jsc_value_to_string(js_val);
     if (!json) return;
 
-    JSCValue* msg = jsc_value_new_from_json(r->jsc, json);
-    g_free(json);
-    if (!msg || !jsc_value_is_object(msg)) {
-        if (msg) g_object_unref(msg);
-        return;
-    }
-
-    JSCValue* tv = jsc_value_object_get_property(msg, "type");
-    char* type = (tv && jsc_value_is_string(tv)) ? jsc_value_to_string(tv) : NULL;
-    if (tv) g_object_unref(tv);
-
+    char* type = dgn_json_get_string(json, "type");
     if (type) {
         if (strcmp(type, "ready") == 0) {
             r->page_ready = TRUE;
-            JSCValue* mv = jsc_value_object_get_property(msg, "media");
-            char* mjson = (mv && jsc_value_is_object(mv)) ? jsc_value_to_json(mv, 0) : NULL;
-            if (mv) g_object_unref(mv);
-            if (!mjson) {
+            char* mjson = dgn_json_get_raw(json, "media");
+            if (!mjson || mjson[0] != '{') {
+                free(mjson);
                 int w = 960, h = 680;
                 gtk_window_get_size(r->window, &w, &h);
                 int scale = gtk_widget_get_scale_factor(GTK_WIDGET(r->window));
-                mjson = g_strdup_printf(
+                char* fallback = g_strdup_printf(
                     "{\"width\":%d,\"height\":%d,\"pixelRatio\":%d,\"top\":0,\"bottom\":0,\"left\":0,\"right\":0,\"keyboard\":0,\"brightness\":\"%s\",\"textScale\":1.0,\"locale\":\"en_US\"}",
                     w, h, scale > 0 ? scale : 1, detect_dark_theme() ? "dark" : "light"
                 );
+                dragon_host_start(r->host, fallback);
+                g_free(fallback);
+            } else {
+                dragon_host_start(r->host, mjson);
+                free(mjson);
             }
-            dragon_host_start(r->host, mjson);
-            g_free(mjson);
         } else if (strcmp(type, "event") == 0) {
-            JSCValue* pv = jsc_value_object_get_property(msg, "payload");
-            char* payload = (pv && jsc_value_is_string(pv)) ? jsc_value_to_string(pv) : NULL;
-            if (pv) g_object_unref(pv);
+            char* payload = dgn_json_get_string(json, "payload");
             if (payload) dragon_host_event(r->host, payload);
-            g_free(payload);
+            free(payload);
         } else if (strcmp(type, "back") == 0) {
             dragon_host_back(r->host);
         } else if (strcmp(type, "media") == 0) {
-            JSCValue* mv = jsc_value_object_get_property(msg, "media");
-            char* mjson = (mv && jsc_value_is_object(mv)) ? jsc_value_to_json(mv, 0) : NULL;
-            if (mv) g_object_unref(mv);
-            if (mjson) dragon_host_set_media(r->host, mjson);
-            g_free(mjson);
+            char* mjson = dgn_json_get_raw(json, "media");
+            if (mjson && mjson[0] == '{') dragon_host_set_media(r->host, mjson);
+            free(mjson);
         }
-        g_free(type);
+        free(type);
     }
 
-    g_object_unref(msg);
+    g_free(json);
 }
 
 static gboolean on_decide_policy(
@@ -315,7 +303,6 @@ DragonRendererGtk* dragon_renderer_new(
 ) {
     DragonRendererGtk* r = g_new0(DragonRendererGtk, 1);
     r->resources_dir = g_strdup(resources_dir ? resources_dir : "resources");
-    r->jsc = jsc_context_new();
 
     r->window = GTK_WINDOW(gtk_window_new(GTK_WINDOW_TOPLEVEL));
     gtk_window_set_title(r->window, title && *title ? title : "Dragon App");
@@ -364,7 +351,6 @@ void dragon_renderer_show(DragonRendererGtk* r) {
 void dragon_renderer_free(DragonRendererGtk* r) {
     if (!r) return;
     dragon_host_free(r->host);
-    if (r->jsc) g_object_unref(r->jsc);
     g_free(r->resources_dir);
     g_free(r);
 }

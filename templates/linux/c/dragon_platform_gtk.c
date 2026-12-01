@@ -1,7 +1,7 @@
 #include "dragon_platform_gtk.h"
+#include "dragon_json.h"
 #include "dragon_plugin.h"
 
-#include <jsc/jsc.h>
 #include <libsoup/soup.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +15,6 @@ struct DragonPlatformGtk {
     DragonHostGtk*     host;
     GtkWindow*         window;
     char*              docs_dir;
-    JSCContext*        jsc;
     SoupSession*       soup;
     DragonLinuxPlugin* plugins[MAX_LINUX_PLUGINS];
     int                plugin_count;
@@ -47,39 +46,6 @@ static char* json_quote(const char* s) {
     return g_string_free(out, FALSE);
 }
 
-static char* jsc_str_prop(JSCValue* obj, const char* key) {
-    if (!obj || !jsc_value_is_object(obj)) return NULL;
-    JSCValue* v = jsc_value_object_get_property(obj, key);
-    char* out = NULL;
-    if (v && jsc_value_is_string(v)) {
-        out = jsc_value_to_string(v);
-    }
-    if (v) g_object_unref(v);
-    return out;
-}
-
-static gboolean jsc_bool_prop(JSCValue* obj, const char* key, gboolean def) {
-    if (!obj || !jsc_value_is_object(obj)) return def;
-    JSCValue* v = jsc_value_object_get_property(obj, key);
-    gboolean out = def;
-    if (v && jsc_value_is_boolean(v)) {
-        out = jsc_value_to_boolean(v);
-    }
-    if (v) g_object_unref(v);
-    return out;
-}
-
-static int jsc_int_prop(JSCValue* obj, const char* key, int def) {
-    if (!obj || !jsc_value_is_object(obj)) return def;
-    JSCValue* v = jsc_value_object_get_property(obj, key);
-    int out = def;
-    if (v && jsc_value_is_number(v)) {
-        out = jsc_value_to_int32(v);
-    }
-    if (v) g_object_unref(v);
-    return out;
-}
-
 static void plugin_reply_bridge(void* ud, const char* id, const char* result_json) {
     DragonPlatformGtk* p = (DragonPlatformGtk*)ud;
     dragon_host_reply_async(p->host, id, result_json ? result_json : "");
@@ -92,6 +58,44 @@ typedef struct {
     char*              id;
     SoupMessage*       msg;
 } HttpReqCtx;
+
+typedef struct {
+    SoupMessage* msg;
+    char*        content_type;
+} HeaderIterCtx;
+
+static void on_req_header(const char* key, const char* val_raw, void* ud) {
+    HeaderIterCtx* hctx = (HeaderIterCtx*)ud;
+    if (!val_raw || val_raw[0] != '"') return;
+    char* val = dgn_json_decode_string_slice(val_raw, val_raw + strlen(val_raw));
+    if (!val) return;
+    if (g_ascii_strcasecmp(key, "Content-Type") == 0) {
+        g_free(hctx->content_type);
+        hctx->content_type = g_strdup(val);
+    }
+#ifndef DGN_SOUP2
+    soup_message_headers_replace(soup_message_get_request_headers(hctx->msg), key, val);
+#else
+    soup_message_headers_replace(hctx->msg->request_headers, key, val);
+#endif
+    free(val);
+}
+
+static void on_body_part(const char* item_raw, void* ud) {
+    GByteArray* body_buf = (GByteArray*)ud;
+    char* text = dgn_json_get_string(item_raw, "text");
+    char* b64 = dgn_json_get_string(item_raw, "base64");
+    if (text) {
+        g_byte_array_append(body_buf, (const guint8*)text, (guint)strlen(text));
+    } else if (b64) {
+        gsize dlen = 0;
+        guchar* dec = g_base64_decode(b64, &dlen);
+        if (dec && dlen > 0) g_byte_array_append(body_buf, dec, (guint)dlen);
+        g_free(dec);
+    }
+    free(text);
+    free(b64);
+}
 
 static void append_header_json(const char* name, const char* value, gpointer ud) {
     GString* hdrs = (GString*)ud;
@@ -177,107 +181,73 @@ static void on_http_finished_soup2(SoupSession* session, SoupMessage* msg, gpoin
 }
 #endif
 
-static void handle_http(DragonPlatformGtk* p, const char* id, JSCValue* args) {
-    char* method = jsc_str_prop(args, "method");
-    char* url = jsc_str_prop(args, "url");
+static void handle_http(DragonPlatformGtk* p, const char* id, const char* args_json) {
+    char* method = dgn_json_get_string(args_json, "method");
+    char* url = dgn_json_get_string(args_json, "url");
     if (!url || !*url) {
         dragon_host_reply_async(p->host, id, "{\"status\":0,\"error\":\"missing url\"}");
-        g_free(method);
-        g_free(url);
+        free(method);
+        free(url);
         return;
     }
 
     SoupMessage* msg = soup_message_new(method && *method ? method : "GET", url);
     if (!msg) {
         dragon_host_reply_async(p->host, id, "{\"status\":0,\"error\":\"invalid url\"}");
-        g_free(method);
-        g_free(url);
+        free(method);
+        free(url);
         return;
     }
 
-    char* content_type = NULL;
-    JSCValue* headers = args ? jsc_value_object_get_property(args, "headers") : NULL;
-    if (headers && jsc_value_is_object(headers)) {
-        char** keys = jsc_value_object_enumerate_properties(headers);
-        if (keys) {
-            for (char** k = keys; *k; k++) {
-                char* val = jsc_str_prop(headers, *k);
-                if (val) {
-                    if (g_ascii_strcasecmp(*k, "Content-Type") == 0) {
-                        g_free(content_type);
-                        content_type = g_strdup(val);
-                    }
-#ifndef DGN_SOUP2
-                    soup_message_headers_replace(soup_message_get_request_headers(msg), *k, val);
-#else
-                    soup_message_headers_replace(msg->request_headers, *k, val);
-#endif
-                    g_free(val);
-                }
-            }
-            g_strfreev(keys);
-        }
+    HeaderIterCtx hctx = { msg, NULL };
+    char* headers_raw = dgn_json_get_raw(args_json, "headers");
+    if (headers_raw && headers_raw[0] == '{') {
+        dgn_json_foreach_object(headers_raw, on_req_header, &hctx);
     }
-    if (headers) g_object_unref(headers);
+    free(headers_raw);
 
     GByteArray* body_buf = NULL;
-    JSCValue* parts = args ? jsc_value_object_get_property(args, "bodyParts") : NULL;
-    if (parts && jsc_value_is_array(parts)) {
+    char* parts_raw = dgn_json_get_raw(args_json, "bodyParts");
+    if (parts_raw && parts_raw[0] == '[') {
         body_buf = g_byte_array_new();
-        JSCValue* len_v = jsc_value_object_get_property(parts, "length");
-        guint n = len_v ? (guint)jsc_value_to_int32(len_v) : 0;
-        if (len_v) g_object_unref(len_v);
-        for (guint i = 0; i < n; i++) {
-            JSCValue* part = jsc_value_object_get_property_at_index(parts, i);
-            char* text = jsc_str_prop(part, "text");
-            char* b64 = jsc_str_prop(part, "base64");
-            if (text) {
-                g_byte_array_append(body_buf, (const guint8*)text, (guint)strlen(text));
-            } else if (b64) {
-                gsize dlen = 0;
-                guchar* dec = g_base64_decode(b64, &dlen);
-                if (dec && dlen > 0) g_byte_array_append(body_buf, dec, (guint)dlen);
-                g_free(dec);
-            }
-            g_free(text);
-            g_free(b64);
-            if (part) g_object_unref(part);
-        }
+        dgn_json_foreach_array(parts_raw, on_body_part, body_buf);
     }
-    if (parts) g_object_unref(parts);
+    free(parts_raw);
 
     if (body_buf) {
         gsize blen = body_buf->len;
         guint8* raw = g_byte_array_free(body_buf, FALSE);
 #ifndef DGN_SOUP2
         GBytes* gb = g_bytes_new_take(raw, blen);
-        soup_message_set_request_body_from_bytes(msg, content_type ? content_type : "application/octet-stream", gb);
+        soup_message_set_request_body_from_bytes(msg, hctx.content_type ? hctx.content_type : "application/octet-stream", gb);
         g_bytes_unref(gb);
 #else
-        soup_message_set_request(msg, content_type ? content_type : "application/octet-stream", SOUP_MEMORY_TAKE, (char*)raw, blen);
+        soup_message_set_request(msg, hctx.content_type ? hctx.content_type : "application/octet-stream", SOUP_MEMORY_TAKE, (char*)raw, blen);
 #endif
     } else {
-        char* body = jsc_str_prop(args, "body");
+        char* body = dgn_json_get_string(args_json, "body");
         if (body && g_ascii_strcasecmp(method ? method : "GET", "GET") != 0) {
             gsize blen = strlen(body);
+            char* gbody = g_strdup(body);
+            free(body);
 #ifndef DGN_SOUP2
-            GBytes* gb = g_bytes_new_take(body, blen);
-            soup_message_set_request_body_from_bytes(msg, content_type ? content_type : "text/plain; charset=utf-8", gb);
+            GBytes* gb = g_bytes_new_take(gbody, blen);
+            soup_message_set_request_body_from_bytes(msg, hctx.content_type ? hctx.content_type : "text/plain; charset=utf-8", gb);
             g_bytes_unref(gb);
 #else
-            soup_message_set_request(msg, content_type ? content_type : "text/plain; charset=utf-8", SOUP_MEMORY_TAKE, body, blen);
+            soup_message_set_request(msg, hctx.content_type ? hctx.content_type : "text/plain; charset=utf-8", SOUP_MEMORY_TAKE, gbody, blen);
 #endif
         } else {
-            g_free(body);
+            free(body);
         }
     }
 
-    int timeout_ms = jsc_int_prop(args, "timeout", 30000);
+    int timeout_ms = dgn_json_get_int(args_json, "timeout", 30000);
     guint timeout_sec = (guint)((timeout_ms + 999) / 1000);
     if (timeout_sec < 1) timeout_sec = 1;
     soup_session_set_timeout(p->soup, timeout_sec);
 
-    gboolean insecure = jsc_bool_prop(args, "insecure", FALSE);
+    gboolean insecure = dgn_json_get_bool(args_json, "insecure", 0) ? TRUE : FALSE;
 
     HttpReqCtx* ctx = g_new0(HttpReqCtx, 1);
     ctx->platform = p;
@@ -294,9 +264,9 @@ static void handle_http(DragonPlatformGtk* p, const char* id, JSCValue* args) {
     soup_session_queue_message(p->soup, msg, on_http_finished_soup2, ctx);
 #endif
 
-    g_free(content_type);
-    g_free(method);
-    g_free(url);
+    g_free(hctx.content_type);
+    free(method);
+    free(url);
 }
 
 /* ── Clipboard ─────────────────────────────────────────────────────────── */
@@ -320,7 +290,7 @@ static void on_clipboard_text(GtkClipboard* cb, const gchar* text, gpointer ud) 
 
 /* ── Native GTK dialogs (pickFile, datePicker, timePicker) ─────────────── */
 
-static void handle_pick_file(DragonPlatformGtk* p, const char* id, JSCValue* args) {
+static void handle_pick_file(DragonPlatformGtk* p, const char* id, const char* args_json) {
     GtkFileChooserNative* dlg = gtk_file_chooser_native_new(
         "Open File",
         p->window,
@@ -328,7 +298,7 @@ static void handle_pick_file(DragonPlatformGtk* p, const char* id, JSCValue* arg
         "_Open",
         "_Cancel"
     );
-    char* mime = jsc_str_prop(args, "mime");
+    char* mime = dgn_json_get_string(args_json, "mime");
     if (mime && *mime && strcmp(mime, "*/*") != 0) {
         GtkFileFilter* f = gtk_file_filter_new();
         gtk_file_filter_set_name(f, mime);
@@ -340,7 +310,7 @@ static void handle_pick_file(DragonPlatformGtk* p, const char* id, JSCValue* arg
         gtk_file_filter_add_pattern(all, "*");
         gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dlg), all);
     }
-    g_free(mime);
+    free(mime);
 
     gint resp = gtk_native_dialog_run(GTK_NATIVE_DIALOG(dlg));
     if (resp == GTK_RESPONSE_ACCEPT) {
@@ -361,7 +331,7 @@ static void handle_pick_file(DragonPlatformGtk* p, const char* id, JSCValue* arg
     g_object_unref(dlg);
 }
 
-static void handle_date_picker(DragonPlatformGtk* p, const char* id, JSCValue* args) {
+static void handle_date_picker(DragonPlatformGtk* p, const char* id, const char* args_json) {
     GtkWidget* dlg = gtk_dialog_new_with_buttons(
         "Select date",
         p->window,
@@ -371,7 +341,7 @@ static void handle_date_picker(DragonPlatformGtk* p, const char* id, JSCValue* a
         NULL
     );
     GtkWidget* cal = gtk_calendar_new();
-    char* init = jsc_str_prop(args, "initial");
+    char* init = dgn_json_get_string(args_json, "initial");
     if (init && *init) {
         int y = 0, m = 0, d = 0;
         if (sscanf(init, "%d-%d-%d", &y, &m, &d) == 3 && y > 1900 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
@@ -379,7 +349,7 @@ static void handle_date_picker(DragonPlatformGtk* p, const char* id, JSCValue* a
             gtk_calendar_select_day(GTK_CALENDAR(cal), (guint)d);
         }
     }
-    g_free(init);
+    free(init);
 
     GtkWidget* area = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
     gtk_container_set_border_width(GTK_CONTAINER(area), 12);
@@ -398,7 +368,7 @@ static void handle_date_picker(DragonPlatformGtk* p, const char* id, JSCValue* a
     gtk_widget_destroy(dlg);
 }
 
-static void handle_time_picker(DragonPlatformGtk* p, const char* id, JSCValue* args) {
+static void handle_time_picker(DragonPlatformGtk* p, const char* id, const char* args_json) {
     GtkWidget* dlg = gtk_dialog_new_with_buttons(
         "Select time",
         p->window,
@@ -408,14 +378,14 @@ static void handle_time_picker(DragonPlatformGtk* p, const char* id, JSCValue* a
         NULL
     );
     int hh = 12, mm = 0;
-    char* init = jsc_str_prop(args, "initial");
+    char* init = dgn_json_get_string(args_json, "initial");
     if (init && *init) {
         int h = 0, m = 0;
         if (sscanf(init, "%d:%d", &h, &m) == 2 && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
             hh = h; mm = m;
         }
     }
-    g_free(init);
+    free(init);
 
     GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget* sh = gtk_spin_button_new_with_range(0, 23, 1);
@@ -445,28 +415,32 @@ static void handle_time_picker(DragonPlatformGtk* p, const char* id, JSCValue* a
 
 /* ── Main platform dispatch ────────────────────────────────────────────── */
 
-static void handle_one_call(DragonPlatformGtk* p, JSCValue* call) {
-    char* id = jsc_str_prop(call, "id");
-    char* method = jsc_str_prop(call, "method");
-    JSCValue* args = jsc_value_object_get_property(call, "args");
-    if (!id) id = g_strdup("");
-    if (!method) method = g_strdup("");
+static void handle_one_call(const char* call_json, void* ud) {
+    DragonPlatformGtk* p = (DragonPlatformGtk*)ud;
+    if (!call_json || call_json[0] != '{') return;
 
-    if (strcmp(method, "http") == 0) {
-        handle_http(p, id, args);
-    } else if (strcmp(method, "clipboard.set") == 0) {
-        char* txt = jsc_str_prop(args, "text");
+    char* id = dgn_json_get_string(call_json, "id");
+    char* method = dgn_json_get_string(call_json, "method");
+    char* args_raw = dgn_json_get_raw(call_json, "args");
+    const char* args = (args_raw && args_raw[0]) ? args_raw : "{}";
+    const char* cid = id ? id : "";
+    const char* m = method ? method : "";
+
+    if (strcmp(m, "http") == 0) {
+        handle_http(p, cid, args);
+    } else if (strcmp(m, "clipboard.set") == 0) {
+        char* txt = dgn_json_get_string(args, "text");
         GtkClipboard* cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
         gtk_clipboard_set_text(cb, txt ? txt : "", -1);
-        g_free(txt);
-    } else if (strcmp(method, "clipboard.get") == 0) {
+        free(txt);
+    } else if (strcmp(m, "clipboard.get") == 0) {
         ClipCtx* ctx = g_new0(ClipCtx, 1);
         ctx->platform = p;
-        ctx->id = g_strdup(id);
+        ctx->id = g_strdup(cid);
         GtkClipboard* cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
         gtk_clipboard_request_text(cb, on_clipboard_text, ctx);
-    } else if (strcmp(method, "openUrl") == 0) {
-        char* url = jsc_str_prop(args, "url");
+    } else if (strcmp(m, "openUrl") == 0) {
+        char* url = dgn_json_get_string(args, "url");
         if (url && *url) {
             GError* err = NULL;
             if (!gtk_show_uri_on_window(p->window, url, GDK_CURRENT_TIME, &err)) {
@@ -475,21 +449,21 @@ static void handle_one_call(DragonPlatformGtk* p, JSCValue* call) {
                 g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
             }
         }
-        g_free(url);
-        dragon_host_reply_async(p->host, id, "true");
-    } else if (strcmp(method, "share") == 0) {
-        char* txt = jsc_str_prop(args, "text");
+        free(url);
+        dragon_host_reply_async(p->host, cid, "true");
+    } else if (strcmp(m, "share") == 0) {
+        char* txt = dgn_json_get_string(args, "text");
         GtkClipboard* cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
         gtk_clipboard_set_text(cb, txt ? txt : "", -1);
-        g_free(txt);
+        free(txt);
         dragon_host_show_toast(p->host, "Copied to clipboard");
-    } else if (strcmp(method, "toast") == 0) {
-        char* msg = jsc_str_prop(args, "message");
+    } else if (strcmp(m, "toast") == 0) {
+        char* msg = dgn_json_get_string(args, "message");
         if (msg) dragon_host_show_toast(p->host, msg);
-        g_free(msg);
-    } else if (strcmp(method, "notify") == 0) {
-        char* title = jsc_str_prop(args, "title");
-        char* body = jsc_str_prop(args, "body");
+        free(msg);
+    } else if (strcmp(m, "notify") == 0) {
+        char* title = dgn_json_get_string(args, "title");
+        char* body = dgn_json_get_string(args, "body");
         char* bin = g_find_program_in_path("notify-send");
         if (bin) {
             char* argv[] = { bin, title ? title : "Notification", body ? body : "", NULL };
@@ -500,9 +474,9 @@ static void handle_one_call(DragonPlatformGtk* p, JSCValue* call) {
             dragon_host_show_toast(p->host, combined);
             g_free(combined);
         }
-        g_free(title);
-        g_free(body);
-    } else if (strcmp(method, "deviceInfo") == 0) {
+        free(title);
+        free(body);
+    } else if (strcmp(m, "deviceInfo") == 0) {
         struct utsname u;
         memset(&u, 0, sizeof(u));
         uname(&u);
@@ -511,53 +485,51 @@ static void handle_one_call(DragonPlatformGtk* p, JSCValue* call) {
         char* qm = json_quote(hostbuf);
         char* qr = json_quote(u.release[0] ? u.release : "Linux");
         char* out = g_strdup_printf("{\"platform\":\"linux\",\"model\":%s,\"manufacturer\":\"Linux\",\"release\":%s}", qm, qr);
-        dragon_host_reply_async(p->host, id, out);
+        dragon_host_reply_async(p->host, cid, out);
         g_free(out);
         g_free(qm);
         g_free(qr);
-    } else if (strcmp(method, "permission.check") == 0 || strcmp(method, "permission.request") == 0) {
-        dragon_host_reply_async(p->host, id, "{\"granted\":true}");
-    } else if (strcmp(method, "pickFile") == 0) {
-        handle_pick_file(p, id, args);
-    } else if (strcmp(method, "datePicker") == 0) {
-        handle_date_picker(p, id, args);
-    } else if (strcmp(method, "timePicker") == 0) {
-        handle_time_picker(p, id, args);
-    } else if (strcmp(method, "takePhoto") == 0 || strcmp(method, "location") == 0) {
-        char* err = g_strdup_printf("{\"error\":\"%s is not available on Linux yet\"}", method);
-        dragon_host_reply_async(p->host, id, err);
+    } else if (strcmp(m, "permission.check") == 0 || strcmp(m, "permission.request") == 0) {
+        dragon_host_reply_async(p->host, cid, "{\"granted\":true}");
+    } else if (strcmp(m, "pickFile") == 0) {
+        handle_pick_file(p, cid, args);
+    } else if (strcmp(m, "datePicker") == 0) {
+        handle_date_picker(p, cid, args);
+    } else if (strcmp(m, "timePicker") == 0) {
+        handle_time_picker(p, cid, args);
+    } else if (strcmp(m, "takePhoto") == 0 || strcmp(m, "location") == 0) {
+        char* err = g_strdup_printf("{\"error\":\"%s is not available on Linux yet\"}", m);
+        dragon_host_reply_async(p->host, cid, err);
         g_free(err);
-    } else if (strcmp(method, "exit") == 0) {
+    } else if (strcmp(m, "exit") == 0) {
         if (p->window) gtk_window_close(p->window);
     } else if (
-        strcmp(method, "haptic") == 0 ||
-        strcmp(method, "vibrate") == 0 ||
-        strcmp(method, "notify.cancel") == 0 ||
-        strcmp(method, "statusBar") == 0 ||
-        strcmp(method, "orientation") == 0
+        strcmp(m, "haptic") == 0 ||
+        strcmp(m, "vibrate") == 0 ||
+        strcmp(m, "notify.cancel") == 0 ||
+        strcmp(m, "statusBar") == 0 ||
+        strcmp(m, "orientation") == 0
     ) {
         /* Desktop no-ops */
     } else {
         int handled = 0;
-        char* args_json = (args && !jsc_value_is_undefined(args)) ? jsc_value_to_json(args, 0) : g_strdup("{}");
         for (int i = 0; i < p->plugin_count; i++) {
             DragonLinuxPlugin* pl = p->plugins[i];
-            if (pl && pl->name_prefix && g_str_has_prefix(method, pl->name_prefix) && pl->handle) {
-                if (pl->handle(pl, method, args_json ? args_json : "{}", id, plugin_reply_bridge, p)) {
+            if (pl && pl->name_prefix && g_str_has_prefix(m, pl->name_prefix) && pl->handle) {
+                if (pl->handle(pl, m, args, cid, plugin_reply_bridge, p)) {
                     handled = 1;
                     break;
                 }
             }
         }
-        g_free(args_json);
         if (!handled) {
-            dragon_host_reply_async(p->host, id, "");
+            dragon_host_reply_async(p->host, cid, "");
         }
     }
 
-    if (args) g_object_unref(args);
-    g_free(id);
-    g_free(method);
+    free(args_raw);
+    free(id);
+    free(method);
 }
 
 DragonPlatformGtk* dragon_platform_new(DragonHostGtk* host, GtkWindow* window, const char* docs_dir) {
@@ -565,7 +537,6 @@ DragonPlatformGtk* dragon_platform_new(DragonHostGtk* host, GtkWindow* window, c
     p->host = host;
     p->window = window;
     p->docs_dir = g_strdup(docs_dir ? docs_dir : "");
-    p->jsc = jsc_context_new();
     p->soup = soup_session_new();
 
     DragonPluginContext pctx;
@@ -583,27 +554,11 @@ void dragon_platform_free(DragonPlatformGtk* p) {
         }
     }
     if (p->soup) g_object_unref(p->soup);
-    if (p->jsc) g_object_unref(p->jsc);
     g_free(p->docs_dir);
     g_free(p);
 }
 
 void dragon_platform_handle_calls(DragonPlatformGtk* p, const char* calls_json) {
     if (!p || !calls_json || strlen(calls_json) <= 2) return;
-    JSCValue* arr = jsc_value_new_from_json(p->jsc, calls_json);
-    if (!arr || !jsc_value_is_array(arr)) {
-        if (arr) g_object_unref(arr);
-        return;
-    }
-    JSCValue* len_v = jsc_value_object_get_property(arr, "length");
-    guint n = len_v ? (guint)jsc_value_to_int32(len_v) : 0;
-    if (len_v) g_object_unref(len_v);
-    for (guint i = 0; i < n; i++) {
-        JSCValue* item = jsc_value_object_get_property_at_index(arr, i);
-        if (item && jsc_value_is_object(item)) {
-            handle_one_call(p, item);
-        }
-        if (item) g_object_unref(item);
-    }
-    g_object_unref(arr);
+    dgn_json_foreach_array(calls_json, handle_one_call, p);
 }
