@@ -316,6 +316,7 @@ impl Editor {
         let env = std::sync::Arc::new(std::sync::Mutex::new(
             crate::engine::Env::new(None, Some(std::path::PathBuf::from(file_path)))
         ));
+        crate::engine::gc_register_env(&env);
         crate::engine::populate_builtins(env.clone());
 
         let output_cap = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

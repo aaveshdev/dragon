@@ -162,6 +162,7 @@ impl GcHeap {
         }
     }
 
+    #[allow(dead_code)]
     pub fn check_auto(&self) -> usize {
         let should_check = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,6 +349,11 @@ impl GcHeap {
                     LockedSlot::Func => {
                         if let StrongNode::Func(f) = &nodes[i].1 {
                             record_edge(NodeId::Env(Arc::as_ptr(&f.closure) as usize));
+                            if let Some(bt) = &f.bound_this {
+                                if let Some(cid) = value_node_id(bt) {
+                                    record_edge(cid);
+                                }
+                            }
                         }
                     }
                     LockedSlot::Skipped => {}
@@ -454,6 +460,7 @@ pub fn gc_register_env(env: &Arc<Mutex<Env>>) {
     global_heap().register_env(env);
 }
 
+#[allow(dead_code)]
 pub fn gc_check_auto() {
     global_heap().check_auto();
 }
@@ -582,6 +589,7 @@ mod tests {
                 is_async: false,
                 native_fn: None,
                 compiled_chunk: None,
+                bound_this: None,
             });
             let fn_val = DgnValue::Func(dead_fn.clone());
             heap.register(&fn_val);
@@ -610,6 +618,7 @@ mod tests {
                 is_async: false,
                 native_fn: None,
                 compiled_chunk: None,
+                bound_this: None,
             });
             let fn_val = DgnValue::Func(f.clone());
             heap.register(&fn_val);
@@ -689,5 +698,45 @@ mod tests {
             "expected auto-GC to bound tracked objects, got {}",
             heap.tracked_count()
         );
+    }
+
+    #[test]
+    fn collects_bound_method_cycle() {
+        let heap = GcHeap::new();
+        let class_env = Arc::new(Mutex::new(Env::new(None, None)));
+        heap.register_env(&class_env);
+
+        let weak_inst;
+        let weak_bound;
+        {
+            let inst = Arc::new(Mutex::new(HashMap::new()));
+            let inst_val = DgnValue::Instance(inst.clone());
+            heap.register(&inst_val);
+
+            let bound = Arc::new(DgnFunc {
+                name: Some("on_tap".into()),
+                params: vec![],
+                req_params: 0,
+                body: None,
+                closure: class_env.clone(),
+                is_native: false,
+                is_async: false,
+                native_fn: None,
+                compiled_chunk: None,
+                bound_this: Some(inst_val),
+            });
+            let bound_val = DgnValue::Func(bound.clone());
+            heap.register(&bound_val);
+
+            inst.lock().unwrap().insert("cb".into(), bound_val);
+            weak_inst = Arc::downgrade(&inst);
+            weak_bound = Arc::downgrade(&bound);
+        }
+
+        assert!(weak_inst.upgrade().is_some());
+        assert!(weak_bound.upgrade().is_some());
+        assert_eq!(heap.collect(), 2);
+        assert!(weak_inst.upgrade().is_none());
+        assert!(weak_bound.upgrade().is_none());
     }
 }

@@ -126,11 +126,11 @@ fn build_builtin_module(name: &str) -> Option<DgnValue> {
                         serde_json::Value::Bool(b) => DgnValue::Bool(b),
                         serde_json::Value::Number(n) => DgnValue::Number(n.as_f64().unwrap_or(0.0)),
                         serde_json::Value::String(s) => DgnValue::String(s),
-                        serde_json::Value::Array(arr) => DgnValue::List(Arc::new(Mutex::new(arr.into_iter().map(json_to_dgn).collect()))),
+                        serde_json::Value::Array(arr) => DgnValue::new_list(arr.into_iter().map(json_to_dgn).collect()),
                         serde_json::Value::Object(m) => {
                             let mut dgn_map = HashMap::new();
                             for (k, v) in m { dgn_map.insert(k, json_to_dgn(v)); }
-                            DgnValue::Map(Arc::new(Mutex::new(dgn_map)))
+                            DgnValue::new_map(dgn_map)
                         }
                     }
                 }

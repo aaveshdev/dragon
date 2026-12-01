@@ -54,6 +54,24 @@ impl DgnValue {
             _ => None,
         }
     }
+
+    pub fn new_list(items: Vec<DgnValue>) -> Self {
+        let val = DgnValue::List(Arc::new(Mutex::new(items)));
+        gc_register(&val);
+        val
+    }
+
+    pub fn new_map(map: HashMap<String, DgnValue>) -> Self {
+        let val = DgnValue::Map(Arc::new(Mutex::new(map)));
+        gc_register(&val);
+        val
+    }
+
+    pub fn new_promise(state: PromiseState) -> Self {
+        let val = DgnValue::Promise(Arc::new(AsyncMutex::new(state)));
+        gc_register(&val);
+        val
+    }
 }
 
 #[derive(Clone)]
@@ -67,6 +85,7 @@ pub struct DgnFunc {
     pub is_async: bool,
     pub native_fn: Option<Arc<dyn Fn(Vec<DgnValue>) -> Result<DgnValue, DgnError> + Send + Sync>>,
     pub compiled_chunk: Option<Arc<Chunk>>,
+    pub bound_this: Option<DgnValue>,
 }
 
 impl fmt::Debug for DgnFunc {
@@ -173,7 +192,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                             }
                         });
 
-                        Ok(DgnValue::Promise(Arc::new(AsyncMutex::new(PromiseState::Pending(Arc::new(AsyncMutex::new(Some(handle))))))))
+                        Ok(DgnValue::new_promise(PromiseState::Pending(Arc::new(AsyncMutex::new(Some(handle))))))
                     }))
                 },
                 "catch" => {
@@ -207,7 +226,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                             }
                         });
 
-                        Ok(DgnValue::Promise(Arc::new(AsyncMutex::new(PromiseState::Pending(Arc::new(AsyncMutex::new(Some(handle))))))))
+                        Ok(DgnValue::new_promise(PromiseState::Pending(Arc::new(AsyncMutex::new(Some(handle))))))
                     }))
                 },
                 _ => Ok(DgnValue::Null)
@@ -221,11 +240,11 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
             match name {
                 "keys" => return Ok(native_method(m, |m, _| {
                     let keys: Vec<DgnValue> = m.lock().unwrap().keys().map(|k| DgnValue::String(k.clone())).collect();
-                    Ok(DgnValue::List(Arc::new(Mutex::new(keys))))
+                    Ok(DgnValue::new_list(keys))
                 })),
                 "values" => return Ok(native_method(m, |m, _| {
                     let vals: Vec<DgnValue> = m.lock().unwrap().values().cloned().collect();
-                    Ok(DgnValue::List(Arc::new(Mutex::new(vals))))
+                    Ok(DgnValue::new_list(vals))
                 })),
                 "contains" => return Ok(native_method(m, |m, args| {
                     let key = args.get(0).map(val_to_string).unwrap_or_default();
@@ -269,22 +288,20 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                  if let Some(mem) = cls_env.lock().unwrap().get(name) {
 
                     if let DgnValue::Func(f) = mem {
-                         let inst_capture = inst.clone();
-                         let f_clone = f.clone();
-
-                         return Ok(DgnValue::Func(Arc::new(DgnFunc {
-                             name: f.name.clone(), params: f.params.clone(), req_params: f.req_params, body: None,
+                         let bound = DgnValue::Func(Arc::new(DgnFunc {
+                             name: f.name.clone(),
+                             params: f.params.clone(),
+                             req_params: f.req_params,
+                             body: f.body.clone(),
                              closure: f.closure.clone(),
-                             is_native: true,
+                             is_native: f.is_native,
                              is_async: f.is_async,
-                             compiled_chunk: None,
-                             native_fn: Some(Arc::new(move |args| {
-                                 let rt = tokio::runtime::Handle::current();
-                                    tokio::task::block_in_place(|| {
-                                        rt.block_on(call_dgn_func_impl(f_clone.clone(), args, Some(DgnValue::Instance(inst_capture.clone()))))
-                                    })
-                             }))
-                         })));
+                             compiled_chunk: f.compiled_chunk.clone(),
+                             native_fn: f.native_fn.clone(),
+                             bound_this: Some(DgnValue::Instance(inst.clone())),
+                         }));
+                         gc_register(&bound);
+                         return Ok(bound);
                      }
 
                      return Ok(mem);
@@ -330,7 +347,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                         let val = tokio::task::block_in_place(||rt.block_on(call_dgn_func(func.clone(), vec![item])))?;
                         new_vec.push(val);
                     }
-                    Ok(DgnValue::List(Arc::new(Mutex::new(new_vec))))
+                    Ok(DgnValue::new_list(new_vec))
                 })),
                 "filter" => Ok(native_method(l, |l, args| {
                         let func = args.get(0).cloned().ok_or(DgnError::new("Function required", 0))?;
@@ -345,7 +362,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                                 new_vec.push(item);
                             }
                         }
-                        Ok(DgnValue::List(Arc::new(Mutex::new(new_vec))))
+                        Ok(DgnValue::new_list(new_vec))
                     })),
                 "sort" => Ok(native_method(l, |l, _| {
                     let mut vec = l.lock().unwrap();
@@ -431,7 +448,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                             res.push(item.clone());
                         }
                     }
-                    Ok(DgnValue::List(Arc::new(Mutex::new(res))))
+                    Ok(DgnValue::new_list(res))
                 })),
 
                 "zip" => Ok(native_method(l, |l, args| {
@@ -443,9 +460,9 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                         let len = vec1.len().min(vec2.len());
                         for i in 0..len {
                             let pair = vec![vec1[i].clone(), vec2[i].clone()];
-                            res.push(DgnValue::List(Arc::new(Mutex::new(pair))));
+                            res.push(DgnValue::new_list(pair));
                         }
-                        Ok(DgnValue::List(Arc::new(Mutex::new(res))))
+                        Ok(DgnValue::new_list(res))
                     } else {
                         Err(DgnError::new("zip() expects a list as an argument", 0))
                     }
@@ -483,7 +500,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                     if start_idx <= end_idx {
                         res.extend_from_slice(&vec[start_idx..end_idx]);
                     }
-                    Ok(DgnValue::List(Arc::new(Mutex::new(res))))
+                    Ok(DgnValue::new_list(res))
                 })),
 
                 "unique" => Ok(native_method(l, |l, _| {
@@ -496,7 +513,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                             res.push(item.clone());
                         }
                     }
-                    Ok(DgnValue::List(Arc::new(Mutex::new(res))))
+                    Ok(DgnValue::new_list(res))
                 })),
 
                 "sort_by" => Ok(native_method(l, |l, args| {
@@ -541,7 +558,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                      } else {
                         s.split(&sep).map(|p| DgnValue::String(p.to_string())).collect()
                      };
-                     Ok(DgnValue::List(Arc::new(Mutex::new(parts))))
+                     Ok(DgnValue::new_list(parts))
                  }))},
                  "replace" => { let s=s.clone(); Ok(native_fn(move |args| {
                      let from = if let Some(DgnValue::String(f)) = args.get(0) { f } else { "" };
@@ -669,7 +686,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                     let matches: Vec<DgnValue> = r.find_iter(&s)
                         .map(|m| DgnValue::String(m.as_str().to_string()))
                         .collect();
-                    Ok(DgnValue::List(Arc::new(Mutex::new(matches))))
+                    Ok(DgnValue::new_list(matches))
                 })),
                 "groups" => Ok(native_method(r, |r, args| {
                     let s = args.get(0).map(val_to_string).unwrap_or_default();
@@ -678,7 +695,7 @@ pub fn get_attr(obj: DgnValue, name: &str) -> Result<DgnValue, DgnError> {
                             .map(|m| m.map(|c| DgnValue::String(c.as_str().to_string()))
                                     .unwrap_or(DgnValue::Null))
                             .collect();
-                        Ok(DgnValue::List(Arc::new(Mutex::new(groups))))
+                        Ok(DgnValue::new_list(groups))
                     } else {
                         Ok(DgnValue::Null)
                     }
@@ -699,7 +716,8 @@ pub fn native_fn(f: impl Fn(Vec<DgnValue>) -> Result<DgnValue, DgnError> + Send 
         name: Some("native".into()), params: vec![], req_params: 0, body: None,
         closure: Arc::new(Mutex::new(Env::new(None, None))), is_native: true, is_async: false,
         compiled_chunk: None,
-        native_fn: Some(Arc::new(f))
+        native_fn: Some(Arc::new(f)),
+        bound_this: None,
     }))
 }
 
@@ -708,7 +726,8 @@ pub async fn call_dgn_func(func: DgnValue, args: Vec<DgnValue>) -> Result<DgnVal
         if f.is_native {
              return (f.native_fn.as_ref().unwrap())(args);
         }
-        call_dgn_func_impl(f, args, None).await
+        let this_ctx = f.bound_this.clone();
+        call_dgn_func_impl(f, args, this_ctx).await
     } else {
         Err(DgnError::new("Not a function", 0))
     }
@@ -776,7 +795,7 @@ pub async fn call_dgn_func_impl(f: Arc<DgnFunc>, args: Vec<DgnValue>, this_ctx: 
             let rest: Vec<DgnValue> = args.get(i..).unwrap_or(&[]).to_vec();
             scope_store.insert(
                 rest_name.to_string(),
-                DgnValue::List(Arc::new(Mutex::new(rest))),
+                DgnValue::new_list(rest),
             );
             break;
         }
@@ -822,6 +841,7 @@ pub async fn call_dgn_func_impl(f: Arc<DgnFunc>, args: Vec<DgnValue>, this_ctx: 
         parent: Some(f.closure.clone()),
         current_path,
     }));
+    gc_register_env(&scope);
 
     if let Some(chunk_arc) = &f.compiled_chunk {
         let mut vm = acquire_vm();

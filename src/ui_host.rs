@@ -32,9 +32,10 @@ impl UiHost {
         }
 
         let env = Arc::new(Mutex::new(Env::new(None, Some(entry.clone()))));
+        gc_register_env(&env);
         {
             let mut e = env.lock().unwrap();
-            e.store.insert("__modules__".into(), DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))));
+            e.store.insert("__modules__".into(), DgnValue::new_map(HashMap::new()));
             e.store.insert("__app_dir__".into(), DgnValue::String(app_dir.to_string_lossy().to_string()));
             let mut bundle = HashMap::new();
             for (name, src) in FRAMEWORK_SOURCES {

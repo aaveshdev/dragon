@@ -43,7 +43,8 @@ fn main() {
     let exe_path = env::current_exe().unwrap_or_else(|_| PathBuf::from("dragon"));
     if let Some(payload) = check_for_bundle(&exe_path) {
         let env = Arc::new(Mutex::new(Env::new(None, Some(exe_path.clone()))));
-        env.lock().unwrap().store.insert("__modules__".into(), DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))));
+        gc_register_env(&env);
+        env.lock().unwrap().store.insert("__modules__".into(), DgnValue::new_map(HashMap::new()));
         populate_builtins(env.clone());
 
         let sources: HashMap<String, String> = serde_json::from_str(&payload).unwrap_or_else(|_| {
@@ -483,7 +484,8 @@ fn main() {
         println!("Type 'exit' to quit.");
 
         let env = Arc::new(Mutex::new(Env::new(None, None)));
-        env.lock().unwrap().store.insert("__modules__".into(), DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))));
+        gc_register_env(&env);
+        env.lock().unwrap().store.insert("__modules__".into(), DgnValue::new_map(HashMap::new()));
         populate_builtins(env.clone());
 
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -676,7 +678,8 @@ fn main() {
         Ok(src) => {
             let abs_path = fs::canonicalize(&filename).unwrap_or(PathBuf::from(filename));
             let env = Arc::new(Mutex::new(Env::new(None, Some(abs_path))));
-            env.lock().unwrap().store.insert("__modules__".into(), DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))));
+            gc_register_env(&env);
+            env.lock().unwrap().store.insert("__modules__".into(), DgnValue::new_map(HashMap::new()));
             populate_builtins(env.clone());
 
             let mut argv_list = Vec::new();
