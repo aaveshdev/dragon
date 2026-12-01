@@ -353,9 +353,9 @@ pub fn linux_build(release: bool, backend_override: Option<LinuxBackend>) -> Res
         jni_class: None,
     };
     println!("Compiling {} to native Linux shared library...", app.main);
-    compile_app(Path::new(&app.main), &build_dir.join("dragon_lib"), false, &opts, false)?;
+    compile_app(Path::new(&app.main), &build_dir.join("dragon_app"), false, &opts, false)?;
 
-    let so_path = build_dir.join("libdragon_lib.so");
+    let so_path = build_dir.join("libdragon_app.so");
     if !so_path.is_file() {
         return Err(format!(
             "expected {} after compiling, but it is missing",
@@ -459,7 +459,7 @@ pub fn linux_build(release: bool, backend_override: Option<LinuxBackend>) -> Res
             cmd.args(pkg_config_flags("--cflags", &pkgs)?);
             cmd.arg("-L")
                 .arg(&build_dir)
-                .arg("-ldragon_lib")
+                .arg("-ldragon_app")
                 .arg("-Wl,-rpath,$ORIGIN");
             cmd.args(pkg_config_flags("--libs", &pkgs)?);
             cmd.args(&extra_ldflags);
@@ -477,7 +477,7 @@ pub fn linux_build(release: bool, backend_override: Option<LinuxBackend>) -> Res
             }
             cmd.arg("-L")
                 .arg(&build_dir)
-                .arg("-ldragon_lib")
+                .arg("-ldragon_app")
                 .arg("-Wl,-rpath,$ORIGIN");
             if !extra_pkgs.is_empty() && which_exists("pkg-config") {
                 cmd.args(pkg_config_flags("--libs", &extra_pkgs)?);

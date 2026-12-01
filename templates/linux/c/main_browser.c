@@ -1,6 +1,6 @@
 /*
  * Zero-dependency POSIX C fallback host for Dragon Linux desktop apps.
- * Compiles with only libc, POSIX sockets, -lpthread, -lm, and libdragon_lib.so
+ * Compiles with only libc, POSIX sockets, -lpthread, -lm, and libdragon_app.so
  * (no GTK3 or WebKitGTK headers required).
  *
  * Runs all 11 dgn_app_* C ABI calls strictly on the main thread, exposes an
@@ -1008,9 +1008,10 @@ static void handle_client(int fd) {
         else send_response(fd, 404, "Not Found", "text/plain", "not found", 9);
     } else if (strcmp(method, "GET") == 0 && strcmp(target, "/api/frame") == 0) {
         const char* frame = dgn_app_render();
+        char* frame_copy = strdup(frame ? frame : "{}");
         drain_pending_replies_and_calls();
-        if (!frame) frame = "{}";
-        send_response(fd, 200, "OK", "application/json", frame, strlen(frame));
+        send_response(fd, 200, "OK", "application/json", frame_copy, strlen(frame_copy));
+        free(frame_copy);
     } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/event") == 0) {
         dgn_app_event(body);
         drain_pending_replies_and_calls();
