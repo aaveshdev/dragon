@@ -2580,7 +2580,6 @@ map.insert("read_float".to_string(), native_fn(|args| {
 
 pub fn populate_builtins(env: Arc<Mutex<Env>>) {
     let mut e = env.lock().unwrap();
-    let gc_env = env.clone();
 
     e.set("show", native_fn(|args| {
         let s = args.iter().map(val_to_string).collect::<Vec<_>>().join(" ");
@@ -2615,8 +2614,8 @@ pub fn populate_builtins(env: Arc<Mutex<Env>>) {
     }
 }));
     e.set("exit", native_fn(|args| { let c = args.get(0).and_then(|v| v.as_number()).map(|n| n as i32).unwrap_or(0); std::process::exit(c); }));
-    e.set("gc", native_fn(move |_| {
-        let count = gc_collect(gc_env.clone());
+    e.set("gc", native_fn(|_| {
+        let count = gc_collect();
         Ok(DgnValue::Number(count as f64))
     }));
 
