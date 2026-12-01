@@ -12,6 +12,7 @@ pub enum CrossTarget {
     IosArm64Simulator,
     IosX86_64Simulator,
     WindowsX64,
+    Linux,
 }
 
 impl CrossTarget {
@@ -42,11 +43,12 @@ impl CrossTarget {
                 "ios-arm64-sim" | "ios-sim-arm64" => out.push(CrossTarget::IosArm64Simulator),
                 "ios-x86_64-sim" | "ios-sim-x86_64" => out.push(CrossTarget::IosX86_64Simulator),
                 "windows" | "windows-x64" | "win64" => out.push(CrossTarget::WindowsX64),
+                "linux" | "linux-x64" | "linux-x86_64" | "linux-arm64" | "linux-aarch64" => out.push(CrossTarget::Linux),
                 other => {
                     return Err(format!(
                         "Unknown --target '{}'. Valid values: android-arm64, android-armv7, \
                          android-x86_64, android-x86, android-all, ios-arm64, ios-arm64-sim, \
-                         ios-x86_64-sim, ios-all, windows-x64, all",
+                         ios-x86_64-sim, ios-all, windows-x64, linux, all",
                         other
                     ));
                 }
@@ -65,6 +67,10 @@ impl CrossTarget {
         matches!(self, CrossTarget::WindowsX64)
     }
 
+    pub fn is_linux(self) -> bool {
+        matches!(self, CrossTarget::Linux)
+    }
+
     pub fn is_android(self) -> bool {
         matches!(
             self,
@@ -76,7 +82,12 @@ impl CrossTarget {
     }
 
     pub fn is_ios(self) -> bool {
-        !self.is_android() && !self.is_windows()
+        matches!(
+            self,
+            CrossTarget::IosArm64
+                | CrossTarget::IosArm64Simulator
+                | CrossTarget::IosX86_64Simulator
+        )
     }
 
     pub fn android_abi_dir(self) -> &'static str {
@@ -143,6 +154,7 @@ impl CrossTarget {
             CrossTarget::IosArm64Simulator => "ios-arm64-sim",
             CrossTarget::IosX86_64Simulator => "ios-x86_64-sim",
             CrossTarget::WindowsX64 => "windows-x64",
+            CrossTarget::Linux => "linux",
         }
     }
 }
@@ -247,4 +259,23 @@ pub fn ios_clang_and_sysroot(target: CrossTarget) -> Result<(PathBuf, PathBuf), 
     let sysroot = PathBuf::from(String::from_utf8_lossy(&sdk_out.stdout).trim());
 
     Ok((clang_path, sysroot))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_linux_target_and_predicates() {
+        for spec in ["linux", "linux-x64", "linux-x86_64", "linux-arm64", "linux-aarch64"] {
+            let list = CrossTarget::parse_list(spec).unwrap();
+            assert_eq!(list, vec![CrossTarget::Linux]);
+        }
+        assert!(CrossTarget::Linux.is_linux());
+        assert!(!CrossTarget::Linux.is_android());
+        assert!(!CrossTarget::Linux.is_windows());
+        assert!(!CrossTarget::Linux.is_ios());
+        assert_eq!(CrossTarget::Linux.label(), "linux");
+        assert!(CrossTarget::IosArm64.is_ios());
+    }
 }

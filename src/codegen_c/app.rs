@@ -196,7 +196,7 @@ fn finish_module(
     Ok((merged, ()))
 }
 
-pub(crate) const IOS_HEADER: &str = r#"#ifndef DRAGON_APP_H
+pub(crate) const APP_HEADER: &str = r#"#ifndef DRAGON_APP_H
 #define DRAGON_APP_H
 #include <stdint.h>
 #ifdef __cplusplus
@@ -224,6 +224,15 @@ const GLUE: &str = r#"
 #  define DGN_APP_API __declspec(dllexport)
 #else
 #  define DGN_APP_API
+#endif
+#if defined(DGN_APP_LINUX)
+#  define DGN_APP_PLATFORM_NAME "linux"
+#elif defined(DGN_APP_WINDOWS)
+#  define DGN_APP_PLATFORM_NAME "windows"
+#elif defined(DGN_APP_IOS)
+#  define DGN_APP_PLATFORM_NAME "ios"
+#else
+#  define DGN_APP_PLATFORM_NAME "android"
 #endif
 #ifdef DGN_APP_JNI
 #  include <jni.h>
@@ -253,7 +262,7 @@ static __attribute__((noinline)) DgnVal dgn_app_dispatch(DgnAppCall* c) {
     DgnVal a[3];
     switch (c->op) {
         case 1:
-            a[0] = dgn_str(c->s1); a[1] = dgn_str("android"); a[2] = dgn_str(c->s2);
+            a[0] = dgn_str(c->s1); a[1] = dgn_str(DGN_APP_PLATFORM_NAME); a[2] = dgn_str(c->s2);
             return dgn_call_val(_v_dragon_host_init, a, 3);
         case 2: return dgn_call_val(_v_dragon_host_render, a, 0);
         case 3: a[0] = dgn_str(c->s1); return dgn_call_val(_v_dragon_host_event, a, 1);
@@ -455,6 +464,9 @@ pub fn compile_app(
                 args.push("-DDGN_APP_TEST_MAIN".into());
             } else {
                 args.extend(["-shared", "-fPIC"].iter().map(|s| s.to_string()));
+                if cfg!(target_os = "linux") {
+                    args.push("-DDGN_APP_LINUX".into());
+                }
             }
             let st = Command::new(cc).args(&args).status().map_err(|e| format!("failed to run {}: {}", cc, e))?;
             if !st.success() {
@@ -465,6 +477,28 @@ pub fn compile_app(
         }
         let out_dir = out_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
         let mut errors = Vec::new();
+        for t in cross.targets.iter().copied().filter(|t| t.is_linux()) {
+            if !cfg!(target_os = "linux") {
+                errors.push(format!("[{}] building a Linux native app library requires a Linux host with gcc or clang", t.label()));
+                continue;
+            }
+            let cc = if which_exists("gcc") { "gcc" } else if which_exists("clang") { "clang" } else { "cc" };
+            let so_name = if stem.starts_with("lib") { format!("{}.so", stem) } else { format!("lib{}.so", stem) };
+            let so_path = out_dir.join(&so_name);
+            let soname = format!("-Wl,-soname,{}", so_name);
+            println!("  [native] [{}] compiling with {}", t.label(), cc);
+            let st = Command::new(cc)
+                .arg(&c_path)
+                .args(["-shared", "-fPIC", "-O2", "-fno-inline-functions", "-DDGN_APP_LINUX", "-w", "-o"])
+                .arg(&so_path)
+                .args(["-lm", "-lpthread", soname.as_str()])
+                .status();
+            match st {
+                Ok(s) if s.success() => println!("  [native] [{}] -> {}", t.label(), so_path.display()),
+                Ok(s) => errors.push(format!("[{}] {} exited with {}", t.label(), cc, s)),
+                Err(e) => errors.push(format!("[{}] failed to launch {}: {}", t.label(), cc, e)),
+            }
+        }
         for t in cross.targets.iter().copied().filter(|t| t.is_android()) {
             let clang = match ndk_clang_path(t, cross.android_api) {
                 Ok(c) => c,
@@ -523,14 +557,14 @@ pub fn compile_app(
                 }
             }
             if cross.make_xcframework && !slices.is_empty() {
-                match super::package_xcframework(&out_dir, &stem, &slices, Some(IOS_HEADER)) {
+                match super::package_xcframework(&out_dir, &stem, &slices, Some(APP_HEADER)) {
                     Ok(p) => println!("  [native] xcframework -> {}", p.display()),
                     Err(e) => errors.push(format!("[xcframework] {}", e)),
                 }
             } else if !slices.is_empty() {
                 let inc = ios_dir.join("include");
                 let _ = std::fs::create_dir_all(&inc);
-                let _ = std::fs::write(inc.join(format!("{}.h", stem)), IOS_HEADER);
+                let _ = std::fs::write(inc.join(format!("{}.h", stem)), APP_HEADER);
             }
         }
         if errors.is_empty() { Ok(()) } else { Err(errors.join("\n  - ")) }
