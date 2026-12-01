@@ -740,6 +740,7 @@ pub fn create_project_vm(name: &str, package: &str, platforms: &[String]) -> Res
             "android" => println!("  android/       <- generated Gradle project; you rarely need to touch it"),
             "ios" => println!("  ios/           <- generated Xcode project inputs (build on a Mac)"),
             "windows" => println!("  windows/       <- generated WPF desktop project (build with the .NET 8 SDK)"),
+            "linux" => println!("  linux/         <- generated Linux desktop project (GTK3/WebKitGTK or zero-dep browser fallback)"),
             _ => {}
         }
     }
@@ -756,12 +757,13 @@ pub fn create_project_vm(name: &str, package: &str, platforms: &[String]) -> Res
         println!("Generating Gradle wrapper...");
         let _ = Command::new("gradle").arg("wrapper").current_dir(&android).status();
     }
-    if platforms.iter().any(|p| p == "ios" || p == "windows") {
+    if platforms.iter().any(|p| p == "ios" || p == "windows" || p == "linux") {
         let prev = std::env::current_dir().map_err(|e| e.to_string())?;
         std::env::set_current_dir(&root).map_err(|e| e.to_string())?;
         let mut res = Ok(());
         if platforms.iter().any(|p| p == "ios") { res = res.and_then(|_| crate::ios_project::ios_init()); }
         if platforms.iter().any(|p| p == "windows") { res = res.and_then(|_| crate::windows_project::windows_init()); }
+        if platforms.iter().any(|p| p == "linux") { res = res.and_then(|_| crate::linux_project::linux_init()); }
         let _ = std::env::set_current_dir(prev);
         res?;
     }

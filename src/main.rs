@@ -5,6 +5,7 @@ mod android_project;
 mod ios_project;
 mod platforms;
 mod windows_project;
+mod linux_project;
 mod packages;
 mod migrate;
 mod ui_host;
@@ -127,25 +128,25 @@ fn main() {
         println!("                     no separate CMake/JNI bridge library needed.");
         println!("        Requires ANDROID_NDK_HOME for Android slices; iOS slices require building on macOS with Xcode.");
         println!("");
-        println!("  dragon create <name> [--package <id>] [--legacy-native]   Scaffold a new Android app project");
-        println!("        Default: Flutter-style widget framework (import \"dragon/ui\" as *), compiled to a native");
-        println!("        .so for Android (no source/interpreter on the device). Generates package.json,");
-        println!("        lib/main.dgn, assets/ and a Gradle project. Needs ANDROID_NDK_HOME to build.");
-        println!("        --legacy-native  use the old C-transpiled function-based UI instead.");
+        println!("  dragon create <name> [--package <id>] [--platforms android,ios,windows,linux|all]");
+        println!("        Scaffold a new Dragon UI app project (import \"dragon/ui\" as *), compiled to native");
+        println!("        code per target (no source/interpreter on the device). Generates package.json,");
+        println!("        lib/main.dgn, assets/ and platform projects.");
+        println!("        --legacy-native  use the old C-transpiled function-based Android UI instead.");
         println!("  dragon preview [dir] [--port N] [--open]   Live browser preview of a widget app (hot reload; dev tool, interpreted)");
         println!("  dragon migrate [paths] [--dry-run]   Port Dragon 1 code (Flutter-style names) to the Dragon 2 vocabulary");
         println!("  dragon ui-dump [dir] [--tap ID|--event E|--tick MS|--back|--pretty|--all]");
         println!("        Headless: print the widget tree frame as JSON; useful for tests and CI.");
         println!("        Run `dragon run`/`dragon build` inside the created directory from here on.");
-        println!("  dragon run                              Run the current project");
-        println!("        Inside a project made by `dragon create`: builds (native lib + Gradle), installs on a");
-        println!("        connected device/emulator (via adb), and launches it.");
+        println!("  dragon run [--platform <p>] [--backend auto|webkit|browser] [--release]");
+        println!("        Inside a project made by `dragon create`: builds and launches for the target platform");
+        println!("        (defaults to your host OS when declared in package.json).");
         println!("        Elsewhere: reads package.json's \"main\"/\"entry\" field and interprets that script.");
-        println!("        --watch / -w  Rebuild + reinstall + relaunch automatically whenever lib/**/*.dgn");
-        println!("                      changes (full restart each time; app state is not preserved).");
-        println!("  dragon build [--release]                Build an APK (inside a `dragon create` project)");
-        println!("        Debug APK by default; --release for a release build. Does not install/launch --");
-        println!("        use `dragon run` for that.");
+        println!("        --watch / -w  Rebuild + reinstall + relaunch automatically on Android whenever lib/**/*.dgn changes.");
+        println!("  dragon build [--platform <p|all>] [--backend auto|webkit|browser] [--release]");
+        println!("        Build native app artifacts for declared platforms (inside a `dragon create` project).");
+        println!("  dragon linux init | build | run [--backend auto|webkit|browser] [--release]");
+        println!("        Manage the Linux desktop host project directly (see docs/LINUX.md).");
         println!("");
         println!("  dragon --ide                      Launch TurboDragon IDE");
         println!("  dragon -v, --version              Show version information");
@@ -543,7 +544,7 @@ fn main() {
 
     if command == "create" {
         if args.len() < 3 {
-            eprintln!("Usage: dragon create <name> [--package <reverse.dns.name>] [--platforms android,ios,windows|all] [--legacy-native]");
+            eprintln!("Usage: dragon create <name> [--package <reverse.dns.name>] [--platforms android,ios,windows,linux|all] [--legacy-native]");
             std::process::exit(1);
         }
         let name = &args[2];
@@ -596,8 +597,29 @@ fn main() {
         return;
     }
 
+    if command == "linux" {
+        let sub = args.get(2).map(|s| s.as_str()).unwrap_or("");
+        let release = args.iter().any(|a| a == "--release");
+        let backend = match linux_project::backend_from_args(&args) {
+            Ok(b) => b,
+            Err(e) => { eprintln!("Error: {}", e); std::process::exit(1); }
+        };
+        let r = match sub {
+            "init" => linux_project::linux_init(),
+            "build" => linux_project::linux_build(release, backend).map(|_| ()),
+            "run" => linux_project::linux_run(release, backend),
+            _ => Err("Usage: dragon linux init | build [--backend auto|webkit|browser] [--release] | run [--backend auto|webkit|browser] [--release]   (see docs/LINUX.md)".to_string()),
+        };
+        if let Err(e) = r { eprintln!("Error: {}", e); std::process::exit(1); }
+        return;
+    }
+
     if command == "build" {
         let release = args.iter().any(|a| a == "--release");
+        let backend = match linux_project::backend_from_args(&args) {
+            Ok(b) => b,
+            Err(e) => { eprintln!("Error: {}", e); std::process::exit(1); }
+        };
         let dragon_exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("dragon"));
         let declared = platforms::declared(Path::new("package.json"));
         let wanted = match platforms::requested_build(&args, &declared) {
@@ -611,6 +633,7 @@ fn main() {
                 "android" => android_project::build_android(&dragon_exe, release).map(|_| ()),
                 "ios" => ios_project::ios_build(args.iter().any(|a| a == "--simulator")),
                 "windows" => windows_project::windows_build(release).map(|_| ()),
+                "linux" => linux_project::linux_build(release, backend).map(|_| ()),
                 _ => Ok(()),
             };
             if let Err(e) = r { eprintln!("Error ({}): {}", p, e); failed.push(p.clone()); }
@@ -628,6 +651,10 @@ fn main() {
             let dragon_exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("dragon"));
             let watch = args.iter().any(|a| a == "--watch" || a == "-w");
             let release = args.iter().any(|a| a == "--release");
+            let backend = match linux_project::backend_from_args(&args) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("Error: {}", e); std::process::exit(1); }
+            };
             let declared = platforms::declared(pkg_path);
             let target = match platforms::requested(&args, &declared) {
                 Ok(t) => t.into_iter().next().unwrap(),
@@ -638,6 +665,7 @@ fn main() {
                 "android" => android_project::run_android(&dragon_exe),
                 "ios" => ios_project::ios_run(),
                 "windows" => windows_project::windows_run(release),
+                "linux" => linux_project::linux_run(release, backend),
                 _ => Ok(()),
             };
             match result {
