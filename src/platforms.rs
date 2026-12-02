@@ -2,13 +2,14 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
-pub const ALL: [&str; 3] = ["android", "ios", "windows"];
+pub const ALL: [&str; 4] = ["android", "ios", "windows", "linux"];
 
 pub fn normalize(s: &str) -> Option<&'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "android" => Some("android"),
         "ios" => Some("ios"),
         "windows" | "win" | "win64" | "windows-x64" => Some("windows"),
+        "linux" | "linux-x64" | "linux-x86_64" | "linux-arm64" | "linux-aarch64" => Some("linux"),
         _ => None,
     }
 }
@@ -22,7 +23,7 @@ pub fn parse_list(s: &str) -> Result<Vec<String>, String> {
         }
         match normalize(part) {
             Some(p) => { if !out.iter().any(|x| x == p) { out.push(p.to_string()); } }
-            None => return Err(format!("unknown platform '{}' (choose from: android, ios, windows, all)", part)),
+            None => return Err(format!("unknown platform '{}' (choose from: android, ios, windows, linux, all)", part)),
         }
     }
     if out.is_empty() { return Err("no platforms given".into()); }
@@ -48,7 +49,15 @@ pub fn declared(pkg_path: &Path) -> Vec<String> {
 }
 
 pub fn host() -> &'static str {
-    if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "ios" } else { "android" }
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "ios"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "android"
+    }
 }
 
 pub fn default_target(declared: &[String]) -> String {
@@ -103,6 +112,52 @@ pub fn package_json(name: &str, package: &str, platforms: &[String]) -> String {
     if platforms.iter().any(|p| p == "android") { s.push_str(",\n  \"androidDir\": \"android\",\n  \"abis\": [\"arm64-v8a\", \"x86_64\"]"); }
     if platforms.iter().any(|p| p == "ios") { s.push_str(&format!(",\n  \"ios\": {{ \"bundleId\": \"{}\", \"minVersion\": \"16.0\" }}", package)); }
     if platforms.iter().any(|p| p == "windows") { s.push_str(&format!(",\n  \"windows\": {{ \"title\": \"{}\" }}", name)); }
+    if platforms.iter().any(|p| p == "linux") { s.push_str(&format!(",\n  \"linux\": {{ \"title\": \"{}\", \"width\": 960, \"height\": 680 }}", name)); }
     s.push_str("\n}\n");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_linux_aliases() {
+        for alias in ["linux", "Linux", "linux-x64", "linux-x86_64", "linux-arm64", "linux-aarch64"] {
+            assert_eq!(normalize(alias), Some("linux"));
+        }
+        assert_eq!(normalize("unknown"), None);
+    }
+
+    #[test]
+    fn parse_list_handles_linux_and_all() {
+        assert_eq!(parse_list("linux").unwrap(), vec!["linux"]);
+        assert_eq!(parse_list("android,linux,linux-x64").unwrap(), vec!["android", "linux"]);
+        let all = parse_list("all").unwrap();
+        assert!(all.contains(&"android".to_string()));
+        assert!(all.contains(&"ios".to_string()));
+        assert!(all.contains(&"windows".to_string()));
+        assert!(all.contains(&"linux".to_string()));
+    }
+
+    #[test]
+    fn default_target_prefers_host_or_falls_back() {
+        let android_only = vec!["android".to_string()];
+        assert_eq!(default_target(&android_only), "android");
+        #[cfg(target_os = "linux")]
+        {
+            let both = vec!["android".to_string(), "linux".to_string()];
+            assert_eq!(default_target(&both), "linux");
+        }
+    }
+
+    #[test]
+    fn package_json_includes_linux_section() {
+        let txt = package_json("notes", "com.example.notes", &["linux".to_string()]);
+        let v: Value = serde_json::from_str(&txt).expect("valid json");
+        assert_eq!(v["platforms"], serde_json::json!(["linux"]));
+        assert_eq!(v["linux"]["title"], "notes");
+        assert_eq!(v["linux"]["width"], 960);
+        assert_eq!(v["linux"]["height"], 680);
+    }
 }

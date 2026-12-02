@@ -48,6 +48,13 @@ impl Package {
         self.manifest.get("windows").and_then(|a| a.get(key)).and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
     }
+    pub fn linux_str(&self, key: &str) -> Option<String> {
+        self.manifest.get("linux")?.get(key)?.as_str().map(|s| s.to_string())
+    }
+    pub fn linux_list(&self, key: &str) -> Vec<String> {
+        self.manifest.get("linux").and_then(|a| a.get(key)).and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
+    }
     pub fn dependencies(&self) -> Vec<String> {
         self.manifest.get("dependencies").and_then(|d| d.as_object()).map(|o| o.keys().cloned().collect()).unwrap_or_default()
     }

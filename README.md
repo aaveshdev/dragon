@@ -4,7 +4,7 @@ Dragon is a general-purpose programming language with a readable syntax. It supp
 functional styles, and runs on Windows, Linux and macOS.
 
 This repository is the Rust implementation: lexer, parser, bytecode compiler and VM, a C transpiler for native builds, a
-standard library, a terminal IDE (TurboDragon), a UI framework for Android, iOS and Windows apps, and a bare-metal target
+standard library, a terminal IDE (TurboDragon), a UI framework for Android, iOS, Windows and Linux apps, and a bare-metal target
 that can host an operating system written in Dragon. Vaelis is one, and lives in its own project.
 
 Website and docs: [dragon-lang.org](https://www.dragon-lang.org/). Build steps are in [BUILD.md](BUILD.md).
@@ -41,10 +41,10 @@ Website and docs: [dragon-lang.org](https://www.dragon-lang.org/). Build steps a
 One project can target several platforms. `package.json` lists them:
 
 ```json
-{ "platforms": ["android", "ios", "windows"] }
+{ "platforms": ["android", "ios", "windows", "linux"] }
 ```
 
-`dragon create <name>` generates all three (`--platforms android,windows` to choose). `dragon run [--platform p]` and
+`dragon create <name>` generates all four (`--platforms android,linux` to choose). `dragon run [--platform p]` and
 `dragon build [--platform p|all]` act on the platforms in that list; with no flag, `run` picks the one that matches your
 OS and `build` builds all. The older single `"platform": "android"` key still works.
 
@@ -53,6 +53,7 @@ OS and `build` builds all. The older single `"platform": "android"` key still wo
 | Android | Jetpack Compose | Kotlin type-checks; not yet run on a device |
 | iOS | SwiftUI (`docs/IOS.md`) | untested |
 | Windows | WPF (`docs/WINDOWS.md`) | `counter` and `components` run on Windows; other screens untested |
+| Linux | GTK3 + WebKitGTK / zero-dep browser fallback (`docs/LINUX.md`) | tested on Ubuntu 24.04 (both backends, C ABI integration tests, desktop apps) |
 
 ## App development
 
@@ -62,12 +63,12 @@ shows the UI in a browser while you work. Apps can be split over many files with
 views come as packages that may carry Kotlin or Swift plugins.
 
 Docs: `docs/FRAMEWORK.md` (start here), `docs/COMPONENTS.md` (what exists and what doesn't), `docs/PACKAGES.md`,
-`docs/RENDERER_PROTOCOL.md`, `docs/IOS.md`, `docs/WINDOWS.md`, `ANDROID_DEVELOPMENT.md`. Samples are in `examples/`:
+`docs/RENDERER_PROTOCOL.md`, `docs/IOS.md`, `docs/WINDOWS.md`, `docs/LINUX.md`, `ANDROID_DEVELOPMENT.md`. Samples are in `examples/`:
 `counter`, `components`, `music_player`, `browser`, `desktop_browser`. If you have code from before the 2.0 vocabulary change,
 `dragon migrate` renames it for you.
 
-`dragon create <name> [--package <id>]` sets up a project: a `package.json`, `lib/main.dgn`, and the Android, iOS and
-Windows project files. `dragon build` and `dragon run` compile the app, build the platform project and, for `run`, install
+`dragon create <name> [--package <id>]` sets up a project: a `package.json`, `lib/main.dgn`, and the Android, iOS,
+Windows and Linux project files. `dragon build` and `dragon run` compile the app, build the platform project and, for `run`, install
 and launch it.
 
 Still young. What has and hasn't been checked:

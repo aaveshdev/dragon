@@ -10,6 +10,7 @@ use crate::engine::{Expr, ExprNode, Stmt, StmtNode, lex, Parser};
 
 pub mod target;
 pub use target::CrossTarget;
+pub(crate) use app::APP_HEADER;
 use target::{ndk_clang_path, ios_clang_and_sysroot};
 
 fn is_builtin_module(name: &str) -> bool {

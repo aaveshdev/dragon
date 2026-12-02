@@ -113,5 +113,6 @@ The iOS renderer in `templates/ios/swift/` follows these steps; see [IOS.md](IOS
 
 ## Renderers
 
-Android (Compose), iOS (SwiftUI, untested) and Windows (WPF, untested) all implement this protocol. The Windows host
-is in `templates/windows/cs/`.
+Android (Compose), iOS (SwiftUI, untested), Windows (WPF), and Linux (GTK3 + WebKitGTK primary host with a zero-dependency
+POSIX browser-window fallback; see [LINUX.md](LINUX.md)) all implement this protocol. The Windows host is in
+`templates/windows/cs/` and the Linux host is in `templates/linux/`.
