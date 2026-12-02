@@ -176,21 +176,19 @@ impl Vm {
 
                         if let Some(exts) = self.extensions.get(type_name) {
                             if let Some(DgnValue::Func(f)) = exts.get(name) {
-                                let f_clone = f.clone();
-                                let obj_capture = obj.clone();
                                 val = DgnValue::Func(Arc::new(DgnFunc {
-                                    name: f.name.clone(), params: f.params.clone(), req_params: f.req_params, body: None,
+                                    name: f.name.clone(),
+                                    params: f.params.clone(),
+                                    req_params: f.req_params,
+                                    body: f.body.clone(),
                                     closure: f.closure.clone(),
-                                    is_native: true,
+                                    is_native: f.is_native,
                                     is_async: f.is_async,
-                                    compiled_chunk: None,
-                                    native_fn: Some(Arc::new(move |args| {
-                                        let rt = tokio::runtime::Handle::current();
-                                        tokio::task::block_in_place(|| {
-                                            rt.block_on(call_dgn_func_impl(f_clone.clone(), args, Some(obj_capture.clone())))
-                                        })
-                                    }))
+                                    compiled_chunk: f.compiled_chunk.clone(),
+                                    native_fn: f.native_fn.clone(),
+                                    bound_this: Some(obj.clone()),
                                 }));
+                                gc_register(&val);
                             }
                         }
                     }
@@ -316,13 +314,12 @@ impl Vm {
                     if let DgnValue::Func(ref f) = func {
                         if f.is_async && !f.is_native {
                             let f_clone = f.clone();
+                            let this_ctx = f_clone.bound_this.clone();
                             let h = tokio::spawn(async move {
-                                call_dgn_func_impl(f_clone, args, None).await
+                                call_dgn_func_impl(f_clone, args, this_ctx).await
                             });
                             let ha = Arc::new(AsyncMutex::new(Some(h)));
-                            self.stack.push(DgnValue::Promise(Arc::new(AsyncMutex::new(
-                                PromiseState::Pending(ha)
-                            ))));
+                            self.stack.push(DgnValue::new_promise(PromiseState::Pending(ha)));
                             ip += 1;
                             continue;
                         }
@@ -363,6 +360,7 @@ impl Vm {
 
                 Instruction::SnapshotNext(ref names) => {
                     let snap = Arc::new(Mutex::new(Env::new(Some(env.clone()), None)));
+                    gc_register_env(&snap);
                     {
                         let cur = env.lock().unwrap();
                         let mut sg = snap.lock().unwrap();
@@ -386,8 +384,11 @@ impl Vm {
                         is_async: *is_async,
                         native_fn: None,
                         compiled_chunk: Some(chunk_arc),
+                        bound_this: None,
                     };
-                    self.stack.push(DgnValue::Func(Arc::new(func)));
+                    let val = DgnValue::Func(Arc::new(func));
+                    gc_register(&val);
+                    self.stack.push(val);
                 }
 
                 Instruction::MakeClass(ref name, ref parent_name, ref body_instrs, ref body_lines) => {
@@ -400,6 +401,7 @@ impl Vm {
                     }
 
                     let class_env = Arc::new(Mutex::new(Env::new(Some(env.clone()), None)));
+                    gc_register_env(&class_env);
                     class_env.lock().unwrap().store.insert(
                         "__class_name__".into(), DgnValue::String(name.clone())
                     );
@@ -845,6 +847,7 @@ pub async fn vm_do_import(
         let module_body = parser.parse().map_err(|e| DgnError::new(&e, line))?;
 
         let mod_env = Arc::new(Mutex::new(Env::new(None, Some(new_env_path))));
+        gc_register_env(&mod_env);
         populate_builtins(mod_env.clone());
         mod_env.lock().unwrap().store.insert("__loading__".to_string(), DgnValue::Bool(true));
         {
@@ -909,7 +912,7 @@ pub fn vm_binary_op(op: &BinOp, l: DgnValue, r: DgnValue, line: usize) -> Result
             (DgnValue::List(a), DgnValue::List(b)) => {
                 let mut combined = a.lock().unwrap().clone();
                 combined.extend(b.lock().unwrap().iter().cloned());
-                Ok(DgnValue::List(Arc::new(Mutex::new(combined))))
+                Ok(DgnValue::new_list(combined))
             },
             _ => Ok(DgnValue::Null),
         },

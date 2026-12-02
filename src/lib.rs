@@ -359,8 +359,9 @@ pub fn dragon_run_wasm(encoded_payload: &str) -> String {
     };
 
     let env = Arc::new(Mutex::new(Env::new(None, None)));
+    gc_register_env(&env);
 
-    env.lock().unwrap().store.insert("__modules__".into(), DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))));
+    env.lock().unwrap().store.insert("__modules__".into(), DgnValue::new_map(HashMap::new()));
     populate_builtins(env.clone());
 
     let mut bundle_map = HashMap::new();
@@ -405,9 +406,10 @@ pub fn dragon_run_source(source_code: &str) -> String {
     let output_buf: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
     let env = Arc::new(Mutex::new(Env::new(None, None)));
+    gc_register_env(&env);
     env.lock().unwrap().store.insert(
         "__modules__".into(),
-        DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))),
+        DgnValue::new_map(HashMap::new()),
     );
     populate_builtins(env.clone());
 
@@ -527,8 +529,9 @@ pub extern "C" fn Dragon_Init() -> c_int {
     {
         let mut e = env.lock().unwrap();
         e.store.clear();
-        e.store.insert("__modules__".into(), DgnValue::Map(Arc::new(Mutex::new(HashMap::new()))));
+        e.store.insert("__modules__".into(), DgnValue::new_map(HashMap::new()));
     }
+    gc_register_env(&env);
     populate_builtins(env.clone());
 
     let mut payload = check_for_bundle(&path);

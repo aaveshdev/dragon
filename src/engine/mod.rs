@@ -33,7 +33,6 @@ use libloading::{Library, Symbol};
 use lazy_static::lazy_static;
 
 use std::cell::RefCell;
-use tokio::task_local;
 
 #[cfg(target_arch = "wasm32")]
 use web_sys;
@@ -69,10 +68,6 @@ static ref BUILTIN_MODULE_CACHE: Mutex<HashMap<String, DgnValue>> =
         ("SKIP", Regex::new(r"^[ \t\r\u{FEFF}\x00]+").unwrap()),
         ("MISMATCH", Regex::new(r"^.").unwrap()),
     ];
-}
-
-task_local! {
-    pub static GC_STATE: RefCell<GcState>;
 }
 
 struct FfiStructDef {

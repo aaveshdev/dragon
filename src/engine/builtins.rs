@@ -126,11 +126,11 @@ fn build_builtin_module(name: &str) -> Option<DgnValue> {
                         serde_json::Value::Bool(b) => DgnValue::Bool(b),
                         serde_json::Value::Number(n) => DgnValue::Number(n.as_f64().unwrap_or(0.0)),
                         serde_json::Value::String(s) => DgnValue::String(s),
-                        serde_json::Value::Array(arr) => DgnValue::List(Arc::new(Mutex::new(arr.into_iter().map(json_to_dgn).collect()))),
+                        serde_json::Value::Array(arr) => DgnValue::new_list(arr.into_iter().map(json_to_dgn).collect()),
                         serde_json::Value::Object(m) => {
                             let mut dgn_map = HashMap::new();
                             for (k, v) in m { dgn_map.insert(k, json_to_dgn(v)); }
-                            DgnValue::Map(Arc::new(Mutex::new(dgn_map)))
+                            DgnValue::new_map(dgn_map)
                         }
                     }
                 }
@@ -2580,7 +2580,6 @@ map.insert("read_float".to_string(), native_fn(|args| {
 
 pub fn populate_builtins(env: Arc<Mutex<Env>>) {
     let mut e = env.lock().unwrap();
-    let gc_env = env.clone();
 
     e.set("show", native_fn(|args| {
         let s = args.iter().map(val_to_string).collect::<Vec<_>>().join(" ");
@@ -2615,8 +2614,8 @@ pub fn populate_builtins(env: Arc<Mutex<Env>>) {
     }
 }));
     e.set("exit", native_fn(|args| { let c = args.get(0).and_then(|v| v.as_number()).map(|n| n as i32).unwrap_or(0); std::process::exit(c); }));
-    e.set("gc", native_fn(move |_| {
-        let count = gc_collect(gc_env.clone());
+    e.set("gc", native_fn(|_| {
+        let count = gc_collect();
         Ok(DgnValue::Number(count as f64))
     }));
 
