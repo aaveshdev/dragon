@@ -1,0 +1,392 @@
+// Standalone RV32IM RAM-loaded executable, not an ESP flash image.
+// C ABI integer-only calls and strict ELF32 relocatable-object linker.
+var E32_ESP=False
+var E32_BASE=0x80000000
+var E32_STACK=0x80010000
+var E32_VARS={}
+var E32_CONST={}
+var E32_ROOT=""
+var E32_OBJECTS=[]
+var E32_SYMBOLS={}
+var E32_CALLS=[]
+var E32_RELOCS=[]
+var E32_DATA=False
+var E32_HI={}
+func e32w(w) {x32(w)}
+func e32li(r,v) {
+    if v< -2147483648 or v>4294967295 {raise "RV32 immediate outside word range"}
+    var lo=v&4095
+    if lo>=2048 {lo=lo-4096}
+    if v>= -2048 and v<=2047 {e32w(rv_i(19,0,r,0,v))}
+    else {e32w(rv_u(55,r,(v-lo)>>12)) if lo!=0 {e32w(rv_i(19,0,r,r,lo))}}
+}
+func e32j(rd,off) {
+    if off%2!=0 or off< -1048576 or off>=1048576 {raise "RV32 JAL range"}
+    return (((off>>20)&1)<<31)|(((off>>1)&1023)<<21)|(((off>>11)&1)<<20)|(((off>>12)&255)<<12)|(rd<<7)|111
+}
+func e32jump() {var p=len(X_B) e32w(0) return p}
+func e32patch(p,t) {xp(p,e32j(0,t-p))}
+func e32push() {e32w(rv_i(19,0,2,2,-16)) e32w(rv_s(35,2,2,10,0))}
+func e32pop(r) {e32w(rv_i(3,2,r,2,0)) e32w(rv_i(19,0,2,2,16))}
+func e32const(e) {
+    if e[0]=="Int" {return e[2]}
+    if e[0]=="Bool" {if e[2] {return 1} return 0}
+    if e[0]=="Var" {
+        if CH_MAC[e[2]]!=null {return ch_eval(CH_MAC[e[2]],{},False,0)}
+        if E32_CONST[e[2]]!=null {return E32_CONST[e[2]]}
+    }
+    if e[0]=="Unary" and e[2]=="-" {return -e32const(e[3])}
+    if e[0]=="Binary" {return ch_op(e[2],e32const(e[3]),e32const(e[4]))}
+    raise "RV32 requires integer constant at "+str(e[1])
+}
+func e32store(addr,v) {e32li(5,addr) e32li(10,v) e32w(rv_s(35,2,5,10,0))}
+func e32gpio(name,args) {
+    if not E32_ESP {raise "GPIO helpers require esp32c3-ram"}
+    if len(args)==0 {raise "missing GPIO pin"}
+    var pin=e32const(args[0])
+    // Avoid flash, strap, USB and ROM UART pins in these convenience functions.
+    if not [0,1,3,4,5,6,7,10].contains(pin) {raise "GPIO helper restricted to pins 0,1,3,4,5,6,7,10"}
+    var mask=1<<pin
+    if name=="pin_mode" and len(args)==2 {
+        var mode=e32const(args[1])
+        if mode<0 or mode>2 {raise "invalid GPIO mode"}
+        e32store(0x60004028,mask)
+        e32store(0x60004554+pin*4,0x480)
+        var mux=0x1600 // function 1, minimal nonzero drive, input enabled
+        if mode==2 {mux=mux|0x100}
+        e32store(0x60009004+pin*4,mux)
+        if mode==1 {e32store(0x6000400c,mask) e32store(0x60004024,mask)}
+        return null
+    }
+    if name=="digital_read" and len(args)==1 {
+        e32li(5,0x6000403c) e32w(rv_i(3,2,10,5,0))
+        e32li(5,mask) e32w(rv_r(0,7,10,10,5)) e32w(rv_r(0,3,10,0,10)) return null
+    }
+    if name=="digital_write" and len(args)==2 {
+        e32expr(args[1])
+        e32w(rv_b(1,10,0,8)) var no=e32jump()
+        e32store(0x60004008,mask) var end=e32jump()
+        e32patch(no,len(X_B)) e32store(0x6000400c,mask)
+        e32patch(end,len(X_B)) return null
+    }
+    raise "invalid GPIO call"
+}
+func e32expr(e) {
+    var t=e[0]
+    if t=="Int" or t=="Bool" or t=="Var" and (CH_MAC[e[2]]!=null or E32_CONST[e[2]]!=null) {e32li(10,e32const(e)) return null}
+    if t=="Var" {
+        var r=E32_VARS[e[2]]
+        if r==null {raise "unknown RV32 variable "+e[2]}
+        e32w(rv_i(19,0,10,r,0)) return null
+    }
+    if t=="Unary" and e[2]=="-" {e32expr(e[3]) e32w(rv_r(32,0,10,0,10)) return null}
+    if t=="Call" {
+        if e[2][0]!="Var" {raise "RV32 calls require plain names"}
+        var name=e[2][2] var args=e[3]
+        if ["pin_mode","digital_write","digital_read"].contains(name) {e32gpio(name,args) return null}
+        if name=="reg_read32" and len(args)==1 {
+            e32expr(args[0]) e32w(rv_i(3,2,10,10,0)) return null
+        }
+        if name=="reg_write32" and len(args)==2 {
+            e32expr(args[0]) e32push() e32expr(args[1]) e32pop(5)
+            e32w(rv_s(35,2,5,10,0)) return null
+        }
+        if name=="delay_cycles" and len(args)==1 {
+            e32expr(args[0])
+            e32w(rv_b(0,10,0,12))
+            e32w(rv_i(19,0,10,10,-1)) e32w(rv_b(1,10,0,-4)) return null
+        }
+        if CH_FUNCS[name]==null {raise "RV32 undeclared C function "+name}
+        if len(args)!=CH_FUNCS[name] or len(args)>8 {raise "RV32 C ABI arity mismatch "+name}
+        for a in args {e32expr(a) e32push()}
+        var i=len(args)-1
+        while i>=0 {e32pop(10+i) i=i-1}
+        E32_CALLS.push([len(X_B),name]) e32w(0) return null
+    }
+    if t=="Binary" {
+        e32expr(e[3]) e32push() e32expr(e[4]) e32pop(5)
+        var op=e[2]
+        var f={"+" :0,"-":0,"*":0,"/":4,"%":6,"&":7,"|":6,"^":4,"<<":1,">>":5}
+        if f[op]!=null {
+            var kind=0
+            if op=="-" or op==">>" {kind=32} elif op=="*" or op=="/" or op=="%" {kind=1}
+            e32w(rv_r(kind,f[op],10,5,10)) return null
+        }
+        if op=="==" or op=="!=" {
+            e32w(rv_r(0,4,10,5,10))
+            if op=="==" {e32w(rv_i(19,3,10,10,1))} else {e32w(rv_r(0,3,10,0,10))}
+            return null
+        }
+        if ["<",">","<=",">="].contains(op) {
+            if op=="<" or op==">=" {e32w(rv_r(0,2,10,5,10))} else {e32w(rv_r(0,2,10,10,5))}
+            if op=="<=" or op==">=" {e32w(rv_i(19,4,10,10,1))}
+            return null
+        }
+    }
+    raise "unsupported RV32 expression "+t+" line "+str(e[1])
+}
+func e32false(e) {e32expr(e) e32w(rv_b(1,10,0,8)) return e32jump()}
+func e32stmt(s) {
+    var t=s[0]
+    if t=="Block" or t=="Multi" {for st in s[2] {e32stmt(st)} return null}
+    if t=="Import" {
+        if s[3]!=null {raise "RV32 header/object alias unsupported"}
+        if s[2]=="arduino" and E32_ESP {return null}
+        if s[2].ends_with(".h") {ch_import(s[2],E32_ROOT) return null}
+        if s[2].ends_with(".o") or s[2].ends_with(".a") {
+            var p=ch_find(s[2],E32_ROOT)
+            if p==null {raise "RV32 object not found "+s[2]}
+            if not E32_OBJECTS.contains(p) {E32_OBJECTS.push(p)} return null
+        }
+        raise "RV32 supports C headers and ELF32 object imports"
+    }
+    if t=="ConstDecl" {if E32_CONST[s[2]]!=null or E32_VARS[s[2]]!=null or CH_MAC[s[2]]!=null {raise "duplicate RV32 constant"} E32_CONST[s[2]]=e32const(s[3]) return null}
+    if t=="Expr" {
+        var e=s[2]
+        if e[0]=="Assign" and e[2][0]=="Var" {
+            var n=e[2][2]
+            if CH_MAC[n]!=null or E32_CONST[n]!=null {raise "cannot assign RV32 constant"}
+            e32expr(e[3])
+            var r=E32_VARS[n]
+            if r==null {
+                if len(E32_VARS)>=10 {raise "RV32 RAM target supports ten word locals"}
+                r=18+len(E32_VARS) E32_VARS[n]=r
+            }
+            e32w(rv_i(19,0,r,10,0)) return null
+        }
+        if e[0]=="Call" {e32expr(e) return null}
+        if (e[0]=="PostOp" or e[0]=="PreOp") and e[3][0]=="Var" {
+            var r=E32_VARS[e[3][2]]
+            if r==null {raise "unknown RV32 local"}
+            var delta=-1 if e[2]=="++" or e[2]=="INC" {delta=1}
+            e32w(rv_i(19,0,r,r,delta)) return null
+        }
+        raise "unsupported RV32 statement expression"
+    }
+    if t=="IfChain" {
+        var ends=[]
+        for arm in s[2] {
+            var no=null if arm[0]!=null {no=e32false(arm[0])}
+            e32stmt(arm[1]) ends.push(e32jump())
+            if no!=null {e32patch(no,len(X_B))}
+        }
+        for p in ends {e32patch(p,len(X_B))}
+        return null
+    }
+    if t=="While" or t=="CFor" {
+        if t=="CFor" and s[2]!=null {e32stmt(["Expr",s[1],s[2]])}
+        var start=len(X_B) var test=s[2] var body=s[3]
+        if t=="CFor" {test=s[3] body=s[5]}
+        var end=null if test!=null {end=e32false(test)}
+        e32stmt(body)
+        if t=="CFor" and s[4]!=null {e32stmt(["Expr",s[1],s[4]])}
+        e32patch(e32jump(),start)
+        if end!=null {e32patch(end,len(X_B))} return null
+    }
+    raise "unsupported RV32 statement "+t+" line "+str(s[1])
+}
+// ELF32 ET_REL reader. Strict bounds and only executable PROGBITS sections.
+func e32bounds(b,p,n) {if p<0 or n<0 or p>len(b) or n>len(b)-p {raise "truncated RV32 object"}}
+func e32u(b,p,n) {e32bounds(b,p,n) var v=0 var i=n-1 while i>=0 {v=(v<<8)|b[p+i] i=i-1} return v}
+func e32str(b,p,end) {
+    if p<0 or p>=end or end>len(b) {raise "bad ELF string offset"}
+    var out=[] while p<end and b[p]!=0 {out.push(chr(b[p])) p=p+1}
+    if p==end {raise "unterminated ELF string"} return out.join("")
+}
+func e32object(b,path) {
+    e32bounds(b,0,52)
+    if e32u(b,0,4)!=0x464c457f or b[4]!=1 or b[5]!=1 or b[6]!=1 or e32u(b,16,2)!=1 or e32u(b,18,2)!=243 or e32u(b,20,4)!=1 {raise "not little-endian RV32 ET_REL: "+path}
+    // Reject compressed instructions, floating ABIs and reduced-register objects.
+    if e32u(b,36,4)!=0 {raise "RV32 object must use plain RV32IM/ILP32 ELF flags"}
+    var sh=e32u(b,32,4) var count=e32u(b,48,2)
+    if count==0 or e32u(b,46,2)!=40 {raise "invalid ELF section table"}
+    e32bounds(b,sh,count*40)
+    var secs=[] var locs={} var i=0
+    while i<count {
+        var p=sh+i*40 var typ=e32u(b,p+4,4) var flags=e32u(b,p+8,4)
+        var off=e32u(b,p+16,4) var size=e32u(b,p+20,4)
+        var link=e32u(b,p+24,4) var info=e32u(b,p+28,4) var align=e32u(b,p+32,4) var ents=e32u(b,p+36,4)
+        secs.push([typ,flags,off,size,link,info,align,ents])
+        if typ!=8 {e32bounds(b,off,size)}
+        if flags&2!=0 and size>0 {
+            if flags&0x400!=0 or (typ!=1 and typ!=8) {raise "unsupported RV32 allocated section"}
+            var exec=flags&4!=0
+            if exec and (typ!=1 or flags&1!=0 or size%4!=0) {raise "invalid executable section"}
+            if not exec {
+                if E32_ESP {raise "ESP32-C3 needs separate DRAM data segments; data section unsupported"}
+                E32_DATA=True
+            }
+            if align>4096 or align>1 and align&(align-1)!=0 or size>16777216 or len(X_B)+size>16777216 {raise "invalid RV32 section alignment/size"}
+            xpad(max(4,align)) locs[str(i)]=len(X_B)
+            var j=0 while j<size {if typ==8 {X_B.push(0)} else {X_B.push(b[off+j])} j=j+1}
+        }
+        i=i+1
+    }
+    var syms={} i=0
+    for sec in secs {
+        if sec[0]==2 {
+            if sec[7]!=16 or sec[3]%16!=0 or sec[4]>=count {raise "invalid RV32 symbol table"}
+            var st=secs[sec[4]] if st[0]!=3 {raise "invalid symbol strings"}
+            var arr=[] var p=sec[2]
+            while p<sec[2]+sec[3] {
+                var name=e32str(b,st[2]+e32u(b,p,4),st[2]+st[3])
+                var val=e32u(b,p+4,4) var bind=b[p+12]>>4 var typ=b[p+12]&15 var ndx=e32u(b,p+14,2)
+                var addr=null var base=locs[str(ndx)]
+                if base!=null {
+                    if val>secs[ndx][3] {raise "RV32 symbol outside section"}
+                    addr=base+val
+                    if bind==1 and name!="" {
+                        if E32_SYMBOLS[name]!=null {raise "duplicate ELF symbol "+name}
+                        E32_SYMBOLS[name]=addr
+                    }
+                }
+                arr.push([name,addr,ndx]) p=p+16
+            }
+            syms[str(i)]=arr
+        }
+        i=i+1
+    }
+    for sec in secs {
+        if sec[0]==4 or sec[0]==9 {
+            var base=locs[str(sec[5])]
+            if base==null {continue}
+            if sec[0]!=4 or sec[7]!=12 or sec[3]%12!=0 {raise "unsupported RV32 relocation table"}
+            var arr=syms[str(sec[4])] if arr==null {raise "missing RV32 relocation symbols"}
+            var p=sec[2]
+            while p<sec[2]+sec[3] {
+                var off=e32u(b,p,4) var info=e32u(b,p+4,4) var typ=info&255 var si=info>>8
+                var add=e32u(b,p+8,4) if add>=2147483648 {add=add-4294967296}
+                var need=4 if typ==18 or typ==19 {need=8}
+                if off%4!=0 or off+need>secs[sec[5]][3] or si>=len(arr) {raise "invalid RV32 relocation offset"}
+                if typ!=0 and typ!=51 {E32_RELOCS.push([base+off,typ,arr[si],add])}
+                p=p+12
+            }
+        }
+    }
+}
+func e32field(b,p,n) {
+    e32bounds(b,p,n) var out=[]
+    var i=0 while i<n {out.push(chr(b[p+i])) i=i+1}
+    return out.join("").trim()
+}
+func e32file(path) {
+    var b=file.read_bytes(path)
+    if not path.ends_with(".a") {e32object(b,path) return null}
+    if e32field(b,0,8)!="!<arch>" {raise "not a regular static archive "+path}
+    var pos=8
+    while pos<len(b) {
+        e32bounds(b,pos,60)
+        var name=e32field(b,pos,16) var size=ch_number(e32field(b,pos+48,10))
+        if b[pos+58]!=96 or b[pos+59]!=10 {raise "invalid static archive member"}
+        var start=pos+60 e32bounds(b,start,size)
+        if name!="/" and name!="//" and name!="/SYM64/" and not name.starts_with("__.SYMDEF") {
+            var skip=0
+            if name.starts_with("#1/") {skip=ch_number(name.substring(3,len(name)))}
+            if skip>size {raise "invalid archive member name"}
+            var member=[] var i=skip
+            while i<size {member.push(b[start+i]) i=i+1}
+            e32object(member,path+":"+name)
+        }
+        pos=start+size+(size&1)
+        if pos>len(b) {raise "missing archive padding"}
+    }
+}
+func e32dest(sym) {
+    var d=sym[1]
+    if d==null and sym[2]==0 {d=E32_SYMBOLS[sym[0]]}
+    if d==null {raise "unresolved ELF symbol "+sym[0]}
+    return d
+}
+func e32link() {
+    for p in E32_OBJECTS {e32file(p)}
+    for fix in E32_CALLS {
+        var dest=E32_SYMBOLS[fix[1]]
+        if dest==null {raise "unresolved C function "+fix[1]}
+        xp(fix[0],e32j(1,dest-fix[0]))
+    }
+    E32_HI={}
+    for fix in E32_RELOCS {
+        if fix[1]==23 {
+            var d=e32dest(fix[2])+fix[3]-fix[0]
+            E32_HI[str(fix[0])]=d
+        }
+    }
+    for fix in E32_RELOCS {
+        var p=fix[0] var typ=fix[1] var sym=fix[2] var dest=sym[1]
+        if dest==null and sym[2]==0 {dest=E32_SYMBOLS[sym[0]]}
+        if dest==null {raise "unresolved ELF symbol "+sym[0]}
+        var delta=dest+fix[3]-p
+        if typ==18 or typ==19 {
+            var old=xr(p) var next=xr(p+4)
+            if old&127!=23 or next&127!=103 {raise "invalid RV32 CALL relocation"}
+            var lo=delta&4095 if lo>=2048 {lo=lo-4096}
+            xp(p,(old&4095)|((((delta-lo)>>12)&1048575)<<12))
+            xp(p+4,(next&1048575)|((lo&4095)<<20))
+        } elif typ==17 {
+            var old=xr(p) if old&127!=111 {raise "invalid RV32 JAL relocation"}
+            xp(p,e32j((old>>7)&31,delta))
+        } elif typ==16 {
+            var old=xr(p)
+            if old&127!=99 or delta%2!=0 or delta< -4096 or delta>=4096 {raise "invalid RV32 BRANCH relocation"}
+            xp(p,rv_b((old>>12)&7,(old>>15)&31,(old>>20)&31,delta))
+        } elif typ==1 {xp(p,E32_BASE+dest+fix[3])}
+        elif typ==23 or typ==26 {
+            var value=delta if typ==26 {value=E32_BASE+dest+fix[3]}
+            var old=xr(p) var expected=typ==23?23:55
+            if old&127!=expected {raise "invalid RV32 HI20 relocation"}
+            var lo=value&4095 if lo>=2048 {lo=lo-4096}
+            xp(p,(old&4095)|((((value-lo)>>12)&1048575)<<12))
+        } elif [24,25,27,28].contains(typ) {
+            var value=E32_BASE+dest+fix[3]
+            if typ==24 or typ==25 {
+                value=E32_HI[str(dest+fix[3])]
+                if value==null {raise "RV32 PCREL_LO12 lacks matching HI20"}
+            }
+            var lo=value&4095 var old=xr(p)
+            if typ==24 or typ==27 {
+                if not [3,19,103].contains(old&127) {raise "invalid RV32 LO12_I relocation"}
+                xp(p,(old&1048575)|(lo<<20))
+            } else {
+                if old&127!=35 {raise "invalid RV32 LO12_S relocation"}
+                xp(p,(old&0x01fff07f)|((lo&31)<<7)|((lo>>5)<<25))
+            }
+        }
+        else {raise "unsupported RV32 relocation "+str(typ)}
+    }
+}
+func rv32embed_compile(ast,inp,output) {
+    if E32_BASE<0 or E32_BASE>0xffffffff or E32_BASE%4096!=0 or E32_STACK<=0 or E32_STACK>0xffffffff or E32_STACK%16!=0 {raise "RV32 needs page-aligned load address and 16-byte-aligned RAM stack"}
+    X_B=[] E32_VARS={} E32_CONST={} E32_ROOT=ca_parent(inp) E32_OBJECTS=[] E32_SYMBOLS={} E32_CALLS=[] E32_RELOCS=[] E32_DATA=False
+    ch_reset() CH_MAC["__riscv"]="1" CH_MAC["__riscv_xlen"]="32"
+    if E32_ESP {CH_MAC["CONFIG_IDF_TARGET_ESP32C3"]="1" E32_CONST={"INPUT":0,"OUTPUT":1,"INPUT_PULLUP":2,"HIGH":1,"LOW":0}}
+    e32li(2,E32_STACK)
+    var i=18 while i<=27 {e32li(i,0) i=i+1}
+    e32stmt(ast) e32w(e32j(0,0))
+    e32link()
+    var code=X_B
+    if E32_BASE+len(code)>0x100000000 or E32_STACK>E32_BASE and E32_STACK<E32_BASE+len(code)+4096 {raise "RV32 image overlaps stack or address limit"}
+    if E32_ESP {
+        // One IRAM-only RAM-download segment; no flash layout, ROM startup or SDK.
+        if E32_BASE<0x40380000 or E32_BASE+len(code)>0x403e0000 or E32_STACK<0x3fc81000 or E32_STACK>0x3fce0000 {raise "ESP32-C3 RAM address outside allowed SRAM"}
+        var alias=E32_BASE-0x700000
+        if E32_STACK>alias and E32_STACK-4096<alias+len(code) {raise "ESP32-C3 aliased stack overlaps image"}
+        X_B=[0xe9,1,2,0] x32(E32_BASE)
+        xbytes([0xee,0,0,0,5,0,0,0,0,255,255,0,0,0,0,0])
+        x32(E32_BASE) x32(len(code)) xbytes(code)
+        var check=0xef for byte in code {check=check^byte}
+        while len(X_B)%16!=15 {X_B.push(0)}
+        X_B.push(check)
+        if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".bin")}
+    } else {
+        // ELF32 Ehdr + one loadable segment at offset 4096.
+        X_B=[127,69,76,70,1,1,1,0,0,0,0,0,0,0,0,0]
+        x32(0x00f30002) x32(1) x32(E32_BASE) x32(52) x32(0) x32(0)
+        x32(0x00200034) x32(1) x32(0)
+        x32(1) x32(4096) x32(E32_BASE) x32(E32_BASE) x32(len(code)) x32(len(code)) x32(E32_DATA?7:5) x32(4096)
+        xpad(4096) xbytes(code)
+        if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".elf")}
+    }
+    if ca_norm(output)==ca_norm(inp) {raise "input and output paths coincide"}
+    mc_mkdir(ca_parent(output))
+    if not file.publish(output,X_B,False) {raise "cannot write RV32 ELF"}
+}

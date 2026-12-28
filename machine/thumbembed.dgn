@@ -1,0 +1,279 @@
+// Direct ARMv6-M Thumb instruction emitter: no assembler, compiler or runtime.
+var T_B=[]
+var T_VARS={}
+var T_CONST={}
+var T_ROOT=""
+var T_PICO=False
+var T_STM=False
+var T_BASE=0x20000000
+var T_STACK=0x20010000
+func t16(w) {T_B.push(w&255) T_B.push((w>>8)&255)}
+func t32(w) {t16(w&65535) t16((w>>16)&65535)}
+func tli(r,v) {
+    if v< -2147483648 or v>4294967295 {raise "Thumb 32-bit immediate out of range"}
+    v=v&0xffffffff
+    var shift=24
+    while shift>0 and (v>>shift)==0 {shift=shift-8}
+    t16(0x2000|(r<<8)|((v>>shift)&255))
+    while shift>0 {shift=shift-8 t16(0x0200|(r<<3)|r) var b=(v>>shift)&255 if b!=0 {t16(0x3000|(r<<8)|b)}}
+}
+func tjump() {var p=len(T_B) t16(0) return p}
+func tpatch(p,d) {
+    var delta=d-p-4
+    if delta%2!=0 or delta< -2048 or delta>=2048 {raise "Thumb branch exceeds 2 KiB range"}
+    var w=0xe000|((delta>>1)&2047) T_B[p]=w&255 T_B[p+1]=w>>8
+}
+func tcmpbool(cond) {
+    t16(0xd000|(cond<<8)) // true: jump over false MOV and B
+    // conditional target is p+4, so skip 2 instructions by using delta 2
+    var p=len(T_B)-2 T_B[p]=1
+    t16(0x2000) t16(0xe000) t16(0x2001)
+}
+func tconst(e) {
+    if e[0]=="Int" {return e[2]}
+    if e[0]=="Bool" {return e[2]?1:0}
+    if e[0]=="Var" {
+        if CH_MAC[e[2]]!=null {return ch_eval(CH_MAC[e[2]],{},False,0)}
+        if T_CONST[e[2]]!=null {return T_CONST[e[2]]}
+    }
+    if e[0]=="Unary" and e[2]=="-" {return -tconst(e[3])}
+    if e[0]=="Binary" {return ch_op(e[2],tconst(e[3]),tconst(e[4]))}
+    raise "Thumb integer constant required"
+}
+func tstore(a,v) {tli(1,a) tli(0,v) t16(0x6008)}
+// Poll an MMIO bitmask with a finite instruction budget, returning r0=1/0.
+func twait(addr,mask) {
+    tli(2,65535)
+    var start=len(T_B)
+    tli(1,addr) t16(0x6808) tli(1,mask) t16(0x4008) t16(0x4288)
+    t16(0xd100) var good=tjump()
+    t16(0x3a01) t16(0xd000) tpatch(tjump(),start)
+    tli(0,0) var end=tjump()
+    tpatch(good,len(T_B)) tli(0,1) tpatch(end,len(T_B))
+}
+func trmw(addr,mask,value) {
+    tli(1,addr) t16(0x6808) tli(2,mask) t16(0x4010)
+    if value!=0 {tli(2,value) t16(0x4310)}
+    t16(0x6008)
+}
+func tstm_gpio(n,args) {
+    var pin=tconst(args[0])
+    // PA0..PA12, PB0..PB1/PB5..PB15, PC13..PC15. Exclude JTAG/SWD.
+    if not ((pin>=0 and pin<=12) or (pin>=16 and pin<=17) or (pin>=21 and pin<=31) or (pin>=45 and pin<=47)) {raise "STM32F103 GPIO pin not supported"}
+    var port=pin>>4 var bit=(pin%16) var mask=1<<bit
+    var base=0x40010800+port*1024
+    if n=="pin_mode" and len(args)==2 {
+        var mode=tconst(args[1])
+        if mode<0 or mode>2 {raise "invalid STM32 GPIO mode"}
+        trmw(0x40021018,0xffffffff,1<<(port+2))
+        // F1 CRL/CRH: input floating 0100; pull-up input 1000; push-pull 2MHz 0010.
+        if mode==2 {tstore(base+16,mask)}
+        if mode==1 {tstore(base+16,mask<<16)}
+        var shift=(bit%8)*4
+        trmw(base+(bit>=8?4:0),0xffffffff^(15<<shift),(mode==0?4:mode==1?2:8)<<shift)
+        return null
+    }
+    if n=="digital_write" and len(args)==2 {
+        texpr(args[1]) t16(0x2800) t16(0xd100) var no=tjump()
+        tstore(base+16,mask) var end=tjump()
+        tpatch(no,len(T_B)) tstore(base+16,mask<<16) tpatch(end,len(T_B)) return null
+    }
+    if n=="digital_read" and len(args)==1 {
+        tli(1,base+8) t16(0x6808) tli(1,mask) t16(0x4008) t16(0x2800) tcmpbool(1) return null
+    }
+    raise "invalid STM32 GPIO operation"
+}
+func tpico_periph(n,args) {
+    if not T_PICO {raise "PWM/ADC helper requires rp2040-ram"}
+    if len(args)==0 {raise "peripheral needs pin"}
+    var pin=tconst(args[0])
+    if n=="adc_read" and len(args)==1 {
+        if pin<26 or pin>29 {raise "RP2040 ADC needs GPIO26..29"}
+        tstore(0x4000f000,0x121)
+        twait(0x4000c008,0x121)
+        t16(0x2800) t16(0xd100) var fail=tjump()
+        tstore(0xd0000028,1<<pin)
+        tstore(0x40014004+pin*8,31)
+        tstore(0x4001c004+pin*4,0x80) // OD=1, IE=0, no pulls
+        tstore(0x4004c000,1|((pin-26)<<12))
+        twait(0x4004c000,0x100)
+        t16(0x2800) t16(0xd100) var fail2=tjump()
+        tstore(0x4004c000,5|((pin-26)<<12))
+        twait(0x4004c000,0x100)
+        t16(0x2800) t16(0xd100) var fail3=tjump()
+        tli(1,0x4004c000) t16(0x6808) tli(1,0x200) t16(0x4008) t16(0x2800) t16(0xd000) var fail4=tjump()
+        tli(1,0x4004c004) t16(0x6808) tli(1,4095) t16(0x4008) var end=tjump()
+        for f in [fail,fail2,fail3,fail4] {tpatch(f,len(T_B))}
+        tli(0,0xffffffff) tpatch(end,len(T_B))
+        return null
+    }
+    if pin<0 or pin>28 {raise "RP2040 PWM pin must be GPIO0..28"}
+    var base=0x40050000+((pin>>1)%8)*20
+    if n=="pwm_begin" and len(args)==3 {
+        var div=tconst(args[1]) var top=tconst(args[2])
+        if div<16 or div>4095 or top<1 or top>65534 {raise "RP2040 PWM divider 16..4095 (sixteenths), top 1..65534"}
+        tstore(0x4000f000,0x4120)
+        twait(0x4000c008,0x4120) t16(0x2800) t16(0xd100) var fail=tjump()
+        tstore(base,0) tstore(base+4,div) tstore(base+8,0) tstore(base+12,0) tstore(base+16,top)
+        tstore(0x4001c004+pin*4,0x52) tstore(0x40014004+pin*8,4)
+        tstore(base,1) tli(0,1) var end=tjump() tpatch(fail,len(T_B)) tli(0,0) tpatch(end,len(T_B))
+        return null
+    }
+    if n=="pwm_attach" and len(args)==1 {
+        // Caller must already own and configure the slice, then attach its other channel.
+        tstore(0x4001c004+pin*4,0x52) tstore(0x40014004+pin*8,4) return null
+    }
+    if n=="pwm_duty" and len(args)==2 {
+        // Reject negative or >16-bit values; compare against TOP+1, preserving the other halfword.
+        texpr(args[1]) t16(0x2800) t16(0xda00) var fail=tjump()
+        tli(1,base+16) t16(0x6809) t16(0x3101) t16(0x4288) t16(0xdd00) var fail2=tjump()
+        if pin%2!=0 {t16(0x0400)}
+        tli(1,base+12) t16(0x680a) tli(3,pin%2==0?0xffff0000:65535)
+        t16(0x401a) t16(0x4310) t16(0x6008) tli(0,1) var end=tjump()
+        tpatch(fail,len(T_B)) tpatch(fail2,len(T_B)) tli(0,0) tpatch(end,len(T_B))
+        return null
+    }
+    raise "unsupported RP2040 PWM/ADC operation"
+}
+func tgpio(n,args) {
+    if len(args)==0 {raise "GPIO helper needs pin"}
+    if T_STM {tstm_gpio(n,args) return null}
+    if not T_PICO {raise "GPIO helper requires rp2040-ram or stm32f103-ram"}
+    var pin=tconst(args[0])
+    if pin<0 or pin>28 {raise "RP2040 GPIO helper accepts pins 0..28; check board pinout"}
+    var mask=1<<pin
+    if n=="pin_mode" and len(args)==2 {
+        var mode=tconst(args[1])
+        if mode<0 or mode>2 {raise "invalid GPIO mode"}
+        // Release IO_BANK0 and PADS_BANK0 reset, wait for RESET_DONE.
+        tstore(0x4000f000,(1<<5)|(1<<8))
+        var again=len(T_B)
+        tli(1,0x4000c008) t16(0x6808) tli(1,0x120) t16(0x4008) t16(0x4288)
+        t16(0xd000) tpatch(tjump(),again)
+        tstore(0xd0000028,mask)
+        tstore(0x40014004+pin*8,5)
+        tstore(0x4001c004+pin*4,mode==2?0x5a:0x52) // IE, Schmitt, 4mA; optional pull-up
+        if mode==1 {tstore(0xd0000018,mask) tstore(0xd0000024,mask)}
+        return null
+    }
+    if n=="digital_write" and len(args)==2 {
+        texpr(args[1]) t16(0x2800) t16(0xd100) var no=tjump()
+        tstore(0xd0000014,mask) var end=tjump()
+        tpatch(no,len(T_B)) tstore(0xd0000018,mask) tpatch(end,len(T_B)) return null
+    }
+    if n=="digital_read" and len(args)==1 {
+        tli(1,0xd0000004) t16(0x6808) tli(1,mask) t16(0x4008) t16(0x2800) tcmpbool(1) return null
+    }
+    raise "invalid RP2040 GPIO operation"
+}
+func texpr(e) {
+    var k=e[0]
+    if k=="Int" or k=="Bool" or k=="Var" and (T_CONST[e[2]]!=null or CH_MAC[e[2]]!=null) {tli(0,tconst(e)) return null}
+    if k=="Var" {
+        var r=T_VARS[e[2]]
+        if r==null {raise "unknown Thumb variable "+e[2]}
+        t16(0x4600|(r<<3)) return null
+    }
+    if k=="Unary" and e[2]=="-" {texpr(e[3]) t16(0x4240) return null}
+    if k=="Call" {
+        if e[2][0]!="Var" {raise "Thumb requires plain function name"}
+        var n=e[2][2] var a=e[3]
+        if ["pin_mode","digital_read","digital_write"].contains(n) {tgpio(n,a) return null}
+        if ["pwm_begin","pwm_attach","pwm_duty","adc_read"].contains(n) {tpico_periph(n,a) return null}
+        if n=="reg_read32" and len(a)==1 {texpr(a[0]) t16(0x6800) return null}
+        if n=="reg_write32" and len(a)==2 {texpr(a[0]) t16(0xb401) texpr(a[1]) t16(0xbc02) t16(0x6008) return null}
+        if n=="delay_cycles" and len(a)==1 {texpr(a[0]) t16(0x2800) t16(0xd001) t16(0x3801) t16(0xd1fd) return null}
+        raise "unsupported Thumb call "+n
+    }
+    if k=="Binary" {
+        texpr(e[3]) t16(0xb401) texpr(e[4]) t16(0xbc02)
+        var op=e[2]
+        if op=="+" {t16(0x1808)}
+        elif op=="-" {t16(0x1a08)}
+        elif op=="*" {t16(0x4348)}
+        elif ["&","|","^"].contains(op) {t16({"&":0x4008,"|":0x4308,"^":0x4048}[op])}
+        elif op=="<<" or op==">>" {t16(op=="<<"?0x4081:0x4101) t16(0x4608)}
+        elif ["==","!=","<",">","<=",">="].contains(op) {
+            t16(0x4281) tcmpbool({"==":0,"!=":1,"<":11,">":12,"<=":13,">=":10}[op])
+        } else {raise "unsupported Thumb arithmetic "+op}
+        return null
+    }
+    raise "unsupported Thumb expression "+k
+}
+func tfalse(e) {texpr(e) t16(0x2800) t16(0xd100) return tjump()}
+func tstmt(s) {
+    var k=s[0]
+    if k=="Block" or k=="Multi" {for st in s[2] {tstmt(st)} return null}
+    if k=="Import" {
+        if s[3]!=null {raise "Thumb import aliases unsupported"}
+        if s[2]=="arduino" and (T_PICO or T_STM) {return null}
+        if s[2].ends_with(".h") {ch_import(s[2],T_ROOT) return null}
+        raise "Thumb imports require integer headers"
+    }
+    if k=="ConstDecl" {if T_CONST[s[2]]!=null or T_VARS[s[2]]!=null or CH_MAC[s[2]]!=null {raise "duplicate Thumb constant"} T_CONST[s[2]]=tconst(s[3]) return null}
+    if k=="Expr" {
+        var e=s[2]
+        if e[0]=="Assign" and e[2][0]=="Var" {
+            var n=e[2][2]
+            if T_CONST[n]!=null or CH_MAC[n]!=null {raise "cannot assign Thumb constant"}
+            texpr(e[3])
+            var r=T_VARS[n]
+            if r==null {if len(T_VARS)>=4 {raise "Thumb supports four word locals"} r=4+len(T_VARS) T_VARS[n]=r}
+            t16(0x4600|r) return null
+        }
+        if e[0]=="Call" {texpr(e) return null}
+        if (e[0]=="PostOp" or e[0]=="PreOp") and e[3][0]=="Var" {
+            var r=T_VARS[e[3][2]] if r==null {raise "unknown Thumb variable"}
+            t16((e[2]=="++" or e[2]=="INC"?0x3001:0x3801)|(r<<8)) return null
+        }
+        raise "unsupported Thumb statement expression"
+    }
+    if k=="IfChain" {
+        var ends=[]
+        for arm in s[2] {
+            var no=null if arm[0]!=null {no=tfalse(arm[0])}
+            tstmt(arm[1]) ends.push(tjump())
+            if no!=null {tpatch(no,len(T_B))}
+        }
+        for p in ends {tpatch(p,len(T_B))}
+        return null
+    }
+    if k=="While" or k=="CFor" {
+        if k=="CFor" and s[2]!=null {tstmt(["Expr",s[1],s[2]])}
+        var start=len(T_B) var test=s[2] var body=s[3]
+        if k=="CFor" {test=s[3] body=s[5]}
+        var end=null if test!=null {end=tfalse(test)}
+        tstmt(body)
+        if k=="CFor" and s[4]!=null {tstmt(["Expr",s[1],s[4]])}
+        tpatch(tjump(),start) if end!=null {tpatch(end,len(T_B))}
+        return null
+    }
+    raise "unsupported Thumb statement "+k
+}
+func thumb_compile(ast,inp,output) {
+    T_B=[] T_VARS={} T_ROOT=ca_parent(inp) T_CONST={"INPUT":0,"OUTPUT":1,"INPUT_PULLUP":2,"HIGH":1,"LOW":0}
+    ch_reset() CH_MAC["__arm__"]="1" CH_MAC["__thumb__"]="1"
+    if T_PICO {CH_MAC["PICO_RP2040"]="1"}
+    if T_STM {CH_MAC["STM32F103"]="1"}
+    if T_BASE<0 or T_BASE>0xffffffff or T_BASE%4096!=0 or T_STACK<=0 or T_STACK>0xffffffff or T_STACK%8!=0 {raise "Thumb requires page-aligned load and 8-byte-aligned stack"}
+    if T_PICO and (T_BASE<0x20000000 or T_STACK>0x20042000 or T_STACK<0x20001000) {raise "RP2040 addresses outside SRAM"}
+    t16(0xb672) // cpsid i
+    tli(0,T_STACK) t16(0x4685) // mov sp,r0
+    var r=4 while r<8 {tli(r,0) r=r+1}
+    tstmt(ast) t16(0xe7fe)
+    var code=T_B
+    if T_BASE+len(code)>0x100000000 or T_STACK>T_BASE and T_STACK<T_BASE+len(code)+4096 {raise "Thumb image overlaps stack"}
+    if T_PICO and T_BASE+len(code)>0x20042000 {raise "RP2040 code outside SRAM"}
+    if T_STM and (T_BASE<0x20000000 or T_BASE+len(code)>0x20005000 or T_STACK>0x20005000 or T_STACK<0x20001000) {raise "STM32F103C8 SRAM range exceeded"}
+    // ELF32 ARM EABI5, Thumb entry point; debugger RAM load, no flash bootstrap.
+    T_B=[127,69,76,70,1,1,1,0,0,0,0,0,0,0,0,0]
+    t32(0x00280002) t32(1) t32(T_BASE|1) t32(52) t32(0) t32(0x05000000)
+    t32(0x00200034) t32(1) t32(0)
+    t32(1) t32(4096) t32(T_BASE) t32(T_BASE) t32(len(code)) t32(len(code)) t32(5) t32(4096)
+    while len(T_B)<4096 {T_B.push(0)}
+    for b in code {T_B.push(b)}
+    if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".elf")}
+    if ca_norm(output)==ca_norm(inp) {raise "input and output paths coincide"}
+    mc_mkdir(ca_parent(output))
+    if not file.publish(output,T_B,False) {raise "cannot write Thumb ELF"}
+}

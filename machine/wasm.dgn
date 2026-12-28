@@ -1,0 +1,1961 @@
+// WebAssembly. Functions are written straight from the syntax tree, for the
+// program and for the runtime. Values that the collector has to see are also
+// kept in a frame in linear memory, because it cannot look at the locals.
+var WASM=False
+var WA_B=[]
+var WA_TYPES=[]
+var WA_TYPEAT={}
+var WA_QUEUE=[]
+var WA_ASKED={}
+var WA_DONE=[]
+var WA_LOCALS=[]
+var WA_PARAMS=0
+var WA_FREE={}
+var WA_TAKEN=[]
+var WA_DEPTH=0
+var WA_FP=0
+var WA_ROOM=0
+var WA_ROOMMAX=0
+var WA_ROOTS=False
+var WA_MEM={}
+var WA_REACH={}
+var WA_BUF=0
+var WA_WEB=True
+var WA_TRIES=False
+var WA_VALUES={}
+var WA_PLACE=0
+var WA_MATH={}
+var WA_RESULT="V"
+var WA_ID=0
+var WA_SHARED=False
+var WA_NAMES=False   // put the names of functions into the file
+// Imported functions: parameters and result, i for 32 bits and l for 64.
+var WA_HOST={"fd_write":"iiii>i","fd_read":"iiii>i","fd_close":"i>i","fd_seek":"ilii>i","fd_readdir":"iiili>i","fd_prestat_get":"ii>i",
+    "fd_prestat_dir_name":"iii>i","path_open":"iiiiillii>i","path_filestat_get":"iiiii>i","path_create_directory":"iii>i",
+    "path_remove_directory":"iii>i","path_unlink_file":"iii>i","path_rename":"iiiiii>i","args_get":"ii>i","args_sizes_get":"ii>i",
+    "environ_get":"ii>i","environ_sizes_get":"ii>i","clock_time_get":"ili>i","random_get":"ii>i","poll_oneoff":"iiii>i","proc_exit":"i>",
+    "js_call":"iiii>i","js_answer":"ii>"}
+var WA_CC={"<":0x53,">":0x55,"<=":0x57,">=":0x59,"==":0x51,"!=":0x52}
+var WA_FCC={"<":0x63,">":0x64,"<=":0x65,">=":0x66,"==":0x61,"!=":0x62}
+var WA_ALU={"+":0x7c,"-":0x7d,"*":0x7e,"&":0x83,"|":0x84,"^":0x85,"<<":0x86,">>":0x87}
+var WA_FLU={"+":0xa0,"-":0xa1,"*":0xa2,"/":0xa3}
+var WA_I32=127
+var WA_I64=126
+var WA_F64=124
+
+// Bytes
+func wo(list) {for b in list {WA_B.push(b)}}
+func wauleb(out,n) {
+    while n>=128 {out.push((n & 127) | 128) n=n>>7}
+    out.push(n)
+}
+func wasleb(out,n) {
+    while n>63 or n< -64 {out.push((n & 127) | 128) n=n>>7}
+    out.push(n & 127)
+}
+func wau(n) {wauleb(WA_B,n)}
+func waint(n) {WA_B.push(0x42) wasleb(WA_B,n)}
+func wa32(n) {WA_B.push(0x41) wasleb(WA_B,n)}
+func wadouble(v) {
+    WA_B.push(0x44)
+    var b=net.f64_bytes(v) var i=7
+    while i>=0 {WA_B.push(b[i]) i=i-1}
+}
+func watype(params,results) {
+    var key=params.join(",")+">"+results.join(",")
+    if WA_TYPEAT[key]==null {WA_TYPEAT[key]=len(WA_TYPES) WA_TYPES.push([params,results])}
+    return WA_TYPEAT[key]
+}
+func walocal(type) {WA_LOCALS.push(type) return WA_PARAMS+len(WA_LOCALS)-1}
+// A local for the length of one statement.
+func watemp(type) {
+    var free=WA_FREE[str(type)]
+    var at=null
+    if free!=null and len(free)>0 {at=free.pop()} else {at=walocal(type)}
+    WA_TAKEN.push([type,at])
+    return at
+}
+func warelease(count,room) {
+    while len(WA_TAKEN)>count {
+        var t=WA_TAKEN.pop()
+        if WA_FREE[str(t[0])]==null {WA_FREE[str(t[0])]=[]}
+        WA_FREE[str(t[0])].push(t[1])
+    }
+    WA_ROOM=room
+}
+func waroom(words) {
+    var at=WA_ROOM
+    WA_ROOM=at+words*8
+    if WA_ROOM>WA_ROOMMAX {WA_ROOMMAX=WA_ROOM}
+    return at
+}
+func waget(i) {WA_B.push(0x20) wau(i)}
+func waset(i) {WA_B.push(0x21) wau(i)}
+func watee(i) {WA_B.push(0x22) wau(i)}
+func waload(off) {wo([0x29,3]) wau(off)}
+func wasave(off) {wo([0x37,3]) wau(off)}
+func wawrap() {WA_B.push(0xa7)}
+func wacall(label) {WA_B.push("c"+label)}
+func warun(name) {wahelper(name) wacall("r:"+name)}
+func wablock() {wo([2,64]) WA_DEPTH=WA_DEPTH+1 return WA_DEPTH}
+func waend() {WA_B.push(11) WA_DEPTH=WA_DEPTH-1}
+func wajump(depth) {WA_B.push(12) wau(WA_DEPTH-depth)}
+func wajumpif(depth) {WA_B.push(13) wau(WA_DEPTH-depth)}
+func waif(type) {WA_B.push(4) WA_B.push(type) WA_DEPTH=WA_DEPTH+1}
+func waelse() {WA_B.push(5)}
+func waglobal(key) {mglobal(key) wo([0x41,0,0x29,3]) WA_B.push("o"+key)}
+// The value on the stack stays there and is written into the frame as well.
+func waroot() {
+    if not WA_ROOTS {return null}
+    var t=watemp(WA_I64)
+    watee(t) waget(WA_FP) waget(t) wasave(waroom(1))
+}
+func waplace() {
+    var key="place:"+str(WA_PLACE)
+    WA_PLACE=WA_PLACE+1
+    mglobal(key)
+    WA_B.push("g"+key)
+}
+
+// What is needed
+func waask(label,info) {
+    if WA_ASKED[label]!=null {return null}
+    WA_ASKED[label]=1 WA_QUEUE.push([label,info])
+}
+func wahelper(name) {
+    if M_HELP[name]==null {raise "missing source helper "+name}
+    waask("r:"+name,["raw",M_HELP[name]])
+}
+func waimport(name) {
+    if WA_HOST[name]==null {raise "unknown host function "+name}
+    WA_ASKED["i:"+name]=1
+}
+// A function that can be put in a value takes a row of arguments, their count
+// and the variables it was made with. Methods of the runtime take four words.
+func waentry(label) {
+    if label.starts_with("r:") {
+        var name=label.substring(2,len(label))
+        wahelper(name)
+        if len(M_HELP[name][3])<3 {
+            waask("3:"+name,["wide",name,len(M_HELP[name][3])])
+            label="3:"+name
+        }
+    } elif label.starts_with("d:") {
+        var id=label.substring(2,len(label))
+        waask(label,["user",WA_VALUES[id][3],WA_VALUES[id][5],{},null])
+    }
+    WA_B.push("a"+label)
+}
+// Whether a call of this helper can end up in the collector, which only runs
+// where the program itself asks for it.
+func wareach(name) {
+    if WA_REACH[name]!=null {return WA_REACH[name]}
+    if ["poll","collect","invoke"].contains(name) {return True}
+    if ["throwValue","typeFail","fail","noMethod","zeroDivide"].contains(name) or M_HELP[name]==null {return False}
+    WA_REACH[name]=False
+    var used={}
+    wacalls(M_HELP[name][5],used)
+    for other in used.keys() {
+        if wareach(other) {WA_REACH[name]=True return True}
+    }
+    return False
+}
+func wareaches() {
+    // The recursion above settles cycles too early, so repeat until nothing changes.
+    var direct={} var changed=True
+    WA_REACH={}
+    for name in M_HELP.keys() {
+        if M_HELP[name]==null {continue}
+        var used={}
+        wacalls(M_HELP[name][5],used)
+        direct[name]=used.keys()
+        WA_REACH[name]=False
+    }
+    while changed {
+        changed=False
+        for name in direct.keys() {
+            if WA_REACH[name] or ["throwValue","typeFail","fail","noMethod","zeroDivide"].contains(name) {continue}
+            for other in direct[name] {
+                if other=="poll" or other=="collect" or other=="invoke" or WA_REACH[other]==True {
+                    WA_REACH[name]=True changed=True break
+                }
+            }
+        }
+    }
+}
+func wacalls(node,out) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if node[0]=="Call" and node[2][0]=="Var" {
+        var name=node[2][2]
+        out[name]=1
+        if name.starts_with("C_") {out["c_"+name.substring(2,len(name))]=1}
+    }
+    for child in node {if typeof(child)=="list" {wacalls(child,out)}}
+}
+var WA_QUIET=["len","floor_int","ord","chr","abs","sqrt","sin","cos","floor","ceil","int","float","typeof","bool","fill_list","__float","__int"]
+// Can working out e reach the collector?
+func warisky(e) {
+    if typeof(e)!="list" or len(e)==0 {return False}
+    var t=e[0]
+    if t=="FuncExpr" {return False}
+    if M_RAW {
+        if t=="Call" and e[2][0]=="Var" {
+            var name=e[2][2]
+            if name=="invoke" or WA_REACH[name]==True {return True}
+            if name.starts_with("C_") and WA_REACH["c_"+name.substring(2,len(name))]==True {return True}
+        }
+    } elif t=="New" or t=="Super" or t=="Await" {return True}
+    elif t=="Call" {
+        if e[2][0]!="Var" or not WA_QUIET.contains(e[2][2]) or M_G[g_mangle(e[2][2])]!=null {
+            if not wamathcall(e) {return True}
+        }
+    } elif t=="Binary" {
+        if e[2]=="+" and wakind(e)=="V" {return True}
+    } elif t=="Assign" and e[2][0]!="Var" {return True}
+    for child in e {if typeof(child)=="list" and warisky(child) {return True}}
+    return False
+}
+func wamathcall(e) {
+    var c=e[2]
+    return c[0]=="GetAttr" and c[2][0]=="Var" and WA_MATH[c[2][2]]!=null and M_L[g_mangle(c[2][2])]==null
+}
+
+// Kinds
+// V an ordinary value, N a plain whole number, D a double, C a condition,
+// W a word of the runtime, X nothing.
+func watypeof(kind) {
+    if kind=="D" {return WA_F64}
+    if kind=="C" {return WA_I32}
+    return WA_I64
+}
+func wavar(key) {
+    if M_L[key]!=null and M_BOX[key]==null {
+        if M_TY[key]=="F" {return "D"}
+        if M_TY[key]=="N" {return "N"}
+    }
+    return "V"
+}
+func wanumeric(k) {return k=="N" or k=="D"}
+func wakind(e) {
+    if M_RAW {return "W"}
+    var t=e[0]
+    if t=="Int" {return "N"}
+    if t=="Number" {
+        if cn_whole(e[2]) {return "N"}
+        return "D"
+    }
+    if t=="Bool" {return "C"}
+    if t=="Var" {return wavar(g_mangle(e[2]))}
+    if t=="Unary" {
+        if e[2]=="-" {
+            var inner=wakind(e[3])
+            if wanumeric(inner) {return inner}
+            return "V"
+        }
+        if e[2]=="+" {return wakind(e[3])}
+        return "C"
+    }
+    if t=="Binary" {
+        var op=e[2]
+        if WA_CC[op]!=null {return "C"}
+        var a=wakind(e[3]) var b=wakind(e[4])
+        if op=="and" or op=="or" {
+            if a=="C" and b=="C" {return "C"}
+            return "V"
+        }
+        if op=="??" or not wanumeric(a) or not wanumeric(b) {return "V"}
+        if op=="/" {if a=="D" or b=="D" {return "D"} return "V"}
+        if WA_FLU[op]!=null or op=="%" {if a=="D" or b=="D" {return "D"} return "N"}
+        if a=="N" and b=="N" {return "N"}
+        return "V"
+    }
+    if t=="Ternary" {
+        var yes=wakind(e[3]) var no=wakind(e[4])
+        if yes==no {return yes}
+        return "V"
+    }
+    if t=="GetAttr" {
+        var held=ckind(e)
+        if held=="F" {return "D"}
+        if held=="I" {return "N"}
+        return "V"
+    }
+    if t=="Index" {
+        if litem(e) {return "D"}
+        return "V"
+    }
+    if t=="Assign" {
+        var to=e[2]
+        if to[0]=="Var" {return wavar(g_mangle(to[2]))}
+        return wakind(to)
+    }
+    if t=="PostOp" or t=="PreOp" {
+        if e[3][0]=="Var" {return wavar(g_mangle(e[3][2]))}
+        return wakind(e[3])
+    }
+    if t=="Call" {
+        if e[2][0]=="Var" {
+            var name=e[2][2]
+            if name=="__float" {return "D"}
+            if name=="__int" {return "N"}
+            if tbuiltin(e,"len") {return "N"}
+            if tbuiltin(e,"floor_int") {
+                var arg=e[3][0]
+                if sbinop(arg,"/") and wakind(arg[3])=="N" and wakind(arg[4])=="N" {return "N"}
+                if wanumeric(wakind(arg)) {return "N"}
+                return "V"
+            }
+            if (tbuiltin(e,"sqrt") or tbuiltin(e,"sin") or tbuiltin(e,"cos") or tbuiltin(e,"float")) and wanumeric(wakind(e[3][0])) {return "D"}
+        } elif wamathcall(e) and wamathop(e)!=null {return "D"}
+        var sig=wasignature(e)
+        if sig!=null {return waresult(sig[1])}
+    }
+    return "V"
+}
+func waresult(type) {
+    if type=="F" {return "D"}
+    if type=="I" {return "N"}
+    return "V"
+}
+// The mathematics functions that have an instruction or a plain helper.
+func wamathop(e) {
+    var ops={"sqrt":0x9f,"abs":0x99,"floor":0x9c,"ceil":0x9b,"trunc":0x9d,"sin":"f_sin","cos":"f_cos","tan":"f_tan","exp":"f_exp","log":"c_log","pow":"f_pow","atan2":"c_atan2"}
+    var name=e[2][3] var op=ops[name] var n=1
+    if name=="pow" or name=="atan2" {n=2}
+    if op==null or len(e[3])!=n {return null}
+    for a in e[3] {if not wanumeric(wakind(a)) {return null}}
+    return op
+}
+// Turn the value on the stack into another kind.
+func waconvert(from,to,name) {
+    if from==to or to=="W" {return null}
+    if to=="X" {WA_B.push(0x1a) return null}
+    if to=="V" {
+        if from=="N" {warun("integer")}
+        elif from=="D" {WA_B.push(0xbd) warun("number")}
+        elif from=="C" {
+            var c=watemp(WA_I32)
+            waset(c) waint(6) waint(2) waget(c) WA_B.push(0x1b)
+        }
+        return null
+    }
+    if to=="C" {
+        if from=="W" or from=="N" {waint(0) WA_B.push(0x52)}
+        elif from=="D" {wadouble(0.0) WA_B.push(0x62)}
+        else {warun("truth") wawrap()}
+        return null
+    }
+    if to=="D" {
+        if from=="N" {WA_B.push(0xb9) return null}
+        if from=="C" {waconvert("C","V",null)}
+        waname(name) warun("wideFloat") WA_B.push(0xbf)
+        return null
+    }
+    // to N
+    if from=="C" or from=="D" {waconvert(from,"V",null)}
+    waname(name) warun("wideInt")
+}
+func waname(name) {if name==null {waint(0)} else {WA_B.push("s"+name)}}
+
+// Expressions
+func wae(e,want,name=null) {
+    var got=waexpr(e,want,name)
+    if got!=want {waconvert(got,want,name)}
+}
+func waconst(e,want) {
+    // Numbers, truth values and texts that are known already.
+    var t=e[0]
+    if t=="Unary" and e[2]=="-" and (e[3][0]=="Int" or e[3][0]=="Number") {
+        if e[3][0]=="Int" {return waconst(["Int",e[1],0-e[3][2]],want)}
+        if cn_whole(e[3][2]) and e[3][2]==0 {return null}
+        return waconst(["Number",e[1],0-e[3][2]],want)
+    }
+    if t=="Number" and cn_whole(e[2]) {return waconst(["Int",e[1],floor_int(e[2])],want)}
+    if t=="Int" {
+        if want=="D" and e[2]<=9007199254740992 and e[2]>= -9007199254740992 {wadouble(float(e[2])) return "D"}
+        if want=="V" and e[2]>= -4611686018427387904 and e[2]<=4611686018427387903 {waint(e[2]*2+1) return "V"}
+        waint(e[2]) return "N"
+    }
+    if t=="Number" {wadouble(e[2]) return "D"}
+    if t=="Bool" {
+        if want=="V" {waint(e[2]?6:2) return "V"}
+        wa32(e[2]?1:0) return "C"
+    }
+    return null
+}
+func waexpr(e,want,name) {
+    if M_RAW {return waword(e,want)}
+    var t=e[0]
+    var known=waconst(e,want)
+    if known!=null {return known}
+    if t=="Null" {waint(0) return "V"}
+    if t=="String" {WA_B.push("s"+e[2]) return "V"}
+    if t=="Var" {return waread(g_mangle(e[2]))}
+    if t=="This" {return waread("_v_this")}
+    if t=="Binary" {return wabinary(e,want)}
+    if t=="Unary" {
+        if e[2]=="+" {return waexpr(e[3],want,name)}
+        if e[2]=="-" {
+            var k=wakind(e[3])
+            if k=="N" {waint(0) wae(e[3],"N") WA_B.push(0x7d) return "N"}
+            if k=="D" {wadouble(0.0) wae(e[3],"D") WA_B.push(0xa1) return "D"}
+            wae(e[3],"V") warun("neg") return "V"
+        }
+        wae(e[3],"C") WA_B.push(0x45) return "C"
+    }
+    if t=="Ternary" {
+        var k=wakind(e)
+        wae(e[2],"C") waif(watypeof(k))
+        wae(e[3],k) waelse() wae(e[4],k) waend()
+        return k
+    }
+    if t=="Assign" {return waassign(e[2],e[3],null,False,want)}
+    if t=="PostOp" or t=="PreOp" {return waassign(e[3],null,e[2],t=="PostOp",want)}
+    if t=="Call" or t=="New" {return wacalling(e,want)}
+    if t=="Await" {return waexpr(e[2],want,name)}
+    if t=="Index" {return waindex(e,want)}
+    if t=="GetAttr" or t=="OptionalGetAttr" {return waattr(e,want)}
+    if t=="List" {
+        waint(len(e[2])) warun("list")
+        var li=wahold()
+        for it in e[2] {waget(li) wae(it,"V") warun("push") WA_B.push(0x1a)}
+        waget(li) return "V"
+    }
+    if t=="Obj" {
+        waint(len(e[2])) warun("mapSized")
+        var obj=wahold()
+        for kv in e[2] {
+            waget(obj) WA_B.push("s"+kv[0]) wae(kv[1],"V") waint(mkeyhash(kv[0])) warun("literalSet") WA_B.push(0x1a)
+        }
+        waget(obj) return "V"
+    }
+    if t=="FuncExpr" {waclosure(e[2],e[4]) return "V"}
+    if t=="Super" {
+        var at=waargs(e[3])
+        wapair(at,len(e[3]))
+        waread("_v_this") waread(g_mangle(M_CLASS)) WA_B.push("s"+e[2]) warun("sup") return "V"
+    }
+    raise "unsupported expression "+t+" at line "+str(e[1])
+}
+// The value on the stack goes to a local that lasts as long as the statement.
+func wahold() {
+    var t=watemp(WA_I64)
+    if WA_ROOTS {watee(t) var keep=watemp(WA_I64) waset(keep) waget(WA_FP) waget(keep) wasave(waroom(1))}
+    else {waset(t)}
+    return t
+}
+func waread(key) {
+    if M_L[key]!=null {
+        if WA_MEM[key]!=null {waget(WA_FP) waload(WA_MEM[key]) return M_RAW?"W":"V"}
+        waget(M_L[key])
+        if M_BOX[key]!=null {wawrap() waload(0) return "V"}
+        return M_RAW?"W":wavar(key)
+    }
+    if M_G[key]==null {raise "unknown name "+key}
+    waglobal(key)
+    return "V"
+}
+// Store the value on the stack, which already has the right kind.
+func wawrite(key) {
+    if M_L[key]!=null and WA_MEM[key]==null and M_BOX[key]==null {
+        waset(M_L[key])
+        if WA_ROOTS and (M_RAW or wavar(key)=="V") {waget(WA_FP) waget(M_L[key]) wasave(waslot(key))}
+        return null
+    }
+    var v=watemp(WA_I64)
+    waset(v)
+    if WA_MEM[key]!=null {waget(WA_FP) waget(v) wasave(WA_MEM[key])}
+    elif M_L[key]!=null {waget(M_L[key]) wawrap() waget(v) wasave(0)}
+    else {mglobal(key) wo([0x41,0]) waget(v) wo([0x37,3]) WA_B.push("o"+key)}
+}
+var WA_SLOTS={}
+func waslot(key) {
+    if WA_SLOTS[key]==null {raise "no place for "+key}
+    return WA_SLOTS[key]
+}
+// Convert an ordinary value that goes to a variable of a declared type.
+func wastore(key,got) {
+    var type=null var name=key.substring(3,len(key))
+    if M_L[key]!=null {type=M_TY[key]} else {type=M_GT[key]}
+    if type==null {waconvert(got,"V",null)}
+    elif treference(type) {waconvert(got,"V",null) wacheck(type,name)}
+    elif wavar(key)=="D" {waconvert(got,"D",name)}
+    elif wavar(key)=="N" {waconvert(got,"N",name)}
+    elif type=="I" {if got!="N" {waconvert(got,"N",name)} waconvert("N","V",null)}
+    else {if got!="D" {waconvert(got,"D",name)} waconvert("D","V",null)}
+    wawrite(key)
+}
+// The kind to ask for when a value is on its way to this variable.
+func wawanted(key) {
+    var type=null
+    if M_L[key]!=null {type=M_TY[key]} else {type=M_GT[key]}
+    if type=="F" or type=="f" {return "D"}
+    if type=="N" or type=="I" {return "N"}
+    return "V"
+}
+func wacheck(type,name) {
+    if type[0]=="C" {
+        var c=type.substring(2,len(type))
+        waname(name) waread(g_mangle(c)) waint(len(cfields(c))>0?12:9) warun("wideObject")
+    } elif type[0]=="K" {waname(name) warun("toList")}
+    else {waname(name) waint(floor_int(float(type.substring(1,len(type))))) waint(1) warun("toFloats")}
+}
+func waassign(t,v,inc,post,want) {
+    var before=null
+    if t[0]=="Var" {
+        var key=g_mangle(t[2]) var kind=wavar(key)
+        if inc!=null {
+            var op="-"
+            if inc=="INC" or inc=="++" {op="+"}
+            if post and want!="X" {waread(key) before=watemp(watypeof(kind)) if kind=="V" {waroot()} waset(before)}
+            v=["Binary",0,op,t,["Int",0,1]]
+        }
+        var ask=wawanted(key)
+        var got=waexpr(v,ask,t[2])
+        if got!=ask and ask!="V" {waconvert(got,ask,t[2]) got=ask}
+        wastore(key,got)
+        if want=="X" {return "X"}
+        if before!=null {waget(before) return kind}
+        return waread(key)
+    }
+    if t[0]!="Index" and t[0]!="GetAttr" {raise "unsupported assignment target "+t[0]}
+    var place=cplace(t)
+    if place!=null {return wafield(t,v,inc,post,want,place)}
+    wae(t[2],"V")
+    var o=wahold() var ix=null var row=litem(t)
+    if t[0]=="Index" {
+        if wakind(t[3])=="N" {wae(t[3],"N") ix=watemp(WA_I64) waset(ix)}
+        elif row {wae(t[3],"V") warun("un") ix=watemp(WA_I64) waset(ix)}
+        else {wae(t[3],"V") ix=wahold()}
+    }
+    var plain=t[0]=="Index" and (row or wakind(t[3])=="N")
+    if inc!=null {
+        waget(o)
+        if t[0]=="GetAttr" {WA_B.push("s"+t[3]) waint(mkeyhash(t[3])) warun("indexKnown")}
+        else {waget(ix) if plain {warun("wideAt")} else {warun("index")}}
+        before=wahold()
+        waget(before) waint(3) warun(inc=="INC" or inc=="++"?"add":"sub")
+    } else {
+        if row {wae(v,"D","list item") WA_B.push(0xbd)} else {wae(v,"V")}
+    }
+    if row {
+        if inc!=null {waname("list item") warun("wideFloat")}
+        var bits=watemp(WA_I64)
+        waset(bits) waget(o) waget(ix) waget(bits) warun("setFloat") WA_B.push(0x1a)
+        if want=="X" {return "X"}
+        if before!=null and post {waget(before) return "V"}
+        waget(bits) WA_B.push(0xbf) return "D"
+    }
+    waroot()
+    var value=watemp(WA_I64)
+    waset(value) waget(o)
+    if t[0]=="GetAttr" {WA_B.push("s"+t[3]) waget(value) waint(mkeyhash(t[3])) waplace() warun("widePut")}
+    elif plain {waget(ix) waget(value) warun("wideSet")}
+    else {waget(ix) waget(value) warun("assign")}
+    if want=="X" {WA_B.push(0x1a) return "X"}
+    if post {WA_B.push(0x1a) waget(before)}
+    return "V"
+}
+// A field declared in its class has a fixed place.
+func waobject(e) {
+    wae(e,"V")
+    if e[0]=="GetAttr" {wacheck("C:"+cclass(e),e[3])}
+    elif e[0]=="Index" {wacheck("C:"+cclass(e),"list item")}
+}
+func waheld(e) {
+    if e[0]=="Var" or e[0]=="This" {
+        var key="_v_this"
+        if e[0]=="Var" {key=g_mangle(e[2])}
+        if M_L[key]!=null and M_BOX[key]==null and WA_MEM[key]==null {return M_L[key]}
+    }
+    waobject(e)
+    return wahold()
+}
+func wafield(t,v,inc,post,want,place) {
+    var kind="V" var before=null
+    if place[1]=="F" {kind="D"} elif place[1]=="I" {kind="N"}
+    var held=waheld(t[2])
+    if inc!=null {
+        if post and want!="X" {
+            waattr(t,kind)
+            if kind=="V" {waroot()}
+            before=watemp(watypeof(kind)) waset(before)
+        }
+        var op="-"
+        if inc=="INC" or inc=="++" {op="+"}
+        v=["Binary",0,op,t,["Int",0,1]]
+    }
+    wae(v,kind,t[3])
+    if kind=="V" {
+        if treference(place[1]) {wacheck(place[1],t[3])}
+        waroot()
+    }
+    var value=watemp(watypeof(kind))
+    waset(value)
+    waget(held) WA_B.push(0x50) WA_B.push(0x45) waif(64)
+    waget(held) wawrap() waload(24) wawrap() waget(value)
+    if kind=="D" {wo([0x39,3]) wau(place[0]*16+8)} else {wasave(place[0]*16+8)}
+    waend()
+    if want=="X" {return "X"}
+    if before!=null {waget(before)} else {waget(value)}
+    return kind
+}
+func waattr(e,want) {
+    var place=cplace(e)
+    if place!=null {
+        var held=waheld(e[2]) var kind="V"
+        if place[1]=="F" {kind="D"} elif place[1]=="I" {kind="N"}
+        // An ordinary value may be missing, a number for a calculation may not.
+        var plain=want=="V"
+        waget(held) WA_B.push(0x50) waif(plain?WA_I64:watypeof(kind))
+        waint(0)
+        if plain {}
+        elif kind=="D" {waname(e[3]) warun("asFloat") WA_B.push(0xbf)}
+        elif kind=="N" {waname(e[3]) warun("asInt")}
+        waelse()
+        waget(held) wawrap() waload(24) wawrap()
+        if kind=="D" {wo([0x2b,3]) wau(place[0]*16+8)}
+        else {
+            waload(place[0]*16+8)
+            // A function may need binding to its object.
+            if place[1]=="V" {
+                var field=watemp(WA_I64)
+                watee(field) waget(held) WA_B.push("s"+e[3]) waint(mkeyhash(e[3])) warun("wideBound")
+            }
+        }
+        if plain {waconvert(kind,"V",null)}
+        waend()
+        return plain?"V":kind
+    }
+    var helper="t_"+e[3]
+    wae(e[2],"V")
+    WA_B.push("s"+e[3])
+    if M_HELP[helper]!=null {waentry("r:"+helper) warun("methodValue")}
+    else {waint(mkeyhash(e[3])) waplace() warun("wideGet")}
+    return "V"
+}
+func waindex(e,want) {
+    if litem(e) and want!="V" {
+        wae(e[2],"V")
+        var list=wahold() var at=watemp(WA_I64)
+        if wakind(e[3])=="N" {wae(e[3],"N")} else {wae(e[3],"V") warun("un")}
+        waset(at)
+        // A packed list, and a place inside it?
+        waget(list) warun("widePacked") waget(at) WA_B.push(0x56) waif(WA_F64)
+        waget(list) wawrap() waload(24) waget(at) waint(3) WA_B.push(0x86) WA_B.push(0x7c) wawrap() wo([0x2b,3,0])
+        waelse()
+        waget(list) waget(at) warun("getFloat") WA_B.push(0xbf)
+        waend()
+        return "D"
+    }
+    wae(e[2],"V")
+    if warisky(e[3]) {waroot()}
+    if wakind(e[3])=="N" {wae(e[3],"N") warun("wideAt")}
+    else {wae(e[3],"V") warun("index")}
+    return "V"
+}
+func wabinary(e,want) {
+    var op=e[2] var a=wakind(e[3]) var b=wakind(e[4])
+    if op=="and" or op=="or" {
+        if want=="C" or a=="C" and b=="C" {
+            wae(e[3],"C") waif(WA_I32)
+            if op=="and" {wae(e[4],"C") waelse() wa32(0)} else {wa32(1) waelse() wae(e[4],"C")}
+            waend() return "C"
+        }
+        wae(e[3],"V")
+        var lhs=wahold()
+        waget(lhs) waconvert("V","C",null) waif(WA_I64)
+        if op=="and" {wae(e[4],"V") waelse() waint(2)} else {waget(lhs) waelse() wae(e[4],"V")}
+        waend() return "V"
+    }
+    if op=="??" {
+        wae(e[3],"V")
+        var left=wahold()
+        waget(left) WA_B.push(0x50) waif(WA_I64)
+        wae(e[4],"V") waelse() waget(left) waend()
+        return "V"
+    }
+    if wanumeric(a) and wanumeric(b) {
+        var both=a=="N" and b=="N"
+        if both and WA_ALU[op]!=null {wae(e[3],"N") wae(e[4],"N") WA_B.push(WA_ALU[op]) return "N"}
+        if both and WA_CC[op]!=null {wae(e[3],"N") wae(e[4],"N") WA_B.push(WA_CC[op]) return "C"}
+        if op=="/" and both {
+            wae(e[3],"N") wae(e[4],"N")
+            if want=="D" {warun("wideRatio") WA_B.push(0xbf) return "D"}
+            warun("wideDivide") return "V"
+        }
+        if op=="%" and both {
+            wae(e[3],"N")
+            if e[4][0]=="Int" and e[4][2]!=0 {waint(e[4][2]) WA_B.push(0x81) return "N"}
+            wae(e[4],"N") warun("wideRest") return "N"
+        }
+        if op=="%" {
+            wae(e[3],"D") WA_B.push(0xbd) wae(e[4],"D") WA_B.push(0xbd) warun("c_fmod") WA_B.push(0xbf)
+            return "D"
+        }
+        if WA_FLU[op]!=null {
+            wae(e[3],"D") wae(e[4],"D")
+            if op=="/" and tliteral(e[4])==null {
+                var d=watemp(WA_F64)
+                watee(d) waget(d) wadouble(0.0) WA_B.push(0x61) waif(64)
+                waint(0) warun("zeroDivide") WA_B.push(0x1a) waend()
+            } elif op=="/" and tliteral(e[4])==0 {waint(0) warun("zeroDivide") WA_B.push(0x1a)}
+            WA_B.push(WA_FLU[op]) return "D"
+        }
+        if WA_FCC[op]!=null and waexact(e[3],a) and waexact(e[4],b) {
+            wae(e[3],"D") wae(e[4],"D") WA_B.push(WA_FCC[op]) return "C"
+        }
+    }
+    if WA_CC[op]!=null {return wacompare(e,op,a,b)}
+    var helper=M_OP[op]
+    if helper==null {raise "unknown operator "+op}
+    // A value that is likely a small whole number is worked out in place.
+    if (op=="+" or op=="-") and (a!="D" and b!="D") and not (e[3][0]=="String" or e[4][0]=="String") {
+        waoperand(e[3])
+        if warisky(e[4]) {waroot()}
+        var x=watemp(WA_I64) waset(x)
+        waoperand(e[4])
+        var y=watemp(WA_I64) waset(y)
+        var r=watemp(WA_I64)
+        waget(x) waget(y) WA_B.push(WA_ALU[op])
+        if op=="+" {waint(1) WA_B.push(0x7d)} else {waint(1) WA_B.push(0x7c)}
+        waset(r)
+        // both odd, and no overflow into the sign
+        waget(x) waget(y) WA_B.push(0x83)
+        waget(x) waget(r) WA_B.push(0x85)
+        if op=="+" {waget(y)} else {waget(y) waint(-1) WA_B.push(0x85)}
+        waget(r) WA_B.push(0x85) WA_B.push(0x83) waint(63) WA_B.push(0x88) waint(1) WA_B.push(0x85)
+        WA_B.push(0x83) wawrap() wa32(1) WA_B.push(0x71)
+        waif(WA_I64) waget(r) waelse() waget(x) waget(y) warun(helper) waend()
+        return "V"
+    }
+    waoperand(e[3])
+    if warisky(e[4]) {waroot()}
+    waoperand(e[4]) warun(helper)
+    return "V"
+}
+// An operand as an ordinary value. Items of declared lists and declared fields
+// have to be there.
+func waoperand(e) {
+    var kind=wakind(e)
+    if kind=="D" and e[0]=="Index" or wanumeric(kind) and e[0]=="GetAttr" {wae(e,kind) waconvert(kind,"V",null)}
+    else {wae(e,"V")}
+}
+func waexact(e,kind) {return kind=="D" or tliteral(e)!=null}
+func wacompare(e,op,a,b) {
+    if e[3][0]=="Null" or e[4][0]=="Null" {
+        var other=e[3]
+        if other[0]=="Null" {other=e[4]}
+        if op=="==" or op=="!=" {
+            wae(other,"V") WA_B.push(0x50)
+            if op=="!=" {WA_B.push(0x45)}
+            return "C"
+        }
+    }
+    waoperand(e[3])
+    if warisky(e[4]) {waroot()}
+    waoperand(e[4])
+    if e[3][0]=="String" or e[4][0]=="String" {
+        if op=="==" {warun("equal") wawrap() return "C"}
+        if op=="!=" {warun("equal") WA_B.push(0x50) return "C"}
+    }
+    var x=watemp(WA_I64) var y=watemp(WA_I64)
+    waset(y) waset(x)
+    waget(x) waget(y) WA_B.push(0x83) wawrap() wa32(1) WA_B.push(0x71) waif(WA_I32)
+    waget(x) waget(y) WA_B.push(WA_CC[op]) waelse()
+    if op==">" {waget(y) waget(x)} else {waget(x) waget(y)}
+    if op=="<" or op==">" {warun("less") wawrap()}
+    elif op=="==" {warun("equal") wawrap()}
+    elif op=="!=" {warun("equal") WA_B.push(0x50)}
+    else {warun(op=="<="?"le":"ge") waint(6) WA_B.push(0x51)}
+    waend()
+    return "C"
+}
+
+// Calls
+// [parameter kinds, result, definition, class, label] of a call that always
+// reaches the same function with every argument in place.
+func wasignature(e) {
+    if e[0]!="Call" or g_has_named_pack(e[3]) {return null}
+    if e[2][0]=="GetAttr" {
+        var m=cmethod(e)
+        if m==null {return null}
+        return [m[0],m[1],m[2],m[3],"k:"+m[3]+"."+e[2][3]]
+    }
+    if e[2][0]!="Var" or M_L[g_mangle(e[2][2])]!=null {return null}
+    var sig=T_SIG[e[2][2]]
+    if sig==null or len(sig[0])!=len(e[3]) {return null}
+    return [sig[0],sig[1],sig[2],null,"t:"+e[2][2]]
+}
+func waargs(args) {
+    var n=len(args)
+    if n==0 {return 0}
+    var at=waroom(n) var i=0
+    for a in args {
+        waget(WA_FP) wae(a,"V") wasave(at+i*8)
+        i=i+1
+    }
+    return at
+}
+func wapair(at,n) {
+    if n==0 {waint(0)} else {waframe(at)}
+    waint(n)
+}
+func waframe(at) {
+    waget(WA_FP)
+    if at>0 {wa32(at) WA_B.push(0x6a)}
+    WA_B.push(0xad)
+}
+func wacalling(e,want) {
+    var c=e[2] var args=e[3] var n=len(args)
+    if c[0]=="Var" and (c[2]=="__floats" or c[2]=="__typed") {return waexpr(args[0],want,null)}
+    if c[0]=="Var" and c[2]=="__float" {
+        wae(args[0],"D",args[1]!=null and args[1][0]=="String"?args[1][2]:null) return "D"
+    }
+    if c[0]=="Var" and c[2]=="__int" {
+        wae(args[0],"N",args[1]!=null and args[1][0]=="String"?args[1][2]:null) return "N"
+    }
+    if tbuiltin(e,"len") {
+        if sbinop(args[0],"+") {
+            wae(args[0][3],"V") if warisky(args[0][4]) {waroot()}
+            wae(args[0][4],"V") warun("combinedLength") warun("un") return "N"
+        }
+        wae(args[0],"V") warun("wideLength") return "N"
+    }
+    if tbuiltin(e,"floor_int") and wakind(e)=="N" {
+        var arg=args[0]
+        if sbinop(arg,"/") and wakind(arg[3])=="N" and wakind(arg[4])=="N" {
+            wae(arg[3],"N")
+            if arg[4][0]=="Int" and arg[4][2]>0 {
+                var by=arg[4][2] var shift=0
+                while shift<62 and (1<<shift)<by {shift=shift+1}
+                if (1<<shift)==by {waint(shift) WA_B.push(0x87) return "N"}
+            }
+            wae(arg[4],"N") warun("wideFloor") return "N"
+        }
+        if wakind(arg)=="N" {return waexpr(arg,"N",null)}
+        wae(arg,"D") WA_B.push(0x9c) wo([0xfc,6]) return "N"
+    }
+    if (tbuiltin(e,"sqrt") or tbuiltin(e,"sin") or tbuiltin(e,"cos") or tbuiltin(e,"float")) and wanumeric(wakind(args[0])) {
+        wae(args[0],"D")
+        if c[2]=="sqrt" {WA_B.push(0x9f)}
+        elif c[2]!="float" {WA_B.push(0xbd) warun("f_"+c[2]) WA_B.push(0xbf)}
+        return "D"
+    }
+    if wamathcall(e) {
+        var op=wamathop(e)
+        if op!=null {
+            if typeof(op)=="string" {
+                for a in args {wae(a,"D") WA_B.push(0xbd)}
+                warun(op) WA_B.push(0xbf)
+            } else {wae(args[0],"D") WA_B.push(op)}
+            return "D"
+        }
+    }
+    var sig=wasignature(e)
+    if sig!=null {return wadirect(e,sig)}
+    if c[0]=="GetAttr" and c[3]=="push" and n==1 and not g_has_named_pack(args) {
+        if ltype(c[2])==1 {
+            wae(c[2],"V") waroot() wae(args[0],"D","list item") WA_B.push(0xbd) warun("pushFloat") return "V"
+        }
+        if c[2][0]!="Var" or M_MOD[g_mangle(c[2][2])]==null {
+            wae(c[2],"V") if warisky(args[0]) {waroot()}
+            wae(args[0],"V") warun("pushValue") return "V"
+        }
+    }
+    if c[0]=="Var" {
+        var name=c[2] var key=g_mangle(name)
+        if M_L[key]==null and M_FUN[key]!=null and WA_VALUES[name]!=null and not g_has_named_pack(args) {
+            var at=waargs(args)
+            wapair(at,n) waint(0)
+            waask("d:"+name,["user",WA_VALUES[name][3],WA_VALUES[name][5],{},null])
+            wacall("d:"+name) return "V"
+        }
+        if M_L[key]==null and M_G[key]==null {
+            if M_HELP["b_"+name]==null {raise "unsupported builtin "+name+" at line "+str(e[1])}
+            var row=waargs(args)
+            wapair(row,n) warun("b_"+name) return "V"
+        }
+    }
+    if c[0]=="GetAttr" {
+        var recv=c[2] var method=c[3]
+        if recv[0]=="Var" {
+            var rk=g_mangle(recv[2]) var mod=M_MOD[rk]
+            if mod!=null and M_L[rk]==null {
+                var f="m_"+mod+"_"+method
+                if M_HELP[f]==null {raise "unsupported module call "+mod+"."+method+" at line "+str(e[1])}
+                var given=waargs(args)
+                wapair(given,n) warun(f) return "V"
+            }
+        }
+        if M_HELP["t_"+method]!=null {
+            // The arguments come first, then the object.
+            var list=waargs(args)
+            wae(recv,"V")
+            var held=wahold()
+            wapair(list,n) waget(held) WA_B.push("s"+method) warun("t_"+method)
+            return "V"
+        }
+        var base=waroom(n+1) var i=0
+        for a in args {waget(WA_FP) wae(a,"V") wasave(base+8+i*8) i=i+1}
+        waget(WA_FP) wae(recv,"V") wasave(base)
+        waframe(base) waint(n+1) WA_B.push("s"+method) waplaces(4) warun("methodAt")
+        return "V"
+    }
+    var from=waargs(args)
+    wae(c,"V")
+    var target=wahold()
+    wapair(from,n) waget(target) warun("call")
+    return "V"
+}
+func waplaces(n) {
+    var key="place:"+str(WA_PLACE) var i=0
+    while i<n {mglobal("place:"+str(WA_PLACE)) WA_PLACE=WA_PLACE+1 i=i+1}
+    WA_B.push("g"+key)
+}
+func wadirect(e,sig) {
+    var i=0 var n=len(e[3])
+    if sig[3]!=null {
+        waobject(e[2][2])
+        var held=watemp(WA_I64)
+        watee(held) waget(held) WA_B.push(0x50) waif(64) warun("noMethod") WA_B.push(0x1a) waend()
+        waroot()
+    }
+    while i<n {
+        var kind=waresult(sig[0][i])
+        wae(e[3][i],kind,g_param_name(sig[2][3][i][0]))
+        if kind=="V" and i+1<n {
+            var later=False var j=i+1
+            while j<n {if warisky(e[3][j]) {later=True} j=j+1}
+            if later {waroot()}
+        }
+        i=i+1
+    }
+    waneeds(sig)
+    wacall(sig[4])
+    return waresult(sig[1])
+}
+func waneeds(sig) {
+    var ps=sig[2][3] var kinds=[]
+    for k in sig[0] {kinds.push(waresult(k))}
+    if sig[3]!=null {
+        ps=[["this",sig[3]]] kinds=["V"]
+        for p in sig[2][3] {ps.push(p)}
+        for k in sig[0] {kinds.push(waresult(k))}
+    }
+    waask(sig[4],["direct",ps,sig[2][5],kinds,waresult(sig[1]),sig[3]])
+}
+func waclosure(ps,body) {
+    var freevars={} var own={} var params=g_param_set(ps) var cap={} var captures=[]
+    g_free_stmt(body,params,freevars)
+    g_collect_var_decls(body,own)
+    for key in g_set_keys_sorted(freevars) {
+        if M_L[key]!=null and (own[key]==null or params[key]!=null) {
+            cap[key]=1 captures.push(key)
+            if M_TY[key]!=null {cap[key]=M_TY[key]}
+        }
+    }
+    WA_ID=WA_ID+1
+    var tag="f:"+str(WA_ID)
+    waask(tag,["user",ps,body,cap,M_CLASS])
+    var env=null
+    if len(captures)>0 {
+        waint(len(captures)*8) warun("alloc")
+        env=wahold()
+        var j=0
+        for cn in captures {
+            if M_BOX[cn]==null {raise "unboxed capture "+cn}
+            waget(env) wawrap() waget(M_L[cn]) wasave(j*8)
+            j=j+1
+        }
+    }
+    wafunctionvalue(tag,ps,env,0)
+}
+func wafunctionvalue(tag,ps,env,skip) {
+    waentry(tag) waint(len(ps))
+    if env==null {waint(0)} else {waget(env)}
+    WA_B.push("s"+g_param_csv(ps)) waint(skip) warun("fn")
+}
+
+// Statements
+func was(s) {
+    var count=len(WA_TAKEN) var room=WA_ROOM
+    wastatement(s)
+    warelease(count,room)
+}
+func wastatement(s) {
+    var t=s[0]
+    if t=="Block" or t=="Multi" {for item in s[2] {was(item)}}
+    elif t=="Expr" {wae(s[2],"X")}
+    elif t=="ConstDecl" {wastore(g_mangle(s[2]),waexpr(s[3],wawanted(g_mangle(s[2])),s[2]))}
+    elif t=="Return" {wareturn(s[2])}
+    elif t=="IfChain" {
+        var done=wablock() var left=len(s[2])
+        for br in s[2] {
+            left=left-1
+            if br[0]==null {was(br[1]) break}
+            var count=len(WA_TAKEN) var room=WA_ROOM
+            wae(br[0],"C") warelease(count,room)
+            waif(64) was(br[1])
+            if left>0 {wajump(done)}
+            waend()
+        }
+        waend()
+    }
+    elif t=="While" or t=="DoWhile" or t=="CFor" or t=="For" {waloop(s)}
+    elif t=="Break" or t=="Continue" {
+        var i=len(M_LOOP)-1
+        while i>=0 and t=="Continue" and M_LOOP[i][0]==null {i=i-1}
+        if i<0 {raise t+" outside loop at line "+str(s[1])}
+        waunwind(M_LOOP[i][2])
+        wajump(t=="Continue"?M_LOOP[i][0]:M_LOOP[i][1])
+    }
+    elif t=="Switch" {
+        wae(s[2],"V")
+        var val=wahold() var end=wablock()
+        M_LOOP.push([null,end,len(M_TRY)])
+        for arm in s[3] {
+            waget(val) wae(arm[0],"V") warun("equal") wawrap() waif(64)
+            was(arm[1]) wajump(end) waend()
+        }
+        if s[4]!=null {was(s[4])}
+        waend() M_LOOP.pop()
+    }
+    elif t=="Try" {watry(s[2],s[3],s[4],s[5])}
+    elif t=="Raise" {wae(s[2],"V") warun("toStr") warun("throwValue") WA_B.push(0x1a)}
+    elif t=="Import" {
+        var alias=s[3]
+        if alias==null {alias=s[2]}
+        var mk=g_mangle(alias)
+        M_MOD[mk]=s[2]
+        if s[2]=="math" {WA_MATH[alias]=1}
+        wamodule(alias,s[2]) wastore(mk,"V")
+    }
+    elif t=="FuncDef" {
+        if M_ENTRY {
+            if WA_VALUES[s[2]]==null or WA_VALUES[s[2]][1]!=s[1] {
+                // Defined more than once, so every definition is a value of its own.
+                WA_ID=WA_ID+1
+                waask("e:"+str(WA_ID),["user",s[3],s[5],{},null])
+                wafunctionvalue("e:"+str(WA_ID),s[3],null,0)
+            } elif WA_ESCAPES[s[2]]==null {return null}
+            else {wafunctionvalue("d:"+s[2],s[3],null,0)}
+        } else {waclosure(s[3],s[5])}
+        wastore(g_mangle(s[2]),"V")
+    }
+    elif t=="ClassDef" {waclass(s)}
+    else {raise "unsupported statement "+t+" at line "+str(s[1])}
+}
+var WA_ESCAPES={}
+// Names used other than to be called.
+func waescapes(node) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if node[0]=="Var" and len(node)==3 {WA_ESCAPES[node[2]]=1 return null}
+    if node[0]=="Call" and len(node)>=4 and node[2][0]=="Var" {
+        var known=T_SIG[node[2][2]]
+        if known==null and WA_VALUES[node[2][2]]==null or g_has_named_pack(node[3]) {WA_ESCAPES[node[2][2]]=1}
+        waescapes(node[3]) return null
+    }
+    for child in node {if typeof(child)=="list" {waescapes(child)}}
+}
+func wareturn(e) {
+    if M_RAW {
+        if e==null {waint(0)} else {wae(e,"W")}
+        waleave() return null
+    }
+    wagive(e)
+    if len(M_TRY)>0 {
+        var kind=WA_RESULT
+        if kind=="V" {waroot()}
+        var tmp=watemp(watypeof(kind))
+        waset(tmp) waunwind(0) waget(tmp)
+    }
+    waleave()
+}
+// The result in the form its declaration and this kind of function ask for.
+func wagive(e) {
+    var name="the result"
+    if e==null {e=["Null",0]}
+    if M_RET=="F" {wae(e,"D",name) if WA_RESULT!="D" {waconvert("D","V",null)}}
+    elif M_RET=="I" {wae(e,"N",name) if WA_RESULT!="N" {waconvert("N","V",null)}}
+    else {
+        wae(e,"V")
+        if M_RET!=null {wacheck(M_RET,name)}
+    }
+}
+func waleave() {WA_B.push("L")}
+func waloop(s) {
+    var t=s[0] var body=null var cond=null var step=null
+    var obj=null var idx=null var size=null
+    if t=="For" {
+        body=s[5]
+        wae(s[4],"V") obj=wahold() waget(obj) warun("wideLength") size=watemp(WA_I64) waset(size)
+        idx=watemp(WA_I64) waint(0) waset(idx)
+    } elif t=="CFor" {
+        if s[2]!=null {wae(s[2],"X")}
+        cond=s[3] step=s[4] body=s[5]
+    } elif t=="While" {cond=s[2] body=s[3]}
+    else {body=s[2]}
+    var done=wablock()
+    wo([3,64]) WA_DEPTH=WA_DEPTH+1
+    var start=WA_DEPTH
+    var count=len(WA_TAKEN) var room=WA_ROOM
+    if cond!=null and not (cond[0]=="Bool" and cond[2]) {wae(cond,"C") WA_B.push(0x45) wajumpif(done)}
+    warelease(count,room)
+    var again=wablock()
+    M_LOOP.push([again,done,len(M_TRY)])
+    if t=="For" {
+        waget(idx) waget(size) WA_B.push(0x59) wajumpif(done)
+        waget(obj) waget(idx)
+        if s[3]==null {warun("wideNext") waitem(s[2])}
+        else {
+            warun("iterkey") waitem(s[2])
+            waget(obj) waget(idx) warun("itervalue") waitem(s[3])
+        }
+    }
+    was(body)
+    waend()
+    if not M_RAW {wapoll()}
+    if t=="For" {waget(idx) waint(1) WA_B.push(0x7c) waset(idx)}
+    if step!=null {wae(step,"X")}
+    if t=="DoWhile" {wae(s[3],"C") wajumpif(start)} else {wajump(start)}
+    waend() waend()
+    M_LOOP.pop()
+}
+// Every round has a variable of its own when a function keeps it.
+func waitem(name) {
+    var key=g_mangle(name)
+    if M_BOX[key]!=null and M_L[key]!=null {
+        warun("box")
+        waset(M_L[key])
+        if WA_ROOTS {waget(WA_FP) waget(M_L[key]) wasave(waslot(key))}
+    } else {wastore(key,"V")}
+}
+func wapoll() {
+    waglobal("raw_v_W_total") waglobal("raw_v_W_limit") WA_B.push(0x55) waif(64)
+    warun("poll") WA_B.push(0x1a) waend()
+}
+// The two words the runtime uses lie at the end of a longer buffer elsewhere.
+func watry(body,err,handler,fin) {
+    WA_TRIES=True
+    var buf=waroom(2)-512
+    watrap(buf) warun("enterTry") WA_B.push(0x1a)
+    var done=wablock() var fine=wablock()
+    if WA_WEB {
+        wo([6,64]) WA_DEPTH=WA_DEPTH+1
+        waguarded(body,err,handler,fin,buf) wajump(fine)
+        wo([7,0]) waend()
+    } else {
+        var caught=wablock()
+        wo([0x1f,64,1,0,0,0]) WA_DEPTH=WA_DEPTH+1
+        waguarded(body,err,handler,fin,buf) wajump(fine)
+        waend() WA_B.push(0) waend()
+    }
+    waget(WA_FP) wo([0x24,0])
+    mglobal("raw_v_W_deep") wo([0x41,0,0x42,0,0x37,3]) WA_B.push("oraw_v_W_deep")
+    if fin!=null {
+        watrap(buf+520) wawrap() waload(0)
+        var thrown=wahold()
+        was(fin) waget(thrown) warun("throwValue") WA_B.push(0x1a)
+    } else {
+        if err!=null {watrap(buf+520) wawrap() waload(0) wastore(g_mangle(err),"V")}
+        if handler!=null {was(handler)}
+    }
+    wajump(done) waend()
+    if fin!=null {was(fin)}
+    waend()
+}
+func watrap(at) {waget(WA_FP) WA_B.push(0xad) waint(at) WA_B.push(0x7c)}
+func waguarded(body,err,handler,fin,buf) {
+    M_TRY.push([buf,fin])
+    if fin!=null and handler!=null {watry(body,err,handler,null)} else {was(body)}
+    M_TRY.pop()
+    watrap(buf) warun("leaveTry") WA_B.push(0x1a)
+}
+func waunwind(depth) {
+    var saved=M_TRY var i=len(saved)-1
+    while i>=depth {
+        watrap(saved[i][0]) warun("leaveTry") WA_B.push(0x1a)
+        if saved[i][1]!=null {M_TRY=saved.slice(0,i) was(saved[i][1])}
+        i=i-1
+    }
+    M_TRY=saved
+}
+func wamodule(alias,mod) {
+    var uses=M_ESC[alias]
+    if mod=="math" {warun("mathModule")} else {warun("map")}
+    if uses==null or len(uses)==0 {return null}
+    var dst=wahold() var prefix="m_"+mod+"_" var names=uses.keys()
+    if uses["*"]!=null {
+        names=[]
+        for h in g_set_keys_sorted(M_HELP) {if h.starts_with(prefix) {names.push(h.substring(len(prefix),len(h)))}}
+    }
+    for name in names {
+        if M_HELP[prefix+name]==null {continue}
+        waget(dst) WA_B.push("s"+name)
+        wafunctionvalue("r:"+prefix+name,[],null,0) waint(mkeyhash(name)) warun("assignKnown") WA_B.push(0x1a)
+    }
+    waget(dst)
+}
+func waclass(s) {
+    var name=s[2] var key=g_mangle(name)
+    WA_B.push("s"+name)
+    if s[3]==null {waint(0)} else {waread(g_mangle(s[3]))}
+    warun("cls")
+    var made=wahold()
+    waget(made) wastore(key,"V")
+    var known=cfields(name)
+    if len(known)>0 {
+        var types="" var names=""
+        for f in known {
+            types=types+(f[1]=="F" or f[1]=="I"?f[1]:"V")
+            if names!="" {names=names+","}
+            names=names+f[0]
+        }
+        waget(made) WA_B.push("s"+types) WA_B.push("s"+names) warun("layout") WA_B.push(0x1a)
+    }
+    var fields=[] var methods=[]
+    for it in s[4][2] {
+        if it[0]=="FuncDef" {methods.push(it)} else {g_collect_field_defaults(it,fields)}
+    }
+    if len(fields)>0 {methods.push(["FuncDef",0,"__fields",[],0,["Block",0,fields]])}
+    for m in methods {
+        WA_ID=WA_ID+1
+        var lab="m:"+str(WA_ID)
+        var ps=[["this",cuses(m,name)?name:null]]
+        for p in m[3] {ps.push(p)}
+        waask(lab,["user",ps,m[5],{},name])
+        waget(made) WA_B.push("s"+m[2])
+        wafunctionvalue(lab,ps,null,1) waint(mkeyhash(m[2])) warun("assignKnown") WA_B.push(0x1a)
+    }
+    if len(known)>0 {waget(made) warun("seal") WA_B.push(0x1a)}
+    waget(made) warun("staticFields") WA_B.push(0x1a)
+}
+
+// The runtime
+// Words of the runtime. All of them are 64 bits, comparisons give 0 or 1.
+var WA_LOADS={"load":0x29,"octet":0x31,"u32":0x35,"signed32":0x34}
+var WA_STORES={"store":0x37,"poke":0x3c,"store32":0x3e}
+var WA_DOUBLES={"dadd":0xa0,"dsub":0xa1,"dmul":0xa2,"ddiv":0xa3,"dlt":0x63,"deq":0x61}
+var WA_UNARY={"C_sqrt":0x9f,"C_fabs":0x99,"C_rint":0x9e,"C_trunc":0x9d,"F_sqrt":0x9f,"F_fabs":0x99,"F_floor":0x9c,"F_ceil":0x9b,"F_trunc":0x9d}
+var WA_NONE={"fork":-1,"execv":-1,"waitpid":-1,"dup2":-1,"system":-1,"mkstemp":-1,"fchmod":-1,"open":-1,"creat":-1,"close":-1,"mkdtemp":0,
+    "readlink":-1,"pthread_mutex_lock":0,"pthread_mutex_unlock":0,"sti":0}
+var WA_FIXED={"platformArch":"wasm32","platformFamily":"unix"}
+var WA_NUMBERS={"ptrBytes":8,"direntOffset":19,"nativeWindows":0,"androidTarget":0,"darwinTarget":0,"bsdAddrInfo":0,"appleArm":0,"nativeRegisters":6}
+func waword(e,want) {
+    var t=e[0]
+    if t=="Int" {waint(e[2]) return "W"}
+    if t=="Number" {
+        waint(wabits(e[2])) return "W"
+    }
+    if t=="Null" {waint(0) return "W"}
+    if t=="Bool" {if want=="C" {wa32(e[2]?1:0) return "C"} waint(e[2]?1:0) return "W"}
+    if t=="String" {WA_B.push("z"+e[2]) return "W"}
+    if t=="Var" {
+        var key=g_mangle(e[2])
+        if M_L[key]==null {
+            mglobal("raw"+key) waglobal("raw"+key) return "W"
+        }
+        return waread(key)
+    }
+    if t=="Unary" {
+        if e[2]=="-" {
+            if e[3][0]=="Int" {waint(0-e[3][2]) return "W"}
+            waint(0) wae(e[3],"W") WA_B.push(0x7d) return "W"
+        }
+        if e[2]=="+" {return waword(e[3],want)}
+        wae(e[3],"C") WA_B.push(0x45)
+        return wabool(want)
+    }
+    if t=="Ternary" {
+        wae(e[2],"C") waif(WA_I64) wae(e[3],"W") waelse() wae(e[4],"W") waend() return "W"
+    }
+    if t=="Assign" or t=="PostOp" or t=="PreOp" {
+        var to=e[2] var v=e[3]
+        if t!="Assign" {to=e[3] v=["Binary",0,e[2]=="INC" or e[2]=="++"?"+":"-",to,["Int",0,1]]}
+        if to[0]!="Var" {raise "unsupported word assignment"}
+        var key=g_mangle(to[2])
+        if t=="PostOp" and want!="X" {wae(to,"W")}
+        if M_L[key]==null {mglobal("raw"+key) wo([0x41,0]) wae(v,"W") wo([0x37,3]) WA_B.push("oraw"+key)}
+        else {wae(v,"W") wawrite(key)}
+        if want=="X" {return "X"}
+        if t!="PostOp" {wae(to,"W")}
+        return "W"
+    }
+    if t=="Binary" {
+        var op=e[2]
+        if op=="and" or op=="or" {
+            if want=="C" or waistest(e[3]) and waistest(e[4]) {
+                wae(e[3],"C") waif(WA_I32)
+                if op=="and" {wae(e[4],"C") waelse() wa32(0)} else {wa32(1) waelse() wae(e[4],"C")}
+                waend() return wabool(want)
+            }
+            var lhs=watemp(WA_I64)
+            wae(e[3],"W") watee(lhs) waconvert("W","C",null) waif(WA_I64)
+            if op=="and" {wae(e[4],"W") waelse() waint(0)} else {waget(lhs) waelse() wae(e[4],"W")}
+            waend() return "W"
+        }
+        if WA_CC[op]!=null {
+            if (op=="==" or op=="!=") and e[4][0]=="Int" and e[4][2]==0 {
+                wae(e[3],"W") WA_B.push(0x50)
+                if op=="!=" {WA_B.push(0x45)}
+                return wabool(want)
+            }
+            wae(e[3],"W") if warisky(e[4]) {waroot()} wae(e[4],"W") WA_B.push(WA_CC[op]) return wabool(want)
+        }
+        wae(e[3],"W") if warisky(e[4]) {waroot()}
+        wae(e[4],"W")
+        if WA_ALU[op]!=null {WA_B.push(WA_ALU[op]) return "W"}
+        if op=="/" or op=="%" {
+            if op=="%" {WA_B.push(0x81)}
+            elif e[4][0]=="Int" and e[4][2]!=0 and e[4][2]!= -1 {WA_B.push(0x7f)}
+            else {warun("wideQuotient")}
+            return "W"
+        }
+        raise "unknown word operator "+op
+    }
+    if t=="Call" and e[2][0]=="Var" {return wawordcall(e[2][2],e[3],want)}
+    raise "unsupported word expression "+t+" at line "+str(e[1])
+}
+func wabits(v) {
+    var out=0
+    for b in net.f64_bytes(v) {out=(out<<8) | b}
+    return out
+}
+func wabool(want) {
+    if want=="C" {return "C"}
+    WA_B.push(0xad) return "W"
+}
+func waistest(e) {
+    if e[0]=="Binary" {
+        if e[2]=="and" or e[2]=="or" {return waistest(e[3]) and waistest(e[4])}
+        return WA_CC[e[2]]!=null
+    }
+    return e[0]=="Unary" and (e[2]=="not" or e[2]=="!") or e[0]=="Bool"
+}
+// An address, with a constant part left for the instruction itself.
+func waaddress(e) {
+    if sbinop(e,"+") and e[4][0]=="Int" and e[4][2]>=0 and e[4][2]<65536 {wae(e[3],"W") wawrap() return e[4][2]}
+    wae(e,"W") wawrap() return 0
+}
+func waargument(args) {
+    var i=0
+    for a in args {
+        wae(a,"W")
+        if WA_ROOTS and i+1<len(args) {
+            var later=False var j=i+1
+            while j<len(args) {if warisky(args[j]) {later=True} j=j+1}
+            if later {waroot()}
+        }
+        i=i+1
+    }
+}
+func wawordcall(name,args,want) {
+    var n=len(args)
+    if WA_LOADS[name]!=null {
+        var off=waaddress(args[0])
+        WA_B.push(WA_LOADS[name]) WA_B.push(name=="load"?3:(name=="octet"?0:2)) wau(off) return "W"
+    }
+    if WA_STORES[name]!=null {
+        var off2=waaddress(args[0])
+        wae(args[1],"W")
+        WA_B.push(WA_STORES[name]) WA_B.push(name=="store"?3:(name=="poke"?0:2)) wau(off2)
+        return wanothing(want)
+    }
+    if name=="C_peek16" {wae(args[0],"W") wawrap() wo([0x33,0,0]) return "W"}
+    if name=="C_poke16" {wae(args[0],"W") wawrap() wae(args[1],"W") wo([0x3d,0,0]) return wanothing(want)}
+    if name=="C_memcpy" or name=="C_memmove" or name=="C_memset" {
+        var to=watemp(WA_I64)
+        wae(args[0],"W") watee(to) wawrap() wae(args[1],"W") wawrap() wae(args[2],"W") wawrap()
+        if name=="C_memset" {wo([0xfc,11,0])} else {wo([0xfc,10,0,0])}
+        if want=="X" {return "X"}
+        waget(to) return "W"
+    }
+    if WA_DOUBLES[name]!=null {
+        wae(args[0],"W") WA_B.push(0xbf) wae(args[1],"W") WA_B.push(0xbf) WA_B.push(WA_DOUBLES[name])
+        if name=="dlt" or name=="deq" {return wabool(want)}
+        WA_B.push(0xbd) return "W"
+    }
+    if WA_UNARY[name]!=null {wae(args[0],"W") WA_B.push(0xbf) WA_B.push(WA_UNARY[name]) WA_B.push(0xbd) return "W"}
+    if name=="quotient" {wae(args[0],"W") wae(args[1],"W") WA_B.push(0x7f) return "W"}
+    if name=="i2d" {wae(args[0],"W") wo([0xb9,0xbd]) return "W"}
+    if name=="d2i" {
+        // Too large a number gives the smallest one, as on a PC.
+        var cut=watemp(WA_I64)
+        wae(args[0],"W") wo([0xbf,0xfc,6]) waset(cut)
+        waint(-9223372036854775807-1) waget(cut) waget(cut) waint(9223372036854775807) WA_B.push(0x51) WA_B.push(0x1b)
+        return "W"
+    }
+    if name=="narrowFloat" {wae(args[0],"W") wo([0xbf,0xb6,0xbc,0xad]) return "W"}
+    if name=="widenFloat" {wae(args[0],"W") wo([0xa7,0xbe,0xbb,0xbd]) return "W"}
+    if name=="string" {WA_B.push("s"+args[0][2]) return "W"}
+    if name=="platformName" {WA_B.push("s"+PLATFORM) return "W"}
+    if WA_FIXED[name]!=null {WA_B.push("s"+WA_FIXED[name]) return "W"}
+    if WA_NUMBERS[name]!=null {waint(WA_NUMBERS[name]) return "W"}
+    if name=="address" {waframe(WA_MEM[g_mangle(args[0][2])]) return "W"}
+    if name=="scratchWords" {
+        var at=waroom(args[0][2])
+        // it has to outlive the statement
+        WA_KEPT=WA_ROOM
+        waget(WA_FP) if at>0 {wa32(at) WA_B.push(0x6a)}
+        wa32(0) wa32(args[0][2]*8) wo([0xfc,11,0])
+        waframe(at) return "W"
+    }
+    if name=="stackTop" or name=="frame" {wo([0x23,0,0xad]) return "W"}
+    if name=="binding" {mglobal(g_mangle(args[0][2])) WA_B.push("g"+g_mangle(args[0][2])) return "W"}
+    if name=="dataStart" {WA_B.push("<") return "W"}
+    if name=="dataEnd" {WA_B.push(">") return "W"}
+    if name=="stackLow" {WA_B.push("(") return "W"}
+    if name=="stackHigh" {WA_B.push(")") return "W"}
+    if name=="memoryGrow" {wae(args[0],"W") wawrap() wo([0x40,0,0xac]) return "W"}
+    if name=="memorySize" {wo([0x3f,0,0xad]) return "W"}
+    if name=="caseTable" {X_CASE=True WA_B.push("t"+args[0][2]) return "W"}
+    if name=="code" {waentry(args[0][2]) return "W"}
+    if name=="countChars" {waargument(args) warun("scalarChars") return "W"}
+    if name=="readDouble" {waargument(args) warun("c_strtod") return "W"}
+    if name=="writeDouble" {waargument(args) warun("c_format") return "W"}
+    if name=="invoke" {
+        var kinds=[] var i=1
+        waargument(args.slice(1,n)+[args[0]])
+        while i<n {kinds.push(WA_I64) i=i+1}
+        wawrap() WA_B.push(0x11) wau(watype(kinds,[WA_I64])) WA_B.push(0)
+        return "W"
+    }
+    if name=="ptr" {return wawords(args)}
+    if name=="C_longjmp" {WA_B.push("E") if want=="X" {return "X"} waint(0) return "W"}
+    if name.starts_with("H_") {return wahostcall(name.substring(2,len(name)),args,want)}
+    if name=="C_dragon_cpu_count" {waint(1) return "W"}
+    if name.starts_with("F_") {
+        var f="f_"+name.substring(2,len(name))
+        if M_HELP[f]==null {f="c_"+name.substring(2,len(name))}
+        waargument(args) warun(f) return "W"
+    }
+    if name.starts_with("C_") {
+        if OWN_CRYPTO_ARRAY[name]!=null {
+            wawords(args) warun(OWN_CRYPTO_ARRAY[name]) return "W"
+        }
+        var own=ownHelper(name)
+        if own==null {
+            own="c_"+name.substring(2,len(name))
+            if M_HELP[own]==null {
+                var none=WA_NONE[name.substring(2,len(name))]
+                if none==null {raise "this program needs something WebAssembly does not have ("+name.substring(2,len(name))+")"}
+                for a in args {wae(a,"X")}
+                waint(none) return "W"
+            }
+        }
+        // Calls to C may leave out arguments that are not looked at.
+        var want0=len(M_HELP[own][3])
+        waargument(args.slice(0,want0<n?want0:n))
+        while n<want0 {waint(0) n=n+1}
+        warun(own) return "W"
+    }
+    if M_HELP[name]==null or len(M_HELP[name][3])!=n {raise "bad internal call "+name+"/"+str(n)}
+    waargument(args) warun(name)
+    return "W"
+}
+var WA_KEPT=0
+func wanothing(want) {
+    if want=="X" {return "X"}
+    waint(0) return "W"
+}
+// The arguments as a row in the frame.
+func wawords(args) {
+    var at=waroom(len(args)) var i=0
+    for a in args {waget(WA_FP) wae(a,"W") wasave(at+i*8) i=i+1}
+    waframe(at) return "W"
+}
+func wahostcall(name,args,want) {
+    waimport(name)
+    var form=WA_HOST[name].split(">") var i=0
+    for a in args {
+        wae(a,"W")
+        if form[0][i]=="i" {wawrap()}
+        i=i+1
+    }
+    WA_B.push("ci:"+name)
+    if form[1]=="" {return wanothing(want)}
+    WA_B.push(0xac) return "W"
+}
+
+// Functions
+func wafresh(count) {
+    WA_B=[] WA_LOCALS=[] WA_PARAMS=count WA_FREE={} WA_TAKEN=[] WA_DEPTH=0 WA_ROOM=0 WA_ROOMMAX=0 WA_MEM={} WA_SLOTS={} WA_KEPT=0
+    M_L={} M_BOX={} M_TY={} M_RET=null M_TRY=[] M_LOOP=[] M_RAW=False M_ENTRY=False M_CLASS=null
+    WA_ROOTS=False WA_RESULT="V"
+    WA_FP=walocal(WA_I32)
+}
+func waclose(label,params,results) {
+    // The host's own stack is not visible, so a frame counts what the locals take there
+    // as well. Endless recursion then ends in an error that can be caught.
+    var size=WA_ROOMMAX>0?(WA_ROOMMAX+len(WA_LOCALS)*8+79) & -16:0
+    var out=[]
+    if size>0 {
+        // room in the frame, and a check that there is some
+        for b in [0x23,0,0x41] {out.push(b)}
+        wasleb(out,size) out.push(0x6b) out.push(0x22) wauleb(out,WA_FP) out.push(0x24) out.push(0)
+        out.push(0x20) wauleb(out,WA_FP) out.push("(32") out.push(0x49) out.push(4) out.push(64)
+        out.push("cr:deep") out.push(0x1a) out.push(11)
+    }
+    for b in WA_B {
+        if b=="L" {
+            if size>0 {out.push(0x20) wauleb(out,WA_FP) out.push(0x41) wasleb(out,size) out.push(0x6a) out.push(0x24) out.push(0)}
+            out.push(15)
+        } else {out.push(b)}
+    }
+    if size>0 {wahelper("deep")}
+    WA_DONE.push([label,watype(params,results),WA_LOCALS,out])
+}
+func wahandle(label,info) {
+    var what=info[0]
+    if what=="raw" {waraw(label,info[1])}
+    elif what=="wide" {
+        // a table entry that ignores what the helper does not take
+        wafresh(3)
+        var i=0
+        while i<info[2] {waget(i) i=i+1}
+        wacall("r:"+info[1]) waleave() WA_B.push(0)
+        waclose(label,[WA_I64,WA_I64,WA_I64],[WA_I64])
+    }
+    elif what=="user" {wauser(label,info[1],info[2],info[3],info[4])}
+    elif what=="direct" {wadirectly(label,info[1],info[2],info[3],info[4],info[5])}
+    elif what=="export" {waexported(label,info[1],info[2],info[3])}
+}
+func waaddressed(node,out) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if node[0]=="Call" and node[2][0]=="Var" and node[2][2]=="address" {out[g_mangle(node[3][0][2])]=1}
+    for child in node {if typeof(child)=="list" {waaddressed(child,out)}}
+}
+func waraw(label,h) {
+    var ps=h[3] var body=h[5] var n=len(ps)
+    wafresh(n)
+    M_RAW=True M_HINT=label
+    WA_ROOTS=WA_REACH[h[2]]==True and h[2]!="collect" and h[2]!="poll"
+    var vars={} var params={} var placed={} var kinds=[]
+    g_collect_top_level_decls(body,vars)
+    waaddressed(body,placed)
+    var i=0
+    for p in ps {var key=g_mangle(p[0]) params[key]=i M_L[key]=i kinds.push(WA_I64) i=i+1}
+    for k in g_set_keys_sorted(vars) {
+        if params[k]!=null or k.starts_with("_v_W_") {continue}
+        M_L[k]=walocal(WA_I64)
+    }
+    for k in g_set_keys_sorted(M_L) {
+        if placed[k]!=null {
+            var at=waroom(1)
+            WA_MEM[k]=at
+            waget(WA_FP) if params[k]!=null {waget(params[k])} else {waint(0)} wasave(at)
+        } elif WA_ROOTS {
+            WA_SLOTS[k]=waroom(1)
+            if params[k]!=null {waget(WA_FP) waget(params[k]) wasave(WA_SLOTS[k])}
+        }
+    }
+    was(body)
+    waint(0) waleave() WA_B.push(0)
+    waclose(label,kinds,[WA_I64])
+}
+// Everything a function needs to know about its names before its body.
+func waprepare(ps,body,cap,cls) {
+    var params=g_param_set(ps) var vars={} var own={} var captures={}
+    M_CLASS=cls WA_ROOTS=True
+    g_collect_top_level_decls(body,vars) g_collect_var_decls(body,own)
+    mcaptures(body,captures)
+    for p in params.keys() {vars[p]=1}
+    for c in cap.keys() {vars[c]=1}
+    var inner={}
+    tdecls(body,inner)
+    for k in g_set_keys_sorted(vars) {
+        if M_G[k]!=null and own[k]==null and params[k]==null and cap[k]==null {continue}
+        if captures[k]!=null or cap[k]!=null {M_BOX[k]=1}
+        var type=inner[k]
+        if typeof(cap[k])=="string" {type=cap[k]}
+        if type=="F" and M_BOX[k]!=null {type="f"}
+        if type=="I" and M_BOX[k]==null {type="N"}
+        if params[k]!=null {type=null}
+        M_L[k]=walocal(type=="F"?WA_F64:WA_I64)
+        if type!=null {M_TY[k]=type}
+        WA_SLOTS[k]=waroom(1)
+    }
+    for k in g_set_keys_sorted(M_BOX) {
+        if cap[k]==null and params[k]==null {
+            waint(0) warun("box") wabox(k)
+        }
+    }
+    return [params,inner]
+}
+func wabox(k) {waset(M_L[k]) waget(WA_FP) waget(M_L[k]) wasave(WA_SLOTS[k])}
+// Parameters are ordinary values first. Defaults come before the check of
+// their type, and after it they have the form of any other variable.
+func wasettle(ps,body,prepared,direct) {
+    var types={} var seq=body[2] var at=0
+    for p in ps {types[g_mangle(g_param_name(p[0]))]=tkind(p[1])}
+    while at<len(seq) and tdefault(seq[at],types) {was(seq[at]) at=at+1}
+    for p in ps {
+        var key=g_mangle(g_param_name(p[0])) var type=types[key]
+        if type==null or p[0].starts_with("...") {continue}
+        if prepared[1][key]!=null and prepared[1][key]!=type {raise "parameter "+p[0]+" is declared again as another type"}
+        if key=="_v_this" and direct {M_TY[key]=type continue}
+        waread(key)
+        if M_BOX[key]!=null {
+            if type=="F" {type="f"}
+            M_TY[key]=type
+            wastore(key,"V") continue
+        }
+        if type=="F" or type=="I" {
+            // the plain form has a local of its own
+            waconvert("V",type=="F"?"D":"N",g_param_name(p[0]))
+            M_L[key]=walocal(type=="F"?WA_F64:WA_I64)
+            M_TY[key]=type=="F"?"F":"N"
+            waset(M_L[key]) continue
+        }
+        M_TY[key]=type
+        wastore(key,"V")
+    }
+    if at>0 {return ["Block",body[1],seq.slice(at,len(seq))]}
+    return body
+}
+func wafinish(ps,body,prepared) {
+    M_RET=tresult(body)
+    var types={}
+    for p in ps {types[g_mangle(g_param_name(p[0]))]=tkind(p[1])}
+    cloops(body,types,prepared[1])
+    if not wapure(body) {wapoll()}
+    was(body)
+    if not sreturns(body) {wareturn(null)}
+    WA_B.push(0)
+}
+// A function without loops, calls and new values need not ask the collector.
+func wapure(node) {return not warisky(node) and not waloops(node)}
+func waloops(node) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if ["While","For","CFor","DoWhile","List","Obj","FuncExpr","FuncDef"].contains(node[0]) {return True}
+    for child in node {if typeof(child)=="list" and waloops(child) {return True}}
+    return False
+}
+// The form behind a value: (arguments, count, variables of the maker).
+func wauser(label,ps,body,cap,cls) {
+    wafresh(3)
+    M_HINT=label
+    M_ENTRY=label=="top"
+    if M_ENTRY {
+        WA_ROOTS=True
+        cloops(body,{},{})
+        was(body) waint(0) waleave() WA_B.push(0)
+        waclose(label,[WA_I64,WA_I64,WA_I64],[WA_I64])
+        return null
+    }
+    // A known function does its work in its direct form.
+    if label.starts_with("d:") {
+        var id=label.substring(2,len(label)) var sig=T_SIG[id]
+        if sig!=null {
+            var n=len(ps) var j=0
+            while j<n {
+                waargumentat(j)
+                waconvert("V",waresult(sig[0][j]),g_param_name(ps[j][0]))
+                j=j+1
+            }
+            waneeds([sig[0],sig[1],sig[2],null,"t:"+id])
+            wacall("t:"+id) waconvert(waresult(sig[1]),"V",null)
+            waleave() WA_B.push(0)
+            waclose(label,[WA_I64,WA_I64,WA_I64],[WA_I64])
+            return null
+        }
+    }
+    var prepared=waprepare(ps,body,cap,cls) var i=0
+    for p in ps {
+        var key=g_mangle(g_param_name(p[0]))
+        if p[0].starts_with("...") {waget(0) waget(1) waint(i) warun("rest")} else {waargumentat(i)}
+        if M_BOX[key]!=null {warun("box")}
+        wabox(key)
+        i=i+1
+    }
+    i=0
+    for ck in g_set_keys_sorted(cap) {waget(2) wawrap() waload(i*8) wabox(ck) i=i+1}
+    body=wasettle(ps,body,prepared,False)
+    wafinish(ps,body,prepared)
+    waclose(label,[WA_I64,WA_I64,WA_I64],[WA_I64])
+}
+func waargumentat(i) {
+    waint(i) waget(1) WA_B.push(0x53) waif(WA_I64)
+    waget(0) wawrap() waload(i*8) waelse() waint(0) waend()
+}
+// The form for calls that are known when the program is built.
+func wadirectly(label,ps,body,kinds,gives,cls) {
+    wafresh(len(ps))
+    M_HINT=label WA_RESULT=gives
+    var prepared=waprepare(ps,body,{},cls) var i=0 var plain=[]
+    var rest=[]
+    for p in ps {
+        var key=g_mangle(p[0]) var kind=kinds[i]
+        plain.push(watypeof(kind))
+        if kind=="V" {
+            waget(i) if M_BOX[key]!=null {warun("box")} wabox(key)
+            rest.push(p)
+        } elif M_BOX[key]!=null {
+            waget(i) waconvert(kind,"V",null) warun("box") wabox(key)
+            M_TY[key]=kind=="D"?"f":"I"
+        } else {M_L[key]=i M_TY[key]=kind=="D"?"F":"N"}
+        i=i+1
+    }
+    body=wasettle(rest,body,prepared,True)
+    wafinish(ps,body,prepared)
+    waclose(label,plain,[watypeof(gives)])
+}
+// A function of a library, with numbers and addresses of texts.
+func waexported(name,sig,params,gives) {
+    var types={"I":WA_I64,"F":WA_F64,"S":WA_I32,"B":WA_I32,"L":WA_I32} var given=[] var i=0
+    wafresh(len(params))
+    WA_ROOTS=True
+    var at=waroom(len(params))
+    for p in params {given.push(types[p[1]])}
+    for p in params {
+        waget(WA_FP) waget(i)
+        if p[1]=="I" {warun("integer")}
+        elif p[1]=="F" {WA_B.push(0xbd) warun("number")}
+        elif p[1]=="S" {WA_B.push(0xad) warun("fromC")}
+        elif p[1]=="B" {waconvert("C","V",null)}
+        else {WA_B.push(0xad) warun("inList")}
+        wasave(at+i*8)
+        i=i+1
+    }
+    wapair(at,len(params)) waint(0)
+    waask("d:"+sig,["user",WA_VALUES[sig][3],WA_VALUES[sig][5],{},null])
+    wacall("d:"+sig)
+    if gives=="I" {warun("un")}
+    elif gives=="F" {warun("dbl") WA_B.push(0xbf)}
+    elif gives=="S" {warun("cstr") warun("c_strdup") wawrap()}
+    elif gives=="B" {waconvert("V","C",null)}
+    else {warun("outList") wawrap()}
+    waleave() WA_B.push(0)
+    waclose(name,given,[types[gives]])
+}
+
+// The module
+func waprogram(ast) {
+    T_SIG={} M_GT={} WA_VALUES={}
+    cprogram(ast) tdecls(ast,M_GT)
+    var seen={}
+    for st in ast[2] {if st[0]=="FuncDef" {seen[st[2]]=(seen[st[2]] ?? 0)+1}}
+    for st in ast[2] {
+        if st[0]!="FuncDef" or M_FUN[g_mangle(st[2])]==null or seen[st[2]]!=1 {continue}
+        WA_VALUES[st[2]]=st
+        if st[4]!=len(st[3]) or tdefines(st[5]) {continue}
+        var kinds=[] var names={}
+        for p in st[3] {
+            if p[0].starts_with("...") or names[p[0]]!=null {kinds=null break}
+            names[p[0]]=1 kinds.push(tkind(p[1]))
+        }
+        if kinds!=null {T_SIG[st[2]]=[kinds,tresult(st[5]),st]}
+    }
+    waescapes(ast)
+}
+func wasection(out,id,body) {
+    out.push(id) wauleb(out,len(body))
+    for b in body {out.push(b)}
+}
+func waname8(out,text) {
+    var b=bytes(text)
+    wauleb(out,len(b))
+    for c in b {out.push(c)}
+}
+var WA_MODULE=[]
+// Put the parts together: numbers for functions by how often they are called,
+// addresses for texts and variables, and then the sections in their order.
+func waassemble(exports) {
+    var uses={} var imports=[]
+    for name in g_set_keys_sorted(WA_HOST) {if WA_ASKED["i:"+name]!=null {imports.push(name)}}
+    var strings={} var entries={} var calls=[]
+    for f in WA_DONE {
+        for b in f[3] {
+            if typeof(b)=="string" {
+                var tag=b[0]
+                if tag=="c" {var to=b.substring(1,len(b)) uses[to]=(uses[to] ?? 0)+1}
+                elif tag=="s" or tag=="z" {strings["$"+b.substring(1,len(b))]=1}
+                elif tag=="a" {entries[b.substring(1,len(b))]=1}
+            }
+        }
+    }
+    var order=[] var index={} var n=0
+    for name in imports {index["i:"+name]=n n=n+1}
+    var ranks=[]
+    for f in WA_DONE {ranks.push((1000000-(uses[f[0]] ?? 0))*1000000+len(ranks))}
+    ranks.sort()
+    for rank in ranks {order.push([rank,0,WA_DONE[rank%1000000]])}
+    for o in order {index[o[2][0]]=n n=n+1}
+    // Memory: nothing, variables, texts, frames, and what is left for the heap.
+    var base=1024 var data=[] var place={} var size=X_RW
+    var ends=base+size
+    for key in g_set_keys_sorted(strings) {
+        while len(data)%8!=0 {data.push(0)}
+        place[key]=ends+len(data)
+        data.push(4)
+        var pad=0
+        while pad<7 {data.push(0) pad=pad+1}
+        for b in bytes(key.substring(1,len(key))) {data.push(b)}
+        data.push(0)
+    }
+    if X_CASE {
+        for dir in ["upper","lower"] {
+            while len(data)%16!=0 {data.push(0)}
+            place["%"+dir]=ends+len(data)
+            wacase(data,dir)
+        }
+    }
+    var low=(ends+len(data)+1023) & -1024
+    var top=low+WA_STACK
+    WA_LAYOUT=[low,top]
+    var table=[] var entry={}
+    for key in g_set_keys_sorted(entries) {entry[key]=len(table)+1 table.push(index[key])}
+    var out=[0,0x61,0x73,0x6d,1,0,0,0]
+    var part=[]
+    for name in imports {
+        // the type of an imported function
+        var form=WA_HOST[name].split(">") var given=[] var back=[] var i=0
+        while i<len(form[0]) {given.push(form[0][i]=="l"?WA_I64:WA_I32) i=i+1}
+        if form[1]!="" {back.push(WA_I32)}
+        calls.push(watype(given,back))
+    }
+    var nothing=watype([],[])
+    wauleb(part,len(WA_TYPES))
+    for t in WA_TYPES {
+        part.push(0x60) wauleb(part,len(t[0]))
+        for k in t[0] {part.push(k)}
+        wauleb(part,len(t[1]))
+        for k in t[1] {part.push(k)}
+    }
+    wasection(out,1,part) part=[]
+    if len(imports)>0 {
+        wauleb(part,len(imports)) var j=0
+        for name in imports {
+            waname8(part,name.starts_with("js_")?"dragon":"wasi_snapshot_preview1") waname8(part,name) part.push(0) wauleb(part,calls[j]) j=j+1
+        }
+        wasection(out,2,part) part=[]
+    }
+    wauleb(part,len(order))
+    for o in order {wauleb(part,o[2][1])}
+    wasection(out,3,part) part=[]
+    if len(table)>0 {
+        part=[1,0x70,0] wauleb(part,len(table)+1)
+        wasection(out,4,part) part=[]
+    }
+    part=[1,0] wauleb(part,(top>>16)+17)
+    wasection(out,5,part)
+    if WA_TRIES {part=[1,0] wauleb(part,nothing) wasection(out,13,part)}
+    part=[1,WA_I32,1,0x41] wasleb(part,top) part.push(11)
+    wasection(out,6,part) part=[]
+    wauleb(part,len(exports)+2)
+    waname8(part,"memory") part.push(2) part.push(0)
+    waname8(part,"dgn_stack") part.push(3) part.push(0)
+    for x in exports {waname8(part,x[0]) part.push(0) wauleb(part,index[x[1]])}
+    wasection(out,7,part) part=[]
+    if len(table)>0 {
+        part=[1,0,0x41,1,11] wauleb(part,len(table))
+        for t in table {wauleb(part,t)}
+        wasection(out,9,part) part=[]
+    }
+    wauleb(part,len(order))
+    for o in order {
+        var code=wacode(o[2],index,place,entry,base)
+        wauleb(part,len(code))
+        for b in code {part.push(b)}
+    }
+    wasection(out,10,part)
+    if len(data)>0 {
+        part=[1,0,0x41] wasleb(part,ends) part.push(11) wauleb(part,len(data))
+        for b in data {part.push(b)}
+        wasection(out,11,part)
+    }
+    if WA_NAMES {
+        var names=[]
+        wauleb(names,len(imports)+len(order))
+        n=0
+        for name in imports {wauleb(names,n) waname8(names,name) n=n+1}
+        for o in order {wauleb(names,n) waname8(names,o[2][0]) n=n+1}
+        part=[]
+        waname8(part,"name") wasection(part,1,names) wasection(out,0,part)
+    }
+    return out
+}
+var WA_LAYOUT=[0,0]
+var WA_STACK=655360
+func wacase(data,dir) {
+    var at=len(data) var count=0 var i=0
+    while i<16 {data.push(0) i=i+1}
+    for line in mc_asset(X_HOME,"machine/"+dir+".txt").split("\n") {
+        if line=="" {continue}
+        var pair=line.split(" ") var cp=parse_int(pair[0]) i=0
+        while i<4 {data.push((cp>>(i*8)) & 255) i=i+1}
+        for b in bytes(pair[1]) {data.push(b)}
+        data.push(0)
+        while len(data)%16!=0 {data.push(0)}
+        count=count+1
+    }
+    i=0
+    while i<4 {data[at+i]=(count>>(i*8)) & 255 i=i+1}
+}
+func wacode(f,index,place,entry,base) {
+    var out=[] var runs=[]
+    for t in f[2] {
+        if len(runs)>0 and runs[len(runs)-1][1]==t {runs[len(runs)-1][0]=runs[len(runs)-1][0]+1} else {runs.push([1,t])}
+    }
+    wauleb(out,len(runs))
+    for r in runs {wauleb(out,r[0]) out.push(r[1])}
+    for b in f[3] {
+        if typeof(b)!="string" {out.push(b) continue}
+        var tag=b[0] var rest=b.substring(1,len(b))
+        if tag=="c" {
+            if index[rest]==null {raise "missing function "+rest+" in "+f[0]}
+            out.push(0x10) wauleb(out,index[rest])
+        }
+        elif tag=="s" {out.push(0x42) wasleb(out,place["$"+rest])}
+        elif tag=="z" {out.push(0x42) wasleb(out,place["$"+rest]+8)}
+        elif tag=="a" {out.push(0x42) wasleb(out,entry[rest])}
+        elif tag=="g" {out.push(0x42) wasleb(out,base+M_G[rest])}
+        elif tag=="o" {wauleb(out,base+M_G[rest])}
+        elif tag=="t" {out.push(0x42) wasleb(out,place["%"+rest])}
+        elif tag=="<" {out.push(0x42) wasleb(out,base)}
+        elif tag==">" {out.push(0x42) wasleb(out,base+X_RW)}
+        elif b=="(32" {out.push(0x41) wasleb(out,WA_LAYOUT[0]+256)}
+        elif tag=="(" {out.push(0x42) wasleb(out,WA_LAYOUT[0])}
+        elif tag==")" {out.push(0x42) wasleb(out,WA_LAYOUT[1])}
+        elif tag=="E" {if WA_TRIES {out.push(8) out.push(0)} else {out.push(0)}}
+        else {raise "unknown part "+b}
+    }
+    out.push(11)
+    return out
+}
+func wacompile(ast,lib,home) {
+    X_HOME=home X_CASE=False X_RW=0 X_STR={} X_EXP=[] X_LIBS=[]
+    M_G={} M_MOD={} M_USED={} M_FUN={} M_QUEUE=[] M_HELP={} M_LIB=False M_PAR=False S_DISABLE=False S_ACTIVE=False S_FN={}
+    WA_TYPES=[] WA_TYPEAT={} WA_QUEUE=[] WA_ASKED={} WA_DONE=[] WA_TRIES=False WA_ID=0 WA_PLACE=0 WA_MATH={} WA_ESCAPES={} WA_SHARED=lib
+    mhelpers(ast,home)
+    if len(M_ESC)>0 {moduleUsage(ast)}
+    wareaches()
+    var decl={}
+    g_collect_top_level_decls(ast,decl)
+    decl["_v_argv"]=1 decl["_v_PI"]=1 decl["_v_E"]=1
+    for k in g_set_keys_sorted(decl) {mglobal(k)}
+    var allf={} var mutated={}
+    g_collect_top_level_funcs(ast,allf) g_collect_all_mutated(ast,mutated)
+    for k2 in allf.keys() {if mutated[k2]==null {M_FUN[k2]=1}}
+    waprogram(ast)
+    var exports=[]
+    waask("top",["user",[],ast,{},null])
+    if lib {
+        var info=cn_resolve(ast,True)
+        for name in info[2] {
+            if WA_VALUES[name]==null {raise "function "+name+" is defined twice"}
+            var sig=CN_SIGS["f:"+name]
+            waask("x:"+name,["export",name,sig[0],sig[1]]) exports.push([name,"x:"+name])
+        }
+        wahelper("wasmOpen") exports.push(["_initialize","r:wasmOpen"])
+        for extra in ["dgn_alloc","dgn_free","dgn_free_strlist"] {wahelper(extra) exports.push([extra,"r:"+extra])}
+    } else {wahelper("wasmStart") exports.push(["_start","s:"])}
+    var i=0
+    while i<len(WA_QUEUE) {wahandle(WA_QUEUE[i][0],WA_QUEUE[i][1]) i=i+1}
+    // Entry points without results, as a host expects them.
+    var first=lib?"r:wasmOpen":"r:wasmStart"
+    wafresh(0) wacall(first) WA_B.push(0x1a) waclose("s:",[],[])
+    if lib {for x in exports {if x[0]=="_initialize" {x[1]="s:"}}}
+    WA_MODULE=waassemble(exports)
+}

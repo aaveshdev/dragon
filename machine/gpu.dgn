@@ -1,0 +1,231 @@
+// Work for the graphics card through OpenCL, which the drivers of NVIDIA, AMD
+// and Intel bring along. It is looked for while the program runs. When there is
+// none, or a value is not as expected, the program does the work itself.
+// With DRAGON_GPU_LOG set, a line for every piece of work says where it ran.
+func gpuLog(text,n) {
+    if C_getenv("DRAGON_GPU_LOG")!=0 {C_fflush(0) C_dprintf(2,"gpu: %s %lld\n",text,n)}
+    return 0
+}
+func gpuFind(name) {return C_dlsym(W_gpuLibrary,name)}
+// The arguments of the next call, then the call. Gives its result.
+func gpuPass(i,v) {
+    if nativeWindows() {
+        if i<4 {store(W_gpuRow+i*8,v) return 0}
+        store(W_gpuRow+(16+i-4)*8,v) return 0
+    }
+    if i<nativeRegisters() {store(W_gpuRow+i*8,v)} else {store(W_gpuRow+(16+i-nativeRegisters())*8,v)}
+    return 0
+}
+func gpuDo(pc) {
+    nativeCall(pc,W_gpuRow)
+    return load(W_gpuRow+256)
+}
+func gpuAsk(pc,a,b,c,d,e) {
+    gpuPass(0,a) gpuPass(1,b) gpuPass(2,c) gpuPass(3,d) gpuPass(4,e)
+    return gpuDo(pc)
+}
+func gpuOpen(single) {
+    if W_gpuState!=0 {return W_gpuState==1}
+    W_gpuState=2
+    if ptrBytes()==4 {return 0}
+    var wish=C_getenv("DRAGON_GPU")
+    if wish!=0 {if C_strcmp(wish,"off")==0 {return 0}}
+    if nativeWindows() {W_gpuLibrary=C_dlopen("OpenCL.dll",2)}
+    elif darwinTarget() {W_gpuLibrary=C_dlopen("/System/Library/Frameworks/OpenCL.framework/OpenCL",2)}
+    else {
+        W_gpuLibrary=C_dlopen("libOpenCL.so.1",2)
+        if W_gpuLibrary==0 {W_gpuLibrary=C_dlopen("libOpenCL.so",2)}
+        if W_gpuLibrary==0 and androidTarget() {W_gpuLibrary=C_dlopen("/vendor/lib64/libOpenCL.so",2)}
+    }
+    if W_gpuLibrary==0 {return 0}
+    W_gpuRow=raw(272) W_gpuBox=raw(512)
+    var platforms=gpuFind("clGetPlatformIDs") var devices=gpuFind("clGetDeviceIDs") var info=gpuFind("clGetDeviceInfo")
+    if platforms==0 or devices==0 or info==0 {return 0}
+    var row=raw(128)
+    if gpuAsk(platforms,16,row,W_gpuBox,0,0) & 0xffffffff {return 0}
+    var n=u32(W_gpuBox) var i=0 var kind0=4
+    if n>16 {n=16}
+    // DRAGON_GPU=any also takes a driver that computes on the processor.
+    if wish!=0 {if C_strcmp(wish,"any")==0 {kind0=0xffffffff}}
+    while i<n and W_gpuDevice==0 {
+        if (gpuAsk(devices,load(row+i*8),kind0,16,W_gpuBox+64,W_gpuBox) & 0xffffffff)==0 {
+            var many=u32(W_gpuBox) var j=0
+            if many>16 {many=16}
+            while j<many and W_gpuDevice==0 {
+                var device=load(W_gpuBox+64+j*8)
+                store(W_gpuBox+8,0)
+                gpuAsk(info,device,0x1032,8,W_gpuBox+8,0)
+                if single!=0 or load(W_gpuBox+8)!=0 {W_gpuDevice=device}
+                j=j+1
+            }
+        }
+        i=i+1
+    }
+    C_free(row)
+    if W_gpuDevice==0 {return 0}
+    store(W_gpuBox,W_gpuDevice)
+    gpuPass(0,0) gpuPass(1,1) gpuPass(2,W_gpuBox) gpuPass(3,0) gpuPass(4,0) gpuPass(5,W_gpuBox+8)
+    W_gpuContext=gpuDo(gpuFind("clCreateContext"))
+    if W_gpuContext==0 {return 0}
+    W_gpuQueue=gpuAsk(gpuFind("clCreateCommandQueue"),W_gpuContext,W_gpuDevice,0,W_gpuBox+8,0)
+    if W_gpuQueue==0 {return 0}
+    W_gpuBuffer=gpuFind("clCreateBuffer") W_gpuSet=gpuFind("clSetKernelArg") W_gpuStart=gpuFind("clEnqueueNDRangeKernel")
+    W_gpuRead=gpuFind("clEnqueueReadBuffer") W_gpuFinish=gpuFind("clFinish") W_gpuDrop=gpuFind("clReleaseMemObject")
+    W_gpuState=1
+    return 1
+}
+func m_gpu_available(a,n) {return tf(gpuOpen(gpuSingle()))}
+func m_gpu_name(a,n) {
+    if gpuOpen(gpuSingle())==0 {return 0}
+    var box0=raw(512)
+    gpuAsk(gpuFind("clGetDeviceInfo"),W_gpuDevice,0x102B,511,box0,0)
+    var out=fromC(box0)
+    C_free(box0)
+    return out
+}
+// The kernel of a source text, built once.
+func gpuKernel(source,single) {
+    if W_gpuMade==0 {W_gpuMade=map()}
+    var old=lookup(W_gpuMade,source)
+    if old!=0 {return un(old)}
+    var kernel=0
+    var head="#pragma OPENCL EXTENSION cl_khr_fp64 : enable\ntypedef double real;\n"
+    if single!=0 {head="typedef float real;\n"}
+    var text=cat(fromC(head),source)
+    store(W_gpuBox,text+8)
+    var program=gpuAsk(gpuFind("clCreateProgramWithSource"),W_gpuContext,1,W_gpuBox,0,W_gpuBox+8)
+    if program!=0 {
+        store(W_gpuBox,W_gpuDevice)
+        var options=""
+        if single!=0 {options="-cl-single-precision-constant"}
+        gpuPass(0,program) gpuPass(1,1) gpuPass(2,W_gpuBox) gpuPass(3,options) gpuPass(4,0) gpuPass(5,0)
+        if (gpuDo(gpuFind("clBuildProgram")) & 0xffffffff)==0 {
+            kernel=gpuAsk(gpuFind("clCreateKernel"),program,"run",W_gpuBox+8,0,0)
+        } elif C_getenv("DRAGON_GPU_LOG")!=0 {
+            var log=raw(16384)
+            gpuPass(0,program) gpuPass(1,W_gpuDevice) gpuPass(2,0x1183) gpuPass(3,16383) gpuPass(4,log) gpuPass(5,0)
+            gpuDo(gpuFind("clGetProgramBuildInfo"))
+            C_dprintf(2,"%s\n",log) C_free(log)
+        }
+    }
+    set(W_gpuMade,source,integer(kernel))
+    return kernel
+}
+func gpuArgument(kernel,i,size,v) {
+    store(W_gpuBox+16,v)
+    return gpuAsk(W_gpuSet,kernel,i,size,W_gpuBox+16,0) & 0xffffffff
+}
+func gpuBytes(flags,size,from) {return gpuAsk(W_gpuBuffer,W_gpuContext,flags,size,from,W_gpuBox+8)}
+// A list as a buffer of numbers side by side, or 0 when it holds anything else.
+func gpuList(l,whole,single) {
+    var t=shape(l)
+    if t!=5 {return 0}
+    var n=load(l+8) var from=load(l+24) var i=0 var out=0 var size=8
+    if n==0 {return gpuBytes(4,8,0)}
+    if load(l)==11 and whole==0 and single==0 {return gpuBytes(36,n*8,from)}
+    if whole==0 and single!=0 {size=4}
+    out=raw(n*8)
+    while i<n {
+        var v=load(from+i*8)
+        if load(l)==11 {v=number(v)}
+        var k=kind(v)
+        if whole!=0 {
+            if k!=2 {C_free(out) return 0}
+            store(out+i*8,un(v))
+        } else {
+            if k!=2 and k!=3 {C_free(out) return 0}
+            if single!=0 {store32(out+i*4,narrowFloat(dbl(v)))} else {store(out+i*8,dbl(v))}
+        }
+        i=i+1
+    }
+    var made=gpuBytes(36,n*size,out)
+    C_free(out)
+    return made
+}
+// run(source, kinds, single, count, values...): the results as a list, or null
+// when the program has to do the work itself.
+func m_gpu_run(a,n) {
+    var source=load(a) var kinds=load(a+8)+8 var single=un(load(a+16)) var count=un(load(a+24))
+    if count<=0 or count>1000000000 {return 0}
+    if gpuOpen(single)==0 {return 0}
+    var kernel=gpuKernel(source,single)
+    if kernel==0 {return gpuLog("the driver refused the function, items for the processor:",count)}
+    var held=raw(n*8) var used=0 var at=2 var i=4 var fine=1 var size=8
+    if octet(kinds)==68 and single!=0 {size=4}
+    var out=gpuBytes(2,count*size,0) var bad=raw(8) var flag=gpuBytes(33,8,bad)
+    store(held,out) store(held+8,flag) used=2
+    if out==0 or flag==0 {fine=0}
+    if fine!=0 {if gpuArgument(kernel,0,8,out)!=0 or gpuArgument(kernel,1,8,flag)!=0 {fine=0}}
+    while i<n and fine!=0 {
+        var v=load(a+i*8) var k=octet(kinds+i-3)
+        if k==76 or k==74 {
+            var list0=gpuList(v,k==74,single)
+            if list0==0 {fine=0 break}
+            store(held+used*8,list0) used=used+1
+            if gpuArgument(kernel,at,8,list0)!=0 or gpuArgument(kernel,at+1,8,load(v+8))!=0 {fine=0}
+            at=at+2
+        } else {
+            if k==78 {if kind(v)!=2 {fine=0} elif gpuArgument(kernel,at,8,un(v))!=0 {fine=0}}
+            elif kind(v)!=2 and kind(v)!=3 {fine=0}
+            elif single!=0 {if gpuArgument(kernel,at,4,narrowFloat(dbl(v)))!=0 {fine=0}}
+            elif gpuArgument(kernel,at,8,dbl(v))!=0 {fine=0}
+            at=at+1
+        }
+        i=i+1
+    }
+    if fine!=0 {fine=gpuWork(kernel,count)}
+    var l=0
+    if fine!=0 {fine=gpuFetch(flag,bad,4)}
+    if fine!=0 {if u32(bad)!=0 {fine=0}}
+    if fine!=0 {l=gpuResults(out,count,octet(kinds),size) }
+    i=0
+    while i<used {if load(held+i*8)!=0 {gpuAsk(W_gpuDrop,load(held+i*8),0,0,0,0)} i=i+1}
+    C_free(held) C_free(bad)
+    if l==0 {gpuLog("not done by the card, items for the processor:",count)} else {gpuLog("items done by the card:",count)}
+    return l
+}
+// A system stops a card that is busy for more than a second or two, so the
+// work goes there in pieces that grow while they are quick.
+func gpuWork(kernel,count) {
+    var from=0 var some=32768
+    while from<count {
+        if some>count-from {some=count-from}
+        var start=millis()
+        store(W_gpuBox+32,from) store(W_gpuBox+40,some)
+        gpuPass(0,W_gpuQueue) gpuPass(1,kernel) gpuPass(2,1) gpuPass(3,W_gpuBox+32) gpuPass(4,W_gpuBox+40)
+        gpuPass(5,0) gpuPass(6,0) gpuPass(7,0) gpuPass(8,0)
+        var failed=(gpuDo(W_gpuStart)<<32)>>32
+        if failed!=0 {return gpuLog("the driver could not start, error",failed)}
+        if (gpuAsk(W_gpuFinish,W_gpuQueue,0,0,0,0) & 0xffffffff)!=0 {return 0}
+        from=from+some
+        var took=millis()-start
+        if took<100 {some=some*4} elif took>500 and some>4096 {some=some/2}
+    }
+    return 1
+}
+func millis() {return un(b_now_ms(0,0))}
+func gpuFetch(buffer,to,size) {
+    gpuPass(0,W_gpuQueue) gpuPass(1,buffer) gpuPass(2,1) gpuPass(3,0) gpuPass(4,size) gpuPass(5,to)
+    gpuPass(6,0) gpuPass(7,0) gpuPass(8,0)
+    return (gpuDo(W_gpuRead) & 0xffffffff)==0
+}
+func gpuResults(buffer,count,kind0,size) {
+    var i=0
+    if count>100000000 {return 0}
+    var l=list(count) var p=load(l+24)
+    if gpuFetch(buffer,p,count*size)==0 {return 0}
+    if size==4 {
+        i=count-1
+        while i>=0 {store(p+i*8,widenFloat(u32(p+i*4))) i=i-1}
+    }
+    store(l+8,count)
+    if kind0==68 {
+        if gpuPacks() {store(l,11) return l}
+        i=0
+        while i<count {store(p+i*8,number(load(p+i*8))) i=i+1}
+        return l
+    }
+    i=0
+    while i<count {store(p+i*8,integer(load(p+i*8))) i=i+1}
+    return l
+}

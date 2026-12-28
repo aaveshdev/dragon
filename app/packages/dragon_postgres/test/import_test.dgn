@@ -1,0 +1,6 @@
+import "package:dragon_postgres" as pkg
+
+func main() {
+    showln("ok")
+}
+main()

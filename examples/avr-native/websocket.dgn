@@ -1,0 +1,12 @@
+import "avr/native"
+import "WebSocket.h"
+func setup() {
+ if WiFi.begin(9600) and WiFi.join("YOUR_SSID","YOUR_PASSWORD") {
+  WS_begin(8080)
+ }
+}
+func loop() {
+ if WS_poll()==1 {
+  WS_sendText("Dragon received your message")
+ }
+}

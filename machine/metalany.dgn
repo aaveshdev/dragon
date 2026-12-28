@@ -1,0 +1,466 @@
+// For machines other than the PC: what is the same for all of them without an operating system. The
+// file of the board (metalarm.dgn, metalrv.dgn) says where things are: the tree that describes the
+// machine, the firmware settings of QEMU, the serial line, PCI.
+
+// The machine
+func metalRam(base) {
+    var end=boardMemory()+metalSize()
+    if end>4294901760 {end=4294901760}
+    return end & -16
+}
+func metalAbove(base) {return base}
+// The machine leaves a description of itself where its memory begins: a tree of named nodes.
+func metalBig(p) {return octet(p)<<24 | (octet(p+1)<<16) | (octet(p+2)<<8) | octet(p+3)}
+func metalSize() {
+    if W_ramSize!=0 {return W_ramSize}
+    var d=boardTree() var p=d+metalBig(d+8) var names=d+metalBig(d+12) var inside=0
+    W_ramSize=134217728
+    if metalBig(d)!=0xd00dfeed {return W_ramSize}
+    while True {
+        var what=metalBig(p) p=p+4
+        if what==1 {
+            inside=0
+            // it is called "memory@..."
+            if metalBig(p)==0x6d656d6f {inside=1}
+            while octet(p)!=0 {p=p+1}
+            p=(p+4) & -4
+        } elif what==3 {
+            var size=metalBig(p) var name=names+metalBig(p+4)
+            // "reg" of the memory, "bootargs" anywhere: the words given with -append
+            if inside!=0 and metalBig(name)==0x72656700 and size>=16 {W_ramSize=metalBig(p+16)<<32 | metalBig(p+20)}
+            if metalBig(name)==0x626f6f74 and metalBig(name+4)==0x61726773 {W_words=p+8}
+            p=(p+8+size+3) & -4
+        } elif what==9 {return W_ramSize}
+        elif what!=2 and what!=4 {return W_ramSize}
+    }
+}
+// A number the machine was started with, lowest byte first.
+func metalSetting(key,n) {
+    var v=0 var i=0
+    C_poke16(boardSettings()+8,(key & 255)<<8 | (key>>8 & 255))
+    while i<n {v=v | (octet(boardSettings())<<(i*8)) i=i+1}
+    return v
+}
+func c_exit(code0) {boardOff(code0)}
+func metalChar(c) {return boardPut(c)}
+func metalKey() {
+    if boardHas()==0 {return -1}
+    return boardGet()
+}
+func metalClock() {
+    W_perMs=boardRate()/1000
+    W_tsc0=C_tsc() W_epoch=metalDate()
+}
+// There is no source of chance in this machine, so many short times are stirred.
+func c_getrandom(p,n,flags) {
+    var i=0
+    while i<n {
+        var k=0
+        while k<64 {
+            W_stir=(W_stir ^ C_tsc())*6364136223846793005+1442695040888963407
+            W_stir=W_stir ^ (W_stir>>29 & 0x7ffffffff)
+            k=k+1 var j=C_tsc() & 15
+            while j>0 {j=j-1 C_pause()}
+        }
+        poke(p+i,W_stir>>32 & 255) i=i+1
+    }
+    return n
+}
+func c_rdrand(at) {c_getrandom(at,8,0) return 1}
+
+// Ports
+// PCI drivers written for a PC ask for ports. The few that mean something here are led to where it is.
+func c_inb(p) {
+    if p>=0xcfc and p<0xd00 {return octet(portPci()+p-0xcfc)}
+    if p==0x511 {return octet(boardSettings())}
+    // the serial line, as a PC would have it
+    if p==0x3fd {
+        return 32+boardHas()
+    }
+    if p==0x3f8 {return boardGet()}
+    if p==0x71 {return portClock(W_clockAt)}
+    if p>=0x1000 {return octet(boardPorts()+p)}
+    return 0
+}
+func c_inw(p) {
+    if p>=0xcfc and p<0xd00 {return C_peek16(portPci()+p-0xcfc)}
+    if p>=0x1000 {return C_peek16(boardPorts()+p)}
+    return 0
+}
+func c_inl(p) {
+    if p>=0xcfc and p<0xd00 {return u32(portPci()+p-0xcfc)}
+    if p==0x518 {return u32(boardSettings()+20)}
+    if p>=0x1000 {return u32(boardPorts()+p)}
+    return 0
+}
+func c_outb(p,v) {
+    if p>=0xcfc and p<0xd00 {poke(portPci()+p-0xcfc,v)}
+    elif p==0x3f8 {boardPut(v & 255)}
+    elif p==0x70 {W_clockAt=v & 127}
+    elif p>=0x1000 {poke(boardPorts()+p,v)}
+    return 0
+}
+func c_outw(p,v) {
+    if p>=0xcfc and p<0xd00 {C_poke16(portPci()+p-0xcfc,v)}
+    elif p==0x510 {C_poke16(boardSettings()+8,(v & 255)<<8 | (v>>8 & 255))}
+    elif p>=0x1000 {C_poke16(boardPorts()+p,v)}
+    return 0
+}
+func c_outl(p,v) {
+    if p==0xcf8 {W_pciAt=v & 0xffffff}
+    elif p>=0xcfc and p<0xd00 {store32(portPci()+p-0xcfc,v)}
+    elif p==0x514 {store32(boardSettings()+16,v)}
+    elif p==0x518 {store32(boardSettings()+20,v)}
+    elif p>=0x1000 {store32(boardPorts()+p,v)}
+    return 0
+}
+// The clock of a PC: one number at a time, here as plain numbers and 24 hours.
+func portClock(what) {
+    var sec=metalDate() var days=sec/86400 var left=sec%86400
+    if what==0 {return left%60}
+    if what==2 {return left/60%60}
+    if what==4 {return left/3600}
+    if what==11 {return 6}
+    if what==6 {return (days+4)%7+1}
+    var y=1970+days/366 var m=1
+    while metalDays(y+1,1,1)<=days {y=y+1}
+    while m<12 and metalDays(y,m+1,1)<=days {m=m+1}
+    if what==7 {return days-metalDays(y,m,1)+1}
+    if what==8 {return m}
+    if what==9 {return y%100}
+    if what==50 {return y/100}
+    return 0
+}
+func portPci() {return boardPci() | ((W_pciAt>>8 & 0xffff)<<12) | (W_pciAt & 252)}
+func c_insw(p,at,n) {while n>0 {C_poke16(at,c_inw(p)) at=at+2 n=n-1} return 0}
+func c_outsw(p,at,n) {while n>0 {c_outw(p,C_peek16(at)) at=at+2 n=n-1} return 0}
+
+// Numbers
+// The PC has these in its floating point unit.
+func metalPower2(v,k) {
+    // v times two to the k, in steps that stay in range
+    while k>1023 {v=dmul(v,0x7fe0000000000000) k=k-1023}
+    while k<-1022 {v=dmul(v,0x0010000000000000) k=k+1022}
+    return dmul(v,(k+1023)<<52)
+}
+func c_trig(x,quarter) {
+    if (x>>52 & 2047)==2047 {return dsub(x,x)}
+    // far away the turns are taken off first, which costs exactness
+    if dlt(1000000000.0,C_fabs(x)) {x=C_fmod(x,0x401921fb54442d18)}
+    var k=C_rint(dmul(x,0x3FE45F306DC9C883)) var n=d2i(C_fmod(k,4.0))+quarter
+    var r=dsub(dsub(dsub(dsub(x,dmul(k,0x3FF921FB54400000)),dmul(k,0x3DD0B4611A600000)),dmul(k,0x3BA3198A2E000000)),dmul(k,0x397B839A252049C1))
+    var q=dmul(r,r) var s=0 var i=0
+    if (n & 1)==0 {
+        i=17 s=1.0
+        while i>=3 {s=dsub(1.0,ddiv(dmul(q,s),i2d(i*(i-1)))) i=i-2}
+        s=dmul(r,s)
+    } else {
+        i=18 s=1.0
+        while i>=2 {s=dsub(1.0,ddiv(dmul(q,s),i2d(i*(i-1)))) i=i-2}
+    }
+    if (n & 2)!=0 {s=dsub(0.0,s)}
+    return s
+}
+func metalExp(x,rest) {
+    if dlt(x,dsub(0.0,745.2)) {return 0.0}
+    if dlt(709.8,x) {return 0x7ff0000000000000}
+    var k=C_rint(dmul(x,0x3ff71547652b82fe))
+    var r=dadd(dsub(dsub(x,dmul(k,0x3fe62e42fee00000)),dmul(k,0x3dea39ef35793c76)),rest)
+    var s=1.0 var i=14
+    while i>=1 {s=dadd(1.0,ddiv(dmul(r,s),i2d(i))) i=i-1}
+    return metalPower2(s,d2i(k))
+}
+func c_expx(x) {
+    if (x>>52 & 2047)==2047 {if x==(-1<<52) {return 0.0} return x}
+    return metalExp(x,0.0)
+}
+// The natural logarithm in two parts, the second for what the first cannot hold.
+func metalLog2(x,rest) {
+    var e=0
+    if (x>>52 & 2047)==0 {x=dmul(x,0x4350000000000000) e=-54}
+    e=e+(x>>52 & 2047)-1023
+    x=(x & 0xfffffffffffff) | 0x3ff0000000000000
+    if dlt(0x3ff6a09e667f3bcd,x) {x=dmul(x,0.5) e=e+1}
+    var top=dsub(x,1.0) var under=dadd(x,1.0)
+    var s=ddiv(top,under)
+    // what the division left over
+    var sh=s & -134217728 var uh=under & -134217728
+    var ul=dsub(under,uh) var sl=dsub(s,sh)
+    // under may have lost its last bit
+    var lost=dsub(x,dsub(under,1.0))
+    var left=dsub(dsub(dsub(dsub(top,dmul(sh,uh)),dmul(sh,ul)),dmul(sl,under)),dmul(s,lost))
+    var more=ddiv(left,under)
+    var q=dmul(s,s) var sum=0.0 var i=23
+    while i>=3 {sum=dmul(q,dadd(ddiv(1.0,i2d(i)),sum)) i=i-2}
+    var big=dadd(s,s) var small=dadd(dadd(more,more),dmul(big,sum))
+    var k=i2d(e) var kh=dmul(k,0x3fe62e42fee00000) var kl=dmul(k,0x3dea39ef35793c76)
+    var h=dadd(kh,big)
+    var l=dadd(dsub(kh,h),big)
+    if dlt(C_fabs(kh),C_fabs(big)) {l=dadd(dsub(big,h),kh)}
+    l=dadd(l,dadd(small,kl))
+    var r=dadd(h,l)
+    if rest!=0 {store(rest,dadd(dsub(h,r),l))}
+    return r
+}
+func metalNoLog(x) {
+    // 1: x has no logarithm; the result is then in W_noLog
+    if (x<<1)==0 {W_noLog=-1<<52 return 1}
+    if x<0 or (x>>52 & 2047)==2047 {
+        W_noLog=x
+        if x<0 {W_noLog=0x7ff8000000000000}
+        return 1
+    }
+    return 0
+}
+func c_log(x) {if metalNoLog(x)!=0 {return W_noLog} return metalLog2(x,0)}
+func c_log2(x) {
+    if metalNoLog(x)!=0 {return W_noLog}
+    if (x & 0xfffffffffffff)==0 and (x>>52)!=0 {return i2d((x>>52)-1023)}
+    return dmul(metalLog2(x,0),0x3ff71547652b82fe)
+}
+func c_log10(x) {if metalNoLog(x)!=0 {return W_noLog} return dmul(metalLog2(x,0),0x3fdbcb7b1526e50e)}
+func c_powx(x,y) {
+    if (y<<1)==0 {return 1.0}
+    if (x<<1)==0 {if y<0 {return 0x7ff0000000000000} return 0.0}
+    var rest=0 var h=metalLog2(x,address(rest))
+    // the product in two parts
+    var hh=h & -134217728 var hl=dsub(h,hh) var yh=y & -134217728 var yl=dsub(y,yh)
+    var p=dmul(h,y)
+    var l=dadd(dadd(dadd(dsub(dmul(hh,yh),p),dmul(hh,yl)),dmul(hl,yh)),dmul(hl,yl))
+    return metalExp(p,dadd(l,dmul(rest,y)))
+}
+func c_powi(x,n,under) {
+    var r=1.0
+    while n>0 {if (n & 1)!=0 {r=dmul(r,x)} x=dmul(x,x) n=n>>1}
+    if under!=0 {return ddiv(1.0,r)}
+    return r
+}
+func c_atan(x) {
+    var a=C_fabs(x) var turned=dlt(1.0,a)
+    if a>0x7ff0000000000000 {return x}
+    if turned!=0 {a=ddiv(1.0,a)}
+    // twice half the angle, then a short series
+    a=ddiv(a,dadd(1.0,C_sqrt(dadd(1.0,dmul(a,a)))))
+    a=ddiv(a,dadd(1.0,C_sqrt(dadd(1.0,dmul(a,a)))))
+    var q=dmul(a,a) var s=0.0 var i=25
+    while i>=1 {s=dsub(ddiv(1.0,i2d(i)),dmul(q,s)) i=i-2}
+    s=dmul(4.0,dmul(a,s))
+    if turned!=0 {s=dadd(dsub(0x3ff921fb54442d18,s),0x3c91a62633145c07)}
+    if x<0 {s=dsub(0.0,s)}
+    return s
+}
+func c_atan2(y,x) {
+    if (y<<1)==0 {
+        if x>=0 {return y}
+        if y<0 {return 0x400921fb54442d18 | (1<<63)}
+        return 0x400921fb54442d18
+    }
+    if (x<<1)==0 {if y<0 {return 0x3ff921fb54442d18 | (1<<63)} return 0x3ff921fb54442d18}
+    var a=c_atan(ddiv(C_fabs(y),C_fabs(x)))
+    if x<0 {a=dadd(dsub(0x400921fb54442d18,a),0x3ca1a62633145c07)}
+    if y<0 {a=dsub(0.0,a)}
+    return a
+}
+func c_fmod(x,y) {
+    var sign=x & (1<<63) var a=C_fabs(x) var b=C_fabs(y)
+    if b==0 or a>=0x7ff0000000000000 or b>0x7ff0000000000000 {return 0x7ff8000000000000}
+    if dlt(a,b)!=0 {return x}
+    var ea=a>>52 var eb=b>>52 var ma=a & 0xfffffffffffff var mb=b & 0xfffffffffffff
+    if ea==0 {ea=1} else {ma=ma | 0x10000000000000}
+    if eb==0 {eb=1} else {mb=mb | 0x10000000000000}
+    while ea>eb {
+        if ma>=mb {ma=ma-mb}
+        ma=ma<<1 ea=ea-1
+    }
+    if ma>=mb {ma=ma-mb}
+    if ma==0 {return sign}
+    while ma<0x10000000000000 and ea>1 {ma=ma<<1 ea=ea-1}
+    if ma<0x10000000000000 {return sign | ma}
+    return sign | (ma & 0xfffffffffffff) | (ea<<52)
+}
+// Multiplies a number of n parts, nine digits each, and gives what is left over.
+func c_bigmul(p,n,m) {
+    var carry=0 var high=m>>32 & 0xffffffff var low=m & 0xffffffff var base=1000000000
+    while n>0 {
+        var d=load(p) var t=d*high
+        var u=((t%base)<<32)+d*low
+        var r=u%base+carry%base
+        carry=((t/base)<<32)+u/base+carry/base
+        if r>=base {r=r-base carry=carry+1}
+        store(p,r) p=p+8 n=n-1
+    }
+    return carry
+}
+
+// Loops
+// Written for the PC with its wide registers (see METAL_LEAF in boot.dgn). Here they are plain loops with the same result.
+func c_mix32(to,under,colour,alpha,n) {
+    if under==0 {under=to}
+    alpha=alpha+(alpha>>7)
+    var rest=256-alpha var a=(colour & 0xff00ff)*alpha var b=(colour & 0xff00)*alpha
+    while n>0 {
+        var p=u32(under)
+        store32(to,((((p & 0xff00ff)*rest+a)>>8) & 0xff00ff) | ((((p & 0xff00)*rest+b)>>8) & 0xff00))
+        to=to+4 under=under+4 n=n-1
+    }
+    return 0
+}
+func c_gwal(b) {
+    var d=load(b) var step=load(b+8) var n=load(b+16) var s=load(b+24) var v=load(b+32) var dv=load(b+40) var h=load(b+48) var c=load(b+56)
+    while n>0 {
+        store32(d,u32(c+(octet(s+(v>>16))<<2)))
+        d=d+step v=v+dv n=n-1
+        if v>=h {v=v-h}
+    }
+    return 0
+}
+func c_gmsk(b) {
+    var d=load(b) var step=load(b+8) var n=load(b+16) var s=load(b+24) var v=load(b+32) var dv=load(b+40) var c=load(b+56) var m=load(b+64)
+    while n>0 {
+        if octet(m+(v>>16))!=0 {store32(d,u32(c+(octet(s+(v>>16))<<2)))}
+        d=d+step v=v+dv n=n-1
+    }
+    return 0
+}
+func c_gflo(b) {
+    var d=load(b) var step=load(b+8) var n=load(b+16) var s=load(b+24) var r=load(b+32) var dx=load(b+40) var dy=load(b+48)
+    var x=load(b+56) var y=load(b+64) var high=load(b+72) var c=load(b+80)
+    while n>0 {
+        var z=load(r)*high>>8 var k=z>>20
+        if k<0 or k>127 {k=127}
+        var at=(((z*dy>>16)+y>>10 ^ 4032) & 4032) | ((z*dx>>16)+x>>16 & 63)
+        store32(d,u32(load(c+(k<<3))+(octet(s+at)<<2)))
+        d=d+step r=r+8 n=n-1
+    }
+    return 0
+}
+func metalByte(v) {if v<0 {return 0} if v>255 {return 255} return v}
+func c_hsix(to,from,strides,w,h,step) {
+    var a=strides & 0xffffffff var b=strides>>32
+    while h>0 {
+        var i=0
+        while i<w {
+            var p=from+i
+            var v=octet(p-(step*2))+octet(p+(step*3))-((octet(p-step)+octet(p+(step*2)))*5)+((octet(p)+octet(p+step))*20)+16
+            poke(to+i,metalByte(v>>5)) i=i+1
+        }
+        to=to+a from=from+b h=h-1
+    }
+    return 0
+}
+func c_hmid(to,from,strides,w,h,room) {
+    var a=strides & 0xffffffff var b=strides>>32 var t=C_malloc((h+5)*w*8) var j=0
+    from=from-(b*2)
+    while j<h+5 {
+        var i=0
+        while i<w {
+            var p=from+i
+            store(t+((j*w+i)*8),octet(p-2)+octet(p+3)-((octet(p-1)+octet(p+2))*5)+((octet(p)+octet(p+1))*20))
+            i=i+1
+        }
+        from=from+b j=j+1
+    }
+    j=0 var s=w*8
+    while j<h {
+        var i2=0
+        while i2<w {
+            var q=t+((j*w+i2)*8)
+            var v=load(q)+load(q+(s*5))-((load(q+s)+load(q+(s*4)))*5)+((load(q+(s*2))+load(q+(s*3)))*20)+512
+            poke(to+i2,metalByte(v>>10)) i2=i2+1
+        }
+        to=to+a j=j+1
+    }
+    C_free(t)
+    return 0
+}
+func c_hmix(to,from,strides,w,h) {
+    var a=strides & 0xffffffff var b=strides>>32
+    while h>0 {
+        var i=0
+        while i<w {poke(to+i,(octet(to+i)+octet(from+i)+1)>>1) i=i+1}
+        to=to+a from=from+b h=h-1
+    }
+    return 0
+}
+func c_hbil(to,from,strides,size,x,y) {
+    var a=strides & 0xffffffff var b=strides>>32 var w=size & 0xffffffff var h=size>>32
+    var k1=(8-x)*(8-y) var k2=x*(8-y) var k3=(8-x)*y var k4=x*y
+    while h>0 {
+        var i=0
+        while i<w {
+            var p=from+i
+            poke(to+i,((octet(p)*k1)+(octet(p+1)*k2)+(octet(p+b)*k3)+(octet(p+b+1)*k4)+32)>>6) i=i+1
+        }
+        to=to+a from=from+b h=h-1
+    }
+    return 0
+}
+func c_hrgb(to,y,u,v,n) {
+    var i=0
+    while i<n {
+        var l=(octet(y+i)-16)*298+128 var c=octet(u+(i>>1))-128 var d=octet(v+(i>>1))-128
+        var r=metalByte((l+(409*d))>>8) var g=metalByte((l-(100*c)-(208*d))>>8) var b=metalByte((l+(516*c))>>8)
+        store32(to+(i*4),0xff000000 | (r<<16) | (g<<8) | b) i=i+1
+    }
+    return 0
+}
+// Registers only a PC has.
+func c_cpuid(leaf0,sub0,to) {C_memset(to,0,16) return 0}
+func c_rdmsr(n) {return 0}
+func c_wrmsr(n,v) {return 0}
+func c_cr0() {return 0}
+func c_cr3() {return 0}
+func c_cr4() {return 0}
+func c_setcr3(v) {return 0}
+func c_invlpg(p) {return 0}
+func c_wbinvd() {return 0}
+// AES in counter mode, a byte at a time: keys, rounds, the counter block, data, blocks.
+func metalTwice(b) {b=b<<1 if b>255 {b=b ^ 0x11b} return b}
+func metalSbox() {
+    if W_sbox!=0 {return W_sbox}
+    // every value over its inverse, found by walking the powers of 3
+    var t=C_malloc(256) var p=1 var q=1
+    while True {
+        p=p ^ metalTwice(p)
+        q=(q ^ (q<<1)) & 255 q=(q ^ (q<<2)) & 255 q=(q ^ (q<<4)) & 255
+        if (q & 128)!=0 {q=q ^ 9}
+        var r=q | (q<<8)
+        poke(t+p,(q ^ (r>>7) ^ (r>>6) ^ (r>>5) ^ (r>>4) ^ 99) & 255)
+        if p==1 {break}
+    }
+    poke(t,99) W_sbox=t
+    return t
+}
+func c_aesctr(keys,rounds,counter,data,blocks) {
+    var s=metalSbox() var a=C_malloc(32) var b=a+16
+    while blocks>0 {
+        store(a,load(counter) ^ load(keys)) store(a+8,load(counter+8) ^ load(keys+8))
+        var r=1
+        while r<=rounds {
+            var i=0
+            while i<16 {
+                var c0=octet(s+octet(a+i)) var c1=octet(s+octet(a+((i+5) & 15))) var c2=octet(s+octet(a+((i+10) & 15))) var c3=octet(s+octet(a+((i+15) & 15)))
+                if r<rounds {
+                    var all=c0 ^ c1 ^ c2 ^ c3
+                    poke(b+i,c0 ^ all ^ metalTwice(c0 ^ c1)) poke(b+i+1,c1 ^ all ^ metalTwice(c1 ^ c2))
+                    poke(b+i+2,c2 ^ all ^ metalTwice(c2 ^ c3)) poke(b+i+3,c3 ^ all ^ metalTwice(c3 ^ c0))
+                } else {poke(b+i,c0) poke(b+i+1,c1) poke(b+i+2,c2) poke(b+i+3,c3)}
+                i=i+4
+            }
+            store(a,load(b) ^ load(keys+(r*16))) store(a+8,load(b+8) ^ load(keys+(r*16)+8))
+            r=r+1
+        }
+        store(data,load(data) ^ load(a)) store(data+8,load(data+8) ^ load(a+8))
+        // the last four bytes count, highest first
+        var k=15
+        while k>=12 {
+            var v=(octet(counter+k)+1) & 255
+            poke(counter+k,v)
+            if v!=0 {break}
+            k=k-1
+        }
+        data=data+16 blocks=blocks-1
+    }
+    C_free(a)
+    return 0
+}

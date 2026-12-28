@@ -1,0 +1,155 @@
+// dragon_sqlite: a small, safe layer over the built-in `sqlite` module.
+//
+//   import "package:dragon_sqlite" as *
+//   db = open_db(":memory:")                       // or a file path; in a UI app: app_db("notes.db") (see lib/app.dgn)
+//   db.migrate(["CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, done INTEGER DEFAULT 0)"])
+//   id = db.insert("notes", {title: "Buy milk"})
+//   rows = db.query("SELECT * FROM notes WHERE done = ?", [0])
+//
+// Values: Int, Float, String, null and Bool (stored as 0/1) go in and come out; blobs are not supported.
+// Errors are raised: wrap calls in try/catch.
+import sqlite
+
+func db_ident_ok(s) {
+    if (typeof(s) != "string" or len(s) == 0) { return False }
+    i = 0
+    while (i < len(s)) {
+        c = ord(s[i])
+        ok = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+        if (not ok) { return False }
+        i += 1
+    }
+    return True
+}
+
+func db_ident(s) {
+    if (not db_ident_ok(s)) { raise "dragon_sqlite: '" + str(s) + "' is not a valid table or column name (letters, digits and _ only)" }
+    return s
+}
+
+class Database {
+    // path: file path or ":memory:". resolver: instead of a path, a function returning it; the file is opened on first use
+    // (UI apps need this: the documents folder is only known after the app has started).
+    func init(path, resolver = null) {
+        this.path = path
+        this.resolver = resolver
+        this.handle = null
+        this.depth = 0
+        if (resolver == null) { this.ensure() }
+    }
+    func ensure() {
+        if (this.handle == null) {
+            if (this.resolver != null) { this.path = this.resolver() }
+            this.handle = sqlite.open(this.path)
+        }
+        return this.handle
+    }
+    func close() {
+        if (this.handle != null) { sqlite.close(this.handle) }
+        this.handle = null
+    }
+    // runs SQL (several statements allowed); returns {changes, lastId}
+    func exec(sql, params = null) {
+        h = this.ensure()
+        if (params == null) { return sqlite.exec(h, sql) }
+        return sqlite.exec(h, sql, params)
+    }
+    // list of rows; each row is a map {column: value}
+    func query(sql, params = null) {
+        h = this.ensure()
+        if (params == null) { return sqlite.query(h, sql) }
+        return sqlite.query(h, sql, params)
+    }
+    // first row or null
+    func one(sql, params = null) {
+        rows = this.query(sql, params)
+        if (len(rows) == 0) { return null }
+        return rows[0]
+    }
+    // first column of the first row or null: db.value("SELECT count(*) FROM notes")
+    func value(sql, params = null) {
+        r = this.one(sql, params)
+        if (r == null) { return null }
+        for k in r.keys() { return r[k] }
+        return null
+    }
+    func lastId() { return sqlite.last_id(this.ensure()) }
+    func tableExists(name) {
+        return this.value("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", [name]) > 0
+    }
+    func tables() {
+        out = []
+        for r in this.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name") { out.push(r.name) }
+        return out
+    }
+    // INSERT a map of column -> value; returns the new row id
+    func insert(table, values) {
+        cols = []
+        marks = []
+        args = []
+        for k in values.keys() {
+            cols.push(db_ident(k))
+            marks.push("?")
+            args.push(values[k])
+        }
+        r = this.exec("INSERT INTO " + db_ident(table) + " (" + cols.join(", ") + ") VALUES (" + marks.join(", ") + ")", args)
+        return r.lastId
+    }
+    // UPDATE table SET column = ? ... WHERE <where> (where uses ? marks; whereParams fills them); returns rows changed
+    func update(table, values, where = "1 = 1", whereParams = null) {
+        sets = []
+        args = []
+        for k in values.keys() {
+            sets.push(db_ident(k) + " = ?")
+            args.push(values[k])
+        }
+        if (whereParams != null) { for p in whereParams { args.push(p) } }
+        return this.exec("UPDATE " + db_ident(table) + " SET " + sets.join(", ") + " WHERE " + where, args).changes
+    }
+    func remove(table, where = "1 = 1", whereParams = null) {
+        return this.exec("DELETE FROM " + db_ident(table) + " WHERE " + where, whereParams).changes
+    }
+    // all rows of a table, optionally filtered/ordered: db.all("notes", "done = ?", [0], "id DESC")
+    func all(table, where = null, whereParams = null, orderBy = null) {
+        sql = "SELECT * FROM " + db_ident(table)
+        if (where != null) { sql = sql + " WHERE " + where }
+        if (orderBy != null) { sql = sql + " ORDER BY " + orderBy }
+        return this.query(sql, whereParams)
+    }
+    // run body() atomically: commits when it returns, rolls back and re-raises when it raises. Nested calls join the outer one.
+    func transaction(body) {
+        if (this.depth > 0) { return body() }
+        this.exec("BEGIN")
+        this.depth = 1
+        result = null
+        try {
+            result = body()
+        } catch (e) {
+            this.depth = 0
+            try { this.exec("ROLLBACK") } catch (e2) { }
+            raise e
+        }
+        this.depth = 0
+        this.exec("COMMIT")
+        return result
+    }
+    // schema versions: steps[i] is SQL (or a function taking the database) that moves the schema from version i to i + 1.
+    // The version lives in PRAGMA user_version, so each step runs exactly once per database file.
+    func migrate(steps) {
+        current = this.value("PRAGMA user_version")
+        if (current == null) { current = 0 }
+        i = current
+        while (i < len(steps)) {
+            step = steps[i]
+            this.transaction(func() {
+                if (typeof(step) == "string") { this.exec(step) } else { step(this) }
+                this.exec("PRAGMA user_version = " + str(i + 1))
+            })
+            i += 1
+        }
+        return len(steps)
+    }
+}
+
+// open a database file (":memory:" for a temporary one). In a UI app use app_db(name) from "package:dragon_sqlite/app".
+func open_db(path) { return Database(path) }

@@ -1,0 +1,21 @@
+func sumFrom(first: int, end: int, x: int) -> int {
+    while first < end { x=x+first first=first+1 }
+    return x
+}
+func addFrom(i: int, end: int, x: int) -> int {
+    while i < end { x=x+13 i=i+1 }
+    return x
+}
+func iter(i: int, end: int, x: int) -> int {
+    while i < end { x=(x*31+7)%1009 i=i+1 }
+    return x
+}
+func recurrence(i: int, end: int, x: int) -> int {
+    for (i=i; i<end; i=i+1) { x=(x*1664525+1013904223)%2147483647 }
+    return x
+}
+func loopChangesBound(i: int, n: int) -> int {
+    while i<n { n=n+i i=i+1 if i==12 {break} }
+    return n
+}
+func bitmix(x: int, n: int) -> int {return (x << n) ^ (x >> n)}

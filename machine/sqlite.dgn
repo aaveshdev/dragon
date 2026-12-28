@@ -1,0 +1,100 @@
+// Dynamic SQLite binding for Dragon. Only included for an explicit import.
+// Handles are checked indexes, so a Dragon integer cannot supply a pointer.
+func sqSlot(id) {
+    var num=un(id)
+    if W_dbs==0 or kind(id)!=2 or num<=0 or num>=64 {return 0}
+    return W_dbs+num*8
+}
+func sqDb(id) {
+    var slot=sqSlot(id)
+    if slot==0 or load(slot)==0 {fail("sqlite: invalid or closed database handle")}
+    return load(slot)
+}
+func m_sqlite_open(a,n) {
+    var path=param(a,n,0)
+    if kind(path)!=4 {fail("sqlite.open expects a path")}
+    if W_dbs==0 {W_dbs=alloc(512)}
+    var i=1
+    while i<64 and load(W_dbs+i*8)!=0 {i=i+1}
+    if i==64 {fail("Too many open databases")}
+    var db=0
+    if C_sqlite3_open_v2(path+8,address(db),65606,0)!=0 {
+        var err=fromC(C_sqlite3_errmsg(db))
+        if db!=0 {C_sqlite3_close_v2(db)}
+        throwValue(err)
+    }
+    C_sqlite3_busy_timeout(db,5000)
+    C_sqlite3_exec(db,"PRAGMA foreign_keys=ON",0,0,0)
+    store(W_dbs+i*8,db) return integer(i)
+}
+func sqClose(id) {
+    var p=sqSlot(id)
+    if p==0 or load(p)==0 {return 2}
+    if C_sqlite3_close_v2(load(p))!=0 {return 2}
+    store(p,0) return 6
+}
+func sqBind(st,i,x) {
+    var t=kind(x)
+    if t==1 or t==2 {return C_sqlite3_bind_int64(st,i,un(x))}
+    if t==3 {return sqlBindDouble(st,i,dbl(x))}
+    if t==4 {return C_sqlite3_bind_text(st,i,x+8,-1,-1)}
+    return C_sqlite3_bind_null(st,i)
+}
+func sqColumn(st,i) {
+    var t=C_sqlite3_column_type(st,i)
+    if t==5 {return 0}
+    if t==1 {return integer(C_sqlite3_column_int64(st,i))}
+    if t==2 {return number(sqlColumnDouble(st,i))}
+    return fromC(C_sqlite3_column_text(st,i))
+}
+func sqRun(id,sql,params,query) {
+    var db=sqDb(id)
+    if kind(sql)!=4 {fail("sqlite: expected SQL text")}
+    var rows=list(0) var p=sql+8
+    while p!=0 and octet(p)!=0 {
+        var st=0 var tail=0
+        if C_sqlite3_prepare_v2(db,p,-1,address(st),address(tail))!=0 {fail(C_sqlite3_errmsg(db))}
+        p=tail
+        if st==0 {continue}
+        var cnt=C_sqlite3_bind_parameter_count(st) var i=1
+        while i<=cnt {
+            var value=0
+            if kind(params)==5 {value=index(params,integer(i-1))}
+            if kind(params)==6 {
+                var name=C_sqlite3_bind_parameter_name(st,i)
+                if name!=0 {value=lookup(params,fromC(name+1))}
+            }
+            if sqBind(st,i,value)!=0 {C_sqlite3_finalize(st) fail(C_sqlite3_errmsg(db))}
+            i=i+1
+        }
+        params=0
+        var rc=C_sqlite3_step(st)
+        while rc==100 {
+            if query {
+                var row=map() i=0
+                while i<C_sqlite3_column_count(st) {
+                    set(row,fromC(C_sqlite3_column_name(st,i)),sqColumn(st,i)) i=i+1
+                }
+                push(rows,row)
+            }
+            rc=C_sqlite3_step(st)
+        }
+        C_sqlite3_finalize(st)
+        if rc!=101 {fail(C_sqlite3_errmsg(db))}
+        if query {break}
+    }
+    if query {return rows}
+    var res=map()
+    set(res,string("lastId"),integer(C_sqlite3_last_insert_rowid(db)))
+    set(res,string("changes"),integer(C_sqlite3_changes(db)))
+    return res
+}
+func m_sqlite_exec(a,n) {return sqRun(param(a,n,0),param(a,n,1),param(a,n,2),0)}
+func m_sqlite_query(a,n) {return sqRun(param(a,n,0),param(a,n,1),param(a,n,2),1)}
+func m_sqlite_version(a,n) {return fromC(C_sqlite3_libversion())}
+func m_sqlite_changes(a,n) {return integer(C_sqlite3_changes(sqDb(param(a,n,0))))}
+func m_sqlite_last_id(a,n) {return integer(C_sqlite3_last_insert_rowid(sqDb(param(a,n,0))))}
+func m_sqlite_close(a,n) {return sqClose(param(a,n,0))}
+func t_exec(a,n,v,k) {if kind(v)!=2 {return method(a,n,v,k)} return sqRun(v,param(a,n,0),param(a,n,1),0)}
+func t_query(a,n,v,k) {if kind(v)!=2 {return method(a,n,v,k)} return sqRun(v,param(a,n,0),param(a,n,1),1)}
+func t_close(a,n,v,k) {if kind(v)!=2 {return method(a,n,v,k)} return sqClose(v)}

@@ -1,0 +1,121 @@
+// dragon_net: small helpers on top of the net module (net.request, net.ws_connect, net.ws_send, net.ws_recv, net.ws_close)
+// plus MessagePack. Everything here is plain Dragon, so it runs in the interpreter and in native builds alike.
+import net;
+import json;
+import math;
+
+// ---- HTTP ----
+func http_json(dn_method, dn_url, dn_headers, dn_payload, dn_timeout_ms) {          // sends JSON, returns {ok, status, json, body, error}
+    var dn_h = {"Content-Type": "application/json"};
+    for (var dn_k in dn_headers.keys()) { dn_h[dn_k] = dn_headers[dn_k]; }
+    var dn_body = ""; if (dn_payload != null) { dn_body = json.encode(dn_payload); }
+    var dn_r = net.request(dn_method, dn_url, dn_h, dn_body, dn_timeout_ms);
+    dn_r["json"] = null;
+    if (dn_r["body"] != null and len(dn_r["body"]) > 0) { try { dn_r["json"] = json.decode(dn_r["body"]); } catch (dn_e) { dn_r["json"] = null; } }
+    return dn_r;
+}
+
+// ---- WebSocket ----
+func ws_open(dn_url, dn_headers, dn_timeout_ms) { return net.ws_connect(dn_url, dn_headers, dn_timeout_ms); }
+func ws_send_json(dn_ws, dn_value) { return net.ws_send(dn_ws, json.encode(dn_value)); }
+func ws_recv_json(dn_ws, dn_timeout_ms) {                                  // next text message decoded as JSON; null on timeout; {"type":"close"} when closed
+    var dn_m = net.ws_recv(dn_ws, dn_timeout_ms);
+    if (dn_m == null) { return null; }
+    if (dn_m["type"] == "text") { try { return json.decode(dn_m["data"]); } catch (dn_e) { return {"type": "text", "data": dn_m["data"]}; } }
+    if (dn_m["type"] == "binary") { return {"type": "binary", "data": dn_m["data"]}; }
+    return dn_m;
+}
+
+// ---- MessagePack (lists of ints are the byte buffers) ----
+func mp_push_u(dn_out, dn_n, dn_bytes) { var dn_i = dn_bytes - 1; while (dn_i >= 0) { dn_out.push(int(math.floor(dn_n / math.pow(256, dn_i))) % 256); dn_i = dn_i - 1; } }
+
+func mp_int(dn_out, dn_n) {
+    if (dn_n >= 0) {
+        if (dn_n < 128) { dn_out.push(dn_n); }
+        else if (dn_n < 256) { dn_out.push(204); dn_out.push(dn_n); }
+        else if (dn_n < 65536) { dn_out.push(205); mp_push_u(dn_out, dn_n, 2); }
+        else if (dn_n < 4294967296) { dn_out.push(206); mp_push_u(dn_out, dn_n, 4); }
+        else { dn_out.push(207); mp_push_u(dn_out, dn_n, 8); }
+    } else {
+        if (dn_n >= -32) { dn_out.push(256 + dn_n); }
+        else if (dn_n >= -128) { dn_out.push(208); dn_out.push(256 + dn_n); }
+        else if (dn_n >= -32768) { dn_out.push(209); mp_push_u(dn_out, 65536 + dn_n, 2); }
+        else if (dn_n >= -2147483648) { dn_out.push(210); mp_push_u(dn_out, 4294967296 + dn_n, 4); }
+        else { dn_out.push(211); var dn_hi = int(math.floor(dn_n / 4294967296)); var dn_lo = dn_n - dn_hi * 4294967296; mp_push_u(dn_out, dn_hi + 4294967296, 4); mp_push_u(dn_out, dn_lo, 4); }
+    }
+}
+
+func mp_write(dn_out, dn_v) {
+    var dn_t = typeof(dn_v);
+    if (dn_v == null) { dn_out.push(192); }
+    else if (dn_t == "bool" or dn_t == "boolean") { if (dn_v) { dn_out.push(195); } else { dn_out.push(194); } }
+    else if (dn_t == "int") { mp_int(dn_out, dn_v); }
+    else if (dn_t == "number" or dn_t == "float") {
+        if (dn_v == math.floor(dn_v) and dn_v < 9007199254740992 and dn_v > -9007199254740992) { mp_int(dn_out, int(dn_v)); }
+        else { dn_out.push(203); var dn_b = net.f64_bytes(dn_v); var dn_i = 0; while (dn_i < 8) { dn_out.push(dn_b[dn_i]); dn_i = dn_i + 1; } }
+    }
+    else if (dn_t == "string") {
+        var dn_b = net.utf8_encode(dn_v); var dn_n = len(dn_b);
+        if (dn_n < 32) { dn_out.push(160 + dn_n); } else if (dn_n < 256) { dn_out.push(217); dn_out.push(dn_n); } else if (dn_n < 65536) { dn_out.push(218); mp_push_u(dn_out, dn_n, 2); } else { dn_out.push(219); mp_push_u(dn_out, dn_n, 4); }
+        var dn_i = 0; while (dn_i < dn_n) { dn_out.push(dn_b[dn_i]); dn_i = dn_i + 1; }
+    }
+    else if (dn_t == "list") {
+        var dn_n = len(dn_v);
+        if (dn_n < 16) { dn_out.push(144 + dn_n); } else if (dn_n < 65536) { dn_out.push(220); mp_push_u(dn_out, dn_n, 2); } else { dn_out.push(221); mp_push_u(dn_out, dn_n, 4); }
+        var dn_i = 0; while (dn_i < dn_n) { mp_write(dn_out, dn_v[dn_i]); dn_i = dn_i + 1; }
+    }
+    else if (dn_t == "map" and dn_v.contains("$bin")) {                              // {"$bin": bytes} is written as MessagePack bin (not an array of ints)
+        var dn_bb = dn_v["$bin"]; var dn_bn = len(dn_bb);
+        if (dn_bn < 256) { dn_out.push(196); dn_out.push(dn_bn); } else if (dn_bn < 65536) { dn_out.push(197); mp_push_u(dn_out, dn_bn, 2); } else { dn_out.push(198); mp_push_u(dn_out, dn_bn, 4); }
+        var dn_bi = 0; while (dn_bi < dn_bn) { dn_out.push(dn_bb[dn_bi]); dn_bi = dn_bi + 1; }
+    }
+    else if (dn_t == "map") {
+        var dn_ks = dn_v.keys(); var dn_n = len(dn_ks);
+        if (dn_n < 16) { dn_out.push(128 + dn_n); } else if (dn_n < 65536) { dn_out.push(222); mp_push_u(dn_out, dn_n, 2); } else { dn_out.push(223); mp_push_u(dn_out, dn_n, 4); }
+        var dn_i = 0; while (dn_i < dn_n) { mp_write(dn_out, str(dn_ks[dn_i])); mp_write(dn_out, dn_v[dn_ks[dn_i]]); dn_i = dn_i + 1; }
+    }
+    else { dn_out.push(192); }
+}
+
+func msgpack_encode(dn_value) { var dn_out = []; mp_write(dn_out, dn_value); return dn_out; }       // -> list of byte values
+
+func mp_u(dn_b, dn_pos, dn_n) { var dn_r = 0; var dn_i = 0; while (dn_i < dn_n) { dn_r = dn_r * 256 + dn_b[dn_pos + dn_i]; dn_i = dn_i + 1; } return dn_r; }
+
+// returns [value, next_position]
+func mp_read(dn_b, dn_pos) {
+    var dn_c = dn_b[dn_pos]; dn_pos = dn_pos + 1;
+    if (dn_c < 128) { return [dn_c, dn_pos]; }
+    if (dn_c >= 224) { return [dn_c - 256, dn_pos]; }
+    if (dn_c >= 160 and dn_c <= 191) { var dn_n = dn_c - 160; return [net.utf8_decode(dn_b, dn_pos, dn_pos + dn_n), dn_pos + dn_n]; }
+    if (dn_c >= 144 and dn_c <= 159) { return mp_read_list(dn_b, dn_pos, dn_c - 144); }
+    if (dn_c >= 128 and dn_c <= 143) { return mp_read_map(dn_b, dn_pos, dn_c - 128); }
+    if (dn_c == 192) { return [null, dn_pos]; }
+    if (dn_c == 194) { return [False, dn_pos]; }
+    if (dn_c == 195) { return [True, dn_pos]; }
+    if (dn_c == 204) { return [dn_b[dn_pos], dn_pos + 1]; }
+    if (dn_c == 205) { return [mp_u(dn_b, dn_pos, 2), dn_pos + 2]; }
+    if (dn_c == 206) { return [mp_u(dn_b, dn_pos, 4), dn_pos + 4]; }
+    if (dn_c == 207) { return [mp_u(dn_b, dn_pos, 8), dn_pos + 8]; }
+    if (dn_c == 208) { var dn_v = dn_b[dn_pos]; if (dn_v >= 128) { dn_v = dn_v - 256; } return [dn_v, dn_pos + 1]; }
+    if (dn_c == 209) { var dn_v = mp_u(dn_b, dn_pos, 2); if (dn_v >= 32768) { dn_v = dn_v - 65536; } return [dn_v, dn_pos + 2]; }
+    if (dn_c == 210) { var dn_v = mp_u(dn_b, dn_pos, 4); if (dn_v >= 2147483648) { dn_v = dn_v - 4294967296; } return [dn_v, dn_pos + 4]; }
+    if (dn_c == 211) { var dn_hi = mp_u(dn_b, dn_pos, 4); if (dn_hi >= 2147483648) { dn_hi = dn_hi - 4294967296; } return [dn_hi * 4294967296 + mp_u(dn_b, dn_pos + 4, 4), dn_pos + 8]; }
+    if (dn_c == 202) { return [0.0, dn_pos + 4]; }                       // float32 is not decoded precisely; Dexter-style payloads use float64
+    if (dn_c == 203) { return [net.f64_from(dn_b, dn_pos), dn_pos + 8]; }
+    if (dn_c == 217) { var dn_n = dn_b[dn_pos]; return [net.utf8_decode(dn_b, dn_pos + 1, dn_pos + 1 + dn_n), dn_pos + 1 + dn_n]; }
+    if (dn_c == 218) { var dn_n = mp_u(dn_b, dn_pos, 2); return [net.utf8_decode(dn_b, dn_pos + 2, dn_pos + 2 + dn_n), dn_pos + 2 + dn_n]; }
+    if (dn_c == 219) { var dn_n = mp_u(dn_b, dn_pos, 4); return [net.utf8_decode(dn_b, dn_pos + 4, dn_pos + 4 + dn_n), dn_pos + 4 + dn_n]; }
+    if (dn_c == 196 or dn_c == 197 or dn_c == 198) {                        // bin 8/16/32: a list of byte values
+        var dn_w = 1; if (dn_c == 197) { dn_w = 2; } if (dn_c == 198) { dn_w = 4; }
+        var dn_n = mp_u(dn_b, dn_pos, dn_w); var dn_out = []; var dn_i = 0; while (dn_i < dn_n) { dn_out.push(dn_b[dn_pos + dn_w + dn_i]); dn_i = dn_i + 1; } return [dn_out, dn_pos + dn_w + dn_n];
+    }
+    if (dn_c == 220) { return mp_read_list(dn_b, dn_pos + 2, mp_u(dn_b, dn_pos, 2)); }
+    if (dn_c == 221) { return mp_read_list(dn_b, dn_pos + 4, mp_u(dn_b, dn_pos, 4)); }
+    if (dn_c == 222) { return mp_read_map(dn_b, dn_pos + 2, mp_u(dn_b, dn_pos, 2)); }
+    if (dn_c == 223) { return mp_read_map(dn_b, dn_pos + 4, mp_u(dn_b, dn_pos, 4)); }
+    return [null, dn_pos];
+}
+func mp_read_list(dn_b, dn_pos, dn_n) { var dn_out = []; var dn_i = 0; while (dn_i < dn_n) { var dn_r = mp_read(dn_b, dn_pos); dn_out.push(dn_r[0]); dn_pos = dn_r[1]; dn_i = dn_i + 1; } return [dn_out, dn_pos]; }
+func mp_read_map(dn_b, dn_pos, dn_n) { var dn_out = {}; var dn_i = 0; while (dn_i < dn_n) { var dn_k = mp_read(dn_b, dn_pos); var dn_v = mp_read(dn_b, dn_k[1]); dn_out[str(dn_k[0])] = dn_v[0]; dn_pos = dn_v[1]; dn_i = dn_i + 1; } return [dn_out, dn_pos]; }
+
+func msgpack_decode(dn_bytes) { if (len(dn_bytes) == 0) { return null; } return mp_read(dn_bytes, 0)[0]; }

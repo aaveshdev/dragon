@@ -1,0 +1,132 @@
+// MAX7219 x4 (32x8) on an Arduino Uno, written in Dragon for the AVR target.
+// Shows "DRAG", then "ON", alternating every 2 seconds.
+// Wiring (SimulIDE Max72xx_matrix): CS -> 10, DIN -> 11, SCK -> 13.
+//   dragon -c max7219.dgn --target avr-uno -o max7219.hex
+//
+// The AVR dialect has eight byte variables, no functions and no arrays, so the
+// glyphs live in if-chains and a byte is shifted out with  v = v + v.
+//   cmd  command index: 0..4 chip setup, 5..12 = rows 1..8
+//   m    module counter (0 = farthest module, receives data first)
+//   w    0 = send register byte, 1 = send data byte
+//   k    bit counter      v  byte being shifted      reg/val  current command
+//   ph   page: 0 = "DRAG", 1 = " ON "
+import "arduino"
+pin_mode(10,OUTPUT)
+pin_mode(11,OUTPUT)
+pin_mode(13,OUTPUT)
+digital_write(10,HIGH)
+digital_write(13,LOW)
+ph=0
+cmd=0
+reg=0
+val=0
+m=0
+w=0
+k=0
+v=0
+while True {
+    while cmd<13 {
+        digital_write(10,LOW)
+        m=0
+        while m<4 {
+            if cmd==0 { reg=15 val=0 }
+            elif cmd==1 { reg=11 val=7 }
+            elif cmd==2 { reg=9 val=0 }
+            elif cmd==3 { reg=10 val=4 }
+            elif cmd==4 { reg=12 val=1 }
+            else {
+                reg=cmd-4
+                val=0
+                if ph==0 {
+                    if m==3 { val=1 }
+                    elif m==2 { val=2 }
+                    elif m==1 { val=3 }
+                    else { val=4 }
+                } else {
+                    if m==2 { val=5 }
+                    elif m==1 { val=6 }
+                }
+                if val==1 {   // D
+                    if reg==1 { val=120 }
+                    elif reg==2 { val=68 }
+                    elif reg==3 { val=68 }
+                    elif reg==4 { val=68 }
+                    elif reg==5 { val=68 }
+                    elif reg==6 { val=68 }
+                    elif reg==7 { val=120 }
+                    else { val=0 }
+                }
+                elif val==2 {   // R
+                    if reg==1 { val=120 }
+                    elif reg==2 { val=68 }
+                    elif reg==3 { val=68 }
+                    elif reg==4 { val=120 }
+                    elif reg==5 { val=80 }
+                    elif reg==6 { val=72 }
+                    elif reg==7 { val=68 }
+                    else { val=0 }
+                }
+                elif val==3 {   // A
+                    if reg==1 { val=56 }
+                    elif reg==2 { val=68 }
+                    elif reg==3 { val=68 }
+                    elif reg==4 { val=124 }
+                    elif reg==5 { val=68 }
+                    elif reg==6 { val=68 }
+                    elif reg==7 { val=68 }
+                    else { val=0 }
+                }
+                elif val==4 {   // G
+                    if reg==1 { val=56 }
+                    elif reg==2 { val=68 }
+                    elif reg==3 { val=64 }
+                    elif reg==4 { val=92 }
+                    elif reg==5 { val=68 }
+                    elif reg==6 { val=68 }
+                    elif reg==7 { val=56 }
+                    else { val=0 }
+                }
+                elif val==5 {   // O
+                    if reg==1 { val=56 }
+                    elif reg==2 { val=68 }
+                    elif reg==3 { val=68 }
+                    elif reg==4 { val=68 }
+                    elif reg==5 { val=68 }
+                    elif reg==6 { val=68 }
+                    elif reg==7 { val=56 }
+                    else { val=0 }
+                }
+                elif val==6 {   // N
+                    if reg==1 { val=68 }
+                    elif reg==2 { val=100 }
+                    elif reg==3 { val=84 }
+                    elif reg==4 { val=84 }
+                    elif reg==5 { val=76 }
+                    elif reg==6 { val=68 }
+                    elif reg==7 { val=68 }
+                    else { val=0 }
+                }
+                else { val=0 }
+            }
+            w=0
+            while w<2 {
+                if w==0 { v=reg } else { v=val }
+                k=0
+                while k<8 {
+                    digital_write(11,v&128)
+                    digital_write(13,HIGH)
+                    digital_write(13,LOW)
+                    v=v+v
+                    k++
+                }
+                w++
+            }
+            m++
+        }
+        digital_write(10,HIGH)
+        cmd++
+    }
+    delay_ms(2000)
+    ph=ph^1
+    cmd=5
+}

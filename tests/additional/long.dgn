@@ -1,0 +1,4 @@
+var text="é🙂中"*50000+"!"
+showln(len(text),text[-1],text[-150001],text[-150002],text[150001])
+showln(text.index_of("中",120000),text.byte_index_of("中",360000),text[121000],text[321])
+showln(text.substring(149999,9223372036854775807),text.index_of("中",9223372036854775807))

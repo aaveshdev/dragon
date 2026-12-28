@@ -1,0 +1,18 @@
+// UNO hardware UART connected to an ESP8266 running ESP-AT. 3.3V module and level shifting required.
+import "avr/native"
+import "ESP8266_AT.h"
+func setup() {
+    if WiFi.begin(9600) and WiFi.join("YOUR_SSID","YOUR_PASSWORD") {
+        WiFi.httpBegin(80)
+    }
+}
+func loop() {
+    if WiFi.httpPoll() == 1 {
+        var path = WiFi.httpPath()
+        if strcmp(path,"/") == 0 {
+            WiFi.httpReply(200,"<h1>Dragon on Arduino</h1><p>Native firmware</p>")
+        } else {
+            WiFi.httpReply(404,"Not found")
+        }
+    }
+}

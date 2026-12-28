@@ -1,0 +1,609 @@
+// Lower the parser's AST to x86-64 code. The same control-flow and expression
+// emitter also builds the source-only word helpers (M_RAW). There is no IR VM.
+var M_MOD={}
+var M_FASTFN={}
+var M_LIB=False
+var M_HINT=""
+func mint(n) {
+    if M_RAW { mnum(n) }
+    elif n>=-4611686018427387904 and n<=4611686018427387903 { mnum(n*2+1) }
+    else { mnum(n) mone("integer") }
+}
+func mex(e) {
+    var old=M_TOP
+    mexpr(e)
+    M_TOP=old
+}
+func mexpr(e) {
+    var t=e[0]
+    if t=="Var" { mload(g_mangle(e[2])) }
+    elif t=="This" { mload("_v_this") }
+    elif t=="Null" { mnum(0) }
+    elif t=="Int" { mint(e[2]) }
+    elif t=="Number" {
+        if not M_RAW and cn_whole(e[2]) { mint(floor_int(e[2])) }
+        else { xdouble(e[2]) if not M_RAW {mone("number")} }
+    }
+    elif t=="Bool" {
+        if M_RAW { if e[2] { mnum(1) } else { mnum(0) } }
+        elif e[2] { mnum(6) } else { mnum(2) }
+    }
+    elif t=="String" { mtext(e[2]) }
+    elif t=="Binary" { mbin(e) }
+    elif t=="Assign" { massign(e[2],e[3],null,False) }
+    elif t=="PostOp" or t=="PreOp" { massign(e[3],null,e[2],t=="PostOp") }
+    elif t=="Unary" {
+        mex(e[3])
+        if e[2]=="-" { if M_RAW { mi("neg") } else { mone("neg") } }
+        elif e[2]=="not" or e[2]=="!" {
+            mtest() mi("eqzero")
+            if not M_RAW { mi("booltag") }
+        } elif e[2]!="+" { raise "unsupported unary operator "+e[2] }
+    }
+    elif t=="Ternary" {
+        var no=xlabel() var done=xlabel()
+        mcond(e[2],no,False) mex(e[3]) xjmp(done)
+        xmark(no) mex(e[4]) xmark(done)
+    }
+    elif t=="Call" or t=="New" { mdispatch(e[2],e[3],e[1]) }
+    elif t=="Await" {mex(e[2]) if M_PAR {mone("taskJoin")}}
+    elif t=="Index" { mex(e[2]) var a=msave() mex(e[3]) mtwo("index",a) }
+    elif t=="GetAttr" and cread(e) {}
+    elif t=="GetAttr" or t=="OptionalGetAttr" {
+        mex(e[2]) var ob=msave()
+        var helper="t_"+e[3]
+        if M_HELP[helper]!=null {
+            mneed(helper) mlabel("r:"+helper) mi("arg2")
+            mtag(e[3]) mi("arg1") marg(0,ob) mcall("methodValue")
+        } else {
+            mtag(e[3])
+            if S_DISABLE {mtwo("member",ob)}
+            else {mi("arg1") marg(0,ob) miarg(2,mkeyhash(e[3])) mcall("memberKnown")}
+        }
+    }
+    elif t=="List" {
+        mnum(len(e[2])) mone("list") var li=msave()
+        for it in e[2] { mex(it) mtwo("push",li) }
+        mget(li)
+    }
+    elif t=="Obj" {
+        mnum(len(e[2])) mone("mapSized") var obj=msave()
+        for kv in e[2] {
+            mex(kv[1])
+            if S_DISABLE {msetfield(obj,kv[0])}
+            else {
+                mi("arg2") mtag(kv[0]) mi("arg1") marg(0,obj)
+                miarg(3,mkeyhash(kv[0])) mcall("literalSet")
+            }
+        }
+        mget(obj)
+    }
+    elif t=="FuncExpr" { mclosure(e[2],e[4],False) }
+    elif t=="Super" {
+        var at=margs(e[3])
+        mpair(at,len(e[3]))
+        mmem(139,2,mvar("_v_this"))
+        mmem(139,1,mvar(g_mangle(M_CLASS)))
+        mtag(e[2]) mi("arg4") mcall("sup")
+    }
+    else { raise "unsupported expression "+t+" at line "+str(e[1]) }
+}
+func mbin(e) {
+    var op=e[2]
+    if S_ACTIVE and e[3][0]=="Var" and e[4][0]=="Binary" and M_FAST[op]!=null {
+        // A proven scalar RHS cannot mutate another frame's locals.
+        mex(e[4]) mi("arg3") mex(e[3])
+        if ARM {abinary(op)} else {x(M_FAST[op])}
+        return null
+    }
+    if tused() and twhole(e) {twords(e) ttag() return null}
+    if ttree(e) {return null}
+    if trelation(e) {
+        var no=xlabel() var end=xlabel()
+        tcompare(e,no,False)
+        mnum(6) xjmp(end) xmark(no) mnum(2) xmark(end)
+        return null
+    }
+    loperand(e[3],e)
+    if op=="and" or op=="or" or op=="??" {
+        var done=xlabel()
+        var lhs=msave()
+        if op=="??" { mi("test") xj(133,done) }
+        else {
+            mtest()
+            if op=="and" {
+                if M_RAW { mnum(0) } else { mnum(2) }
+                // xor eax,eax clobbers flags. Test the raw lhs a second time.
+                if M_RAW { mget(lhs) mtest() }
+                xj(132,done)
+            } else { mget(lhs) xj(133,done) }
+        }
+        mex(e[4]) xmark(done)
+        return null
+    }
+    if S_ACTIVE and sbinary(op,e[4]) {return null}
+    var d=msave() loperand(e[4],e)
+    if M_RAW { mrawop(op,d) }
+    else {
+        var fn=M_OP[op]
+        if M_LIB and op=="+" {fn="libAdd"}
+        if fn==null { raise "unknown operator "+op }
+        mtwo(fn,d)
+    }
+}
+// Map capacity is limited by the runtime allocation bound, so the low
+// 32 bits of djb2 are sufficient for every possible bucket mask.
+func mkeyhash(name) {
+    var h=5381
+    for c in bytes(name) {
+        if c==0 {break}
+        h=(h*33+c) & 4294967295
+    }
+    return h
+}
+func msetfield(obj,name) {
+    mi("arg2") mtag(name) mi("arg1") marg(0,obj)
+    if S_DISABLE {mcall("set")}
+    else {miarg(3,mkeyhash(name)) mcall("assignKnown")}
+}
+func massign(t,v,inc,post) {
+    if inc==null and litem(t) {lstore(t,v) return null}
+    if cwrite(t,v,inc,post) {return null}
+    var key=null var o=null var ix=null
+    if t[0]=="Var" { key=g_mangle(t[2]) }
+    elif t[0]=="Index" or t[0]=="GetAttr" {
+        mex(t[2]) o=msave()
+        if t[0]=="Index" { mex(t[3]) } else { mtag(t[3]) }
+        ix=msave()
+    } else { raise "unsupported assignment target "+t[0] }
+    if key!=null and tplainvar(key) {return tassign(t[2],key,v,inc,post)}
+    var before=null
+    if inc!=null {
+        if key!=null { mload(key) }
+        elif t[0]=="GetAttr" and not S_DISABLE {mi("arg1") marg(0,o) miarg(2,mkeyhash(t[3])) mcall("indexKnown")}
+        else { mtwo("index",o) }
+        before=msave()
+        mint(1)
+        if inc=="INC" or inc=="++" {if S_ACTIVE {mrawop("+",before)} else {mtwo("add",before)}}
+        else {if S_ACTIVE {mrawop("-",before)} else {mtwo("sub",before)}}
+    } else { mex(v) }
+    if key!=null { mstore(key) }
+    else {
+        mi("arg2") marg(0,o) marg(1,ix)
+        if t[0]=="GetAttr" and not S_DISABLE {miarg(3,mkeyhash(t[3])) mcall("assignKnown")}
+        else {mcall("assign")}
+    }
+    if post { mget(before) }
+}
+func mdispatch(c,args,line) {
+    var n=len(args)
+    if c[0]=="Var" and (c[2]=="__floats" or c[2]=="__typed") {mex(args[0]) return null}
+    if S_ACTIVE and c[0]=="GetAttr" {hwEmit(c[3],args) return null}
+    if S_ACTIVE and c[2]=="__int" {mex(args[0]) return null}
+    if S_ACTIVE {scall(c[2],args) return null}
+    if M_RAW { mword(c[2],args) return null }
+    if not M_LIB and c[0]=="Var" and c[2]=="len" and n==1 and M_L["_v_len"]==null and M_G["_v_len"]==null and sbinop(args[0],"+") {
+        mex(args[0][3]) var left=msave() mex(args[0][4]) mtwo("combinedLength",left)
+        return null
+    }
+    var whole=["Call",line,c,args]
+    if tused() and twhole(whole) {twords(whole) ttag() return null}
+    var sig=tsignature(whole)
+    if sig!=null {
+        tcall(whole,sig)
+        if sig[1]=="F" {mone("number")}
+        return null
+    }
+    if lpush(c,args) {return null}
+    var d=margs(args)
+    if c[0]=="Var" {
+        var name=c[2]
+        var key=g_mangle(name)
+        if M_L[key]==null and M_FUN[key]!=null and not g_has_named_pack(args) {
+            mpair(d,n) mi("clear2") xcall("d:"+name)
+            return null
+        }
+        if M_L[key]==null and M_G[key]==null {
+            if M_HELP["b_"+name]==null { raise "unsupported builtin "+name+" at line "+str(line) }
+            mpair(d,n) mcall("b_"+name)
+            return null
+        }
+    }
+    if c[0]=="GetAttr" {
+        var recv=c[2]
+        var method=c[3]
+        if recv[0]=="Var" {
+            var rk=g_mangle(recv[2])
+            var mod=M_MOD[rk]
+            if mod!=null and M_L[rk]==null {
+                var f="m_"+mod+"_"+method
+                if M_HELP[f]==null { raise "unsupported module call "+mod+"."+method+" at line "+str(line) }
+                mpair(d,n) mcall(f)
+                return null
+            }
+        }
+        mex(recv) mi("arg2")
+        mpair(d,n)
+        mtag(method) mi("arg3")
+        if M_HELP["t_"+method]!=null { mcall("t_"+method) }
+        else { if S_DISABLE {mcall("method")} else {miarg(4,mkeyhash(method)) mcall("methodKnown")} }
+        return null
+    }
+    mex(c) mi("arg2") mpair(d,n) mcall("call")
+}
+func mclosure(ps,body,top) {
+    var freevars={}
+    var cap={}
+    if not top { g_free_stmt(body,g_param_set(ps),freevars) }
+    var captures=[]
+    var own={}
+    var params=g_param_set(ps)
+    if not top { g_collect_var_decls(body,own) }
+    for key in g_set_keys_sorted(freevars) {
+        if M_L[key]!=null and (own[key]==null or params[key]!=null) {
+            cap[key]=1 captures.push(key)
+            if M_TY[key]!=null {cap[key]=M_TY[key]}
+        }
+    }
+    var tag=xlabel()
+    M_QUEUE.push([tag,ps,body,cap,M_CLASS,False])
+    if len(captures)>0 {
+        mnum(len(captures)*8) mone("alloc")
+        var env=msave()
+        var j=0
+        for cn in captures {
+            if M_BOX[cn]==null { raise "unboxed capture "+cn }
+            mget(M_L[cn]) mmem(139,1,env) if ARM {amemoff(False,9,3,j*8)} else {x("488981") x32(j*8)}
+            j=j+1
+        }
+        marg(2,env)
+    } else { mi("clear2") }
+    mfuncval(tag,ps,0)
+}
+func mfuncval(tag,ps,skip) {
+    if ARM {aptr(0,tag)} else {x("488d3d") xrel(tag)}
+    miarg(1,len(ps))
+    mtag(g_param_csv(ps)) mi("arg3")
+    miarg(4,skip)
+    mcall("fn")
+    if M_PAR and tag.starts_with("d:") and len(ps)<=6 and S_FN[tag.substring(2,len(tag))]!=null {
+        var fslot=msave()
+        mlabel("s:"+tag.substring(2,len(tag))) mtwo("bindScalar",fslot)
+    }
+}
+func mclass(s) {
+    var name=s[2]
+    var d=mvar(g_mangle(name))
+    mtag(name) mi("arg0")
+    if s[3]==null { mi("clear1") } else { marg(1,mvar(g_mangle(s[3]))) }
+    mcall("cls") mput(d)
+    var known=cfields(name)
+    if len(known)>0 {
+        var types="" var names=""
+        for f in known {
+            types=types+(f[1]=="F" or f[1]=="I"?f[1]:"V")
+            if names!="" {names=names+","}
+            names=names+f[0]
+        }
+        mtag(names) mi("arg2") mtag(types) mi("arg1") marg(0,d) mcall("layout")
+    }
+    var fields=[]
+    var methods=[]
+    for it in s[4][2] {
+        if it[0]=="FuncDef" {methods.push(it)}
+        else {g_collect_field_defaults(it,fields)}
+    }
+    if len(fields)>0 { methods.push(["FuncDef",0,"__fields",[],0,["Block",0,fields]]) }
+    for m in methods {
+        var lab="c:"+name+"."+m[2]
+        var ps=[["this",cuses(m,name)?name:null]]
+        for p in m[3] {ps.push(p)}
+        M_QUEUE.push([lab,ps,m[5],{},name,False])
+        mi("clear2") mfuncval(lab,ps,1) msetfield(d,m[2])
+    }
+    if len(known)>0 {mget(d) mone("seal")}
+    mget(d) mone("staticFields")
+}
+func mtry(body,err,handler,fin) {
+    var buf=mslot(68)
+    var failed=xlabel() var end=xlabel()
+    mlea(0,buf) mcall("enterTry")
+    mlea(0,buf) xsys("_setjmp") mi("test32") xj(133,failed)
+    M_TRY.push([buf,fin])
+    if fin!=null and handler!=null { mtry(body,err,handler,null) }
+    else { mstmt(body) }
+    M_TRY.pop()
+    mlea(0,buf) mcall("leaveTry")
+    if fin!=null { mstmt(fin) }
+    xjmp(end) xmark(failed)
+    if fin!=null {
+        mstmt(fin) mget(buf+520) mone("throwValue")
+    } else {
+        if err!=null { mget(buf+520) mstore(g_mangle(err)) }
+        if handler!=null {mstmt(handler)}
+    }
+    xmark(end)
+}
+func munwind(depth) {
+    var saved=M_TRY
+    var i=len(saved)-1
+    while i>=depth {
+        mlea(0,saved[i][0]) mcall("leaveTry")
+        if saved[i][1]!=null { M_TRY=saved.slice(0,i) mstmt(saved[i][1]) }
+        i=i-1
+    }
+    M_TRY=saved
+}
+func mstmt(s) {
+    var prev=M_TOP
+    mstatement(s)
+    M_TOP=prev
+}
+func mstatement(s) {
+    var t=s[0]
+    if t=="Block" or t=="Multi" { for item in s[2] {mstmt(item)} }
+    elif t=="Expr" {
+        // The value of an assignment statement is not needed.
+        T_DROP=tdropped(s[2])
+        mex(s[2])
+    }
+    elif t=="ConstDecl" { mex(s[3]) mstore(g_mangle(s[2])) }
+    elif t=="Return" {
+        if M_RET!=null and not M_RAW {treturn(s[2])}
+        elif s[2]==null {mnum(0)} else {mex(s[2])}
+        if len(M_TRY)>0 {var tmp=msave() munwind(0) mget(tmp)}
+        if S_ACTIVE {srestore()}
+        mi("return")
+    }
+    elif t=="IfChain" {
+        var done=xlabel()
+        for br in s[2] {
+            var next=xlabel()
+            if br[0]!=null {mcond(br[0],next,False)}
+            mstmt(br[1]) xjmp(done) xmark(next)
+        }
+        xmark(done)
+    }
+    elif t=="While" or t=="DoWhile" or t=="CFor" or t=="For" { mloop(s) }
+    elif t=="Break" or t=="Continue" {
+        var i=len(M_LOOP)-1
+        while i>=0 and t=="Continue" and M_LOOP[i][0]==null { i=i-1 }
+        if i<0 { raise t+" outside loop at line "+str(s[1]) }
+        munwind(M_LOOP[i][2])
+        if t=="Continue" {xjmp(M_LOOP[i][0])} else {xjmp(M_LOOP[i][1])}
+    }
+    elif t=="Switch" {
+        mex(s[2]) var val=msave() var end=xlabel()
+        M_LOOP.push([null,end,len(M_TRY)])
+        for arm in s[3] {
+            var skip=xlabel()
+            mex(arm[0]) mtwo("eq",val) mtest() xj(132,skip)
+            mstmt(arm[1]) xjmp(end) xmark(skip)
+        }
+        if s[4]!=null {mstmt(s[4])}
+        xmark(end) M_LOOP.pop()
+    }
+    elif t=="Try" { mtry(s[2],s[3],s[4],s[5]) }
+    elif t=="Raise" { mex(s[2]) mone("toStr") mone("throwValue") }
+    elif t=="Import" {
+        var alias=s[3] if alias==null {alias=s[2]}
+        var mk=g_mangle(alias)
+        M_MOD[mk]=s[2]
+        moduleMap(alias,s[2])
+        mstore(mk)
+    }
+    elif t=="FuncDef" {
+        if s[6] and not M_ENTRY {raise "async functions must be at module scope"}
+        if M_ENTRY {
+            var lab="d:"+s[2]
+            if s[6] {
+                var stub=ca_parse_source("func stub(a,n,env) {return taskAsync(a,n,code(\"async:"+s[2]+"\"))}","async")[2][0]
+                M_QUEUE.push([lab,stub[3],stub[5],{},null,True])
+                M_QUEUE.push(["async:"+s[2],s[3],s[5],{},null,False])
+            } else {M_QUEUE.push([lab,s[3],s[5],{},null,False])}
+            mi("clear2") mfuncval(lab,s[3],0)
+        } else {mclosure(s[3],s[5],False)}
+        mstore(g_mangle(s[2]))
+    }
+    elif t=="ClassDef" {mclass(s)}
+    else {raise "unsupported statement "+t+" at line "+str(s[1])}
+}
+func mloop(s) {
+    var t=s[0]
+    var body=null var cond=null var step=null
+    var start=xlabel() var again=xlabel() var done=xlabel()
+    M_LOOP.push([again,done,len(M_TRY)])
+    var obj=null var idx=null var size=null
+    if t=="For" {
+        body=s[5] mex(s[4]) obj=msave() mone("length") size=msave()
+        mnum(0) idx=msave()
+    } elif t=="CFor" {
+        if s[2]!=null { T_DROP=tdropped(s[2]) mex(s[2]) }
+        cond=s[3] step=s[4] body=s[5]
+    } elif t=="While" { cond=s[2] body=s[3] }
+    else {body=s[2]}
+    if not ARM and S_ACTIVE and (t=="While" or t=="CFor") {saffine(cond,body,step,done)}
+    var retry=null
+    if not M_RAW and not S_DISABLE and (t=="While" or t=="CFor") {
+        D_RETRY=null dloop(cond,body,step,done) retry=D_RETRY D_RETRY=null
+    }
+    xmark(start)
+    if cond!=null and not scompare(cond,done) {mcond(cond,done,False)}
+    if t=="For" {
+        mget(idx) mmem(59,0,size) xj(141,done)
+        if s[3]==null {liter(obj,idx) miterstore(s[2])}
+        else {
+            marg(0,obj) marg(1,idx) mcall("iterkey") miterstore(s[2])
+            marg(0,obj) marg(1,idx) mcall("itervalue") miterstore(s[3])
+        }
+    }
+    mstmt(body)
+    xmark(again)
+    if not M_RAW {tpoll()}
+    if t=="For" {mmem(255,0,idx)}
+    if step!=null {T_DROP=tdropped(step) mex(step)}
+    if t=="DoWhile" {mcond(s[3],start,True)}
+    else {
+        if retry!=null {
+            var plain=xlabel()
+            mget(retry[0]) mi("test") xj(132,plain)
+            x("48ffc8") mput(retry[0]) xjmp(retry[1])
+            xmark(plain)
+        }
+        xjmp(start)
+    }
+    xmark(done) M_LOOP.pop()
+}
+func mfn(info) {
+    if irfn(info) {return null}
+    var lab=info[0] var ps=info[1] var body=info[2] var cap=info[3]
+    M_CLASS=info[4] M_RAW=info[5] M_ENTRY=lab=="top"
+    M_HINT=lab
+    msym(lab)
+    if M_RAW and not S_DISABLE {
+        if not ARM {xleaf(lab)}
+        elif not A32 and not RV {afastLeaf(lab)}
+    }
+    var fix=mpro()
+    M_SCRATCH=0
+    if M_RAW and (lab=="r:bound" or lab=="r:call" or lab=="r:metalNumber") {M_SCRATCH=mslot(8)}
+    if not A32 and lab.starts_with("d:") and S_FN[lab.substring(2,len(lab))]!=null {sguard(len(ps))}
+    var params=g_param_set(ps)
+    var vars={}
+    var captures={}
+    var own={}
+    if not M_ENTRY {g_collect_top_level_decls(body,vars)}
+    if not M_ENTRY and not M_RAW {g_collect_var_decls(body,own)}
+    if not M_RAW and not M_ENTRY { mcaptures(body,captures) }
+    for p in params.keys() { vars[p]=1 }
+    for c in cap.keys() { vars[c]=1 }
+    var keep=0
+    if not M_RAW {
+        keep=mslot(3)
+        mmem(137,7,keep) mmem(137,6,keep+8) mmem(137,2,keep+16)
+    }
+    for k in g_set_keys_sorted(vars) {
+        var israw=M_RAW and k.starts_with("_v_W_")
+        if not israw and (M_RAW or M_G[k]==null or own[k]!=null or params[k]!=null or cap[k]!=null) {
+            M_L[k]=mslot(1)
+            if captures[k]!=null or cap[k]!=null { M_BOX[k]=1 }
+        }
+    }
+    var i=0
+    for par in ps {
+        var key=g_mangle(g_param_name(par[0]))
+        var slot=M_L[key]
+        if M_RAW {
+            if i<6 {mmem(137,M_ARGS[i],slot)}
+            elif METAL {mget(mglobal("raw_v_W_argument"+str(i))) mput(slot)}
+            else {raise "too many word parameters"}
+        } else {
+            var direct=tdirect(lab)
+            if direct {
+                // The caller always passes every argument.
+                mget(keep)
+                if ARM {amemoff(True,9,9,i*8)} else {x("488b80") x32(i*8)}
+            } else {
+                marg(0,keep) marg(1,keep+8) miarg(2,i)
+                if par[0].starts_with("...") {mcall("rest")}
+                else { mcall("param") }
+            }
+            if direct and M_BOX[key]!=null {
+                if tkind(par[1])=="F" {mone("number")}
+                if tkind(par[1])=="I" {ttag()}
+            }
+            mput(slot)
+        }
+        i=i+1
+    }
+    if len(M_L)>0 {
+        mnum(0)
+        for k2 in g_set_keys_sorted(M_L) { if params[k2]==null {mput(M_L[k2])} }
+    }
+    i=0
+    for ck in g_set_keys_sorted(cap) {
+        mget(keep+16) if ARM {amemoff(True,9,9,i*8)} else {x("488b80") x32(i*8)} mput(M_L[ck]) i=i+1
+    }
+    for bk in g_set_keys_sorted(M_BOX) {
+        if cap[bk]==null { mget(M_L[bk]) mone("box") mput(M_L[bk]) }
+    }
+    if not M_RAW { tpoll() }
+    if S_ACTIVE {sregisters()}
+    if M_RAW {mstmt(body)} else {tbody(lab,ps,body,cap)}
+    if S_ACTIVE {srestore()}
+    mend(fix)
+}
+// A binding owned by this frame can occur inside a for or catch. Collect
+// each nested function's free names independently of those outer scopes.
+func mcaptures(node,out) {
+    if typeof(node)!="list" {return null}
+    if len(node)>0 and typeof(node[0])=="string" {
+        if node[0]=="FuncExpr" and len(node)>=5 { g_free_stmt(node[4],g_param_set(node[2]),out) return null }
+        if node[0]=="FuncDef" and len(node)>=6 { g_free_stmt(node[5],g_param_set(node[3]),out) return null }
+    }
+    for child in node {if typeof(child)=="list" {mcaptures(child,out)}}
+}
+func miterstore(name) {
+    var key=g_mangle(name)
+    if M_BOX[key]!=null {
+        if not M_RAW {tkeep(key)}
+        mone("box") mput(M_L[key])
+    } else {mstore(key)}
+}
+
+// Direct module calls do not need a map of every export. Track references
+// which actually escape as values so unused shared libraries stay absent.
+var M_ESC={}
+func moduleUsage(tree) {
+    if typeof(tree)!="list" or len(tree)==0 {return null}
+    var tag=tree[0]
+    if tag=="FuncDef" and len(tree)>=6 or tag=="FuncExpr" and len(tree)>=5 {
+        var pi=3 if tag=="FuncExpr" {pi=2}
+        var hidden={}
+        for param in tree[pi] {
+            var key=g_param_name(param[0])
+            if M_ESC[key]!=null {hidden[key]=M_ESC[key] M_ESC[key]=null}
+        }
+        moduleUsage(tree[pi+2])
+        for name in hidden.keys() {M_ESC[name]=hidden[name]}
+        return null
+    }
+    if tag=="Var" and len(tree)==3 {
+        var uses=M_ESC[tree[2]]
+        if uses!=null {uses["*"]=1}
+        return null
+    }
+    if ((tag=="GetAttr" or tag=="OptionalGetAttr") and len(tree)==4 and tree[2][0]=="Var") {
+        var members=M_ESC[tree[2][2]]
+        if members!=null {members[tree[3]]=1}
+        return null
+    }
+    if tag=="Call" and len(tree)>=4 and tree[2][0]=="GetAttr" and tree[2][2][0]=="Var" {
+        moduleUsage(tree[3]) return null
+    }
+    for child in tree {if typeof(child)=="list" {moduleUsage(child)}}
+}
+func moduleMap(alias,mod) {
+    var uses=M_ESC[alias]
+    if mod=="math" {mcall("mathModule")}
+    else {mcall("map")}
+    if uses==null or len(uses)==0 {return null}
+    var dst=msave() var prefix="m_"+mod+"_"
+    var names=uses.keys()
+    if uses["*"]!=null {
+        names=[]
+        for h in g_set_keys_sorted(M_HELP) {
+            // Compiler-only helpers are not public exports of the file and OS modules.
+            if ["m_file_publish","m_os_private_dir","m_os_run_image","m_os_run_capture","m_os_realpath","m_os_exe"].contains(h) {continue}
+            if h.starts_with(prefix) {names.push(h.substring(len(prefix),len(h)))}
+        }
+    }
+    for name in names {
+        var helper=prefix+name
+        if M_HELP[helper]!=null {
+            mneed(helper) mi("clear2") mfuncval("r:"+helper,[],0)
+            msetfield(dst,name)
+        }
+    }
+    mget(dst)
+}

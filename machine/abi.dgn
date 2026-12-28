@@ -1,0 +1,399 @@
+// Host process entry and exported SysV functions. User values are converted
+// at the ABI boundary. No C startup/object files are linked.
+var M_DESKTOP=False
+var M_PAR=False
+func mstart(app,test) {
+    msym("entry")
+    if WIN and ARM {x32(0xaa1f03fd) mcall("winboot")}
+    elif WIN {x("4883ec08") mcall("winboot")}
+    elif METAL {metalEntry()}
+    elif APPLE {
+        // dyld calls this like a C main: argc and argv are already in the argument registers
+        xexport("main","entry")
+        mi("startDarwin") mi("stack2") mcall("boot")
+    }
+    else {mi("start") mi("stack2") mcall("boot")}
+    if M_PAR {mcall("taskBegin")}
+    mi("empty") xcall("top")
+    if M_DESKTOP {mcall("desktop")}
+    elif app {mcall("preview")}
+    if M_PAR {mcall("taskFinish")}
+    mi("clear0") xsys("exit") mi("trap")
+}
+// Read the parts of the runtime this program can need, for its platform.
+func mhelpers(ast,home,app=False,shared=False) {
+    var modules=["machine/rt.dgn"]
+    if METAL {modules.push("machine/metal.dgn")}
+    if JNI_PKG!=null {modules.push("machine/jni.dgn")}
+    if M_DESKTOP and WIN {modules.push("machine/winui.dgn")}
+    elif M_DESKTOP {modules.push("machine/desktop.dgn")}
+    M_PAR=False
+    M_ESC={}
+    for st in ast[2] {
+        if st[0]=="Import" {
+            var alias=st[3] if alias==null {alias=st[2]}
+            M_ESC[alias]={}
+        }
+        if st[0]=="Import" and ["disk","hw","mem","uuid","file","path","time","net","crypto","zip","struct","xml","font","pdf"].contains(st[2]) and not modules.contains("machine/standard.dgn") {modules.push("machine/standard.dgn")}
+        if st[0]=="Import" and ["xml","zip"].contains(st[2]) and not modules.contains("machine/documents.dgn") {modules.push("machine/documents.dgn")}
+        if st[0]=="Import" and ["hw","disk"].contains(st[2]) and not modules.contains("machine/host.dgn") {modules.push("machine/host.dgn")}
+        if st[0]=="Import" and ["font","pdf"].contains(st[2]) and not modules.contains("machine/print.dgn") {modules.push("machine/print.dgn")}
+        if st[0]=="Import" and st[2]=="net" and not modules.contains("machine/network.dgn") {
+            modules.push("machine/network.dgn")
+            M_PAR=True
+        }
+        if st[0]=="Import" and st[2]=="ffi" and not modules.contains("machine/ffi.dgn") {
+            modules.push("machine/ffi.dgn")
+            if ANDROID {xdep("libdl.so")}
+        }
+        if st[0]=="Import" and st[2]=="gpu" and not modules.contains("machine/gpu.dgn") {
+            modules.push("machine/gpu.dgn")
+            if ANDROID {xdep("libdl.so")}
+        }
+        if st[0]=="Import" and st[2]=="sqlite" and not modules.contains("machine/sqlite.dgn") {modules.push("machine/sqlite.dgn")}
+        if st[0]=="Import" and st[2]=="thread" or st[0]=="FuncDef" and st[6] and not WASM {M_PAR=True}
+    }
+    if WASM and M_PAR {raise "thread and net are not available on WebAssembly"}
+    if METAL and M_PAR {raise "threads, async functions and net are not available without an operating system yet"}
+    if M_PAR {
+        modules.push("machine/threads.dgn")
+    }
+    if WIN {modules.push("machine/windows.dgn")}
+    // Helpers are only compiled when something calls them.
+    modules.push("machine/winregex.dgn") modules.push("machine/portable.dgn") modules.push("machine/media.dgn")
+    modules.push("machine/webp.dgn") modules.push("machine/mp3.dgn") modules.push("machine/vorbis.dgn") modules.push("machine/shaping.dgn") modules.push("machine/mobile.dgn") modules.push("machine/winnet.dgn")
+    for module in modules {mreadhelpers(home,module)}
+    if modules.contains("machine/gpu.dgn") {
+        // Whether results can be a packed list, and whether decimals have 32 bits on the card.
+        mreplace("func gpuPacks() {return "+(S_DISABLE or A32 or M_PAR?"0":"1")+"}\nfunc gpuSingle() {return "+(GPU_SINGLE?"1":"0")+"}\n","gpu")
+    }
+    if METAL {
+        if WASM {
+            mreplace(mc_asset(home,"machine/metalany.dgn"),"machine/metalany.dgn")
+            mreplace(mc_asset(home,"machine/wasmos.dgn"),"machine/wasmos.dgn")
+        } elif ARM {
+            mreplace(mc_asset(home,"machine/metalany.dgn"),"machine/metalany.dgn")
+            var board="machine/metalarm.dgn"
+            if RV {board="machine/metalrv.dgn"}
+            mreplace(mc_asset(home,board),board)
+        }
+        mkernel()
+        M_HELP["poll"]=M_HELP["metalPoll"]
+    }
+    if WIN {
+        var overrides={"sockInit":"winSockInit","sockCopy":"winSockCopy","sockClose":"winSockClose","sockPoll":"winSockPoll","b_now_ms":"winMillis","m_file_is_dir":"winIsDir","m_os_listdir":"winListDir","m_os_exe":"winExe","m_os_realpath":"winResolve","m_os_setenv":"winSetEnv","m_file_publish":"winPublish","m_os_private_dir":"winPrivateDir","m_os_run_image":"winRunImage","m_os_run_capture":"winRunCapture"}
+        for k in overrides.keys() {M_HELP[k]=M_HELP[overrides[k]]}
+    }
+    if APPLE {M_HELP["m_os_exe"]=M_HELP["darwinExe"]}
+    // gdk-pixbuf, libsndfile and libwebp are only assumed on Linux.
+    if PLATFORM!="linux" {
+        var media={"m_hw_img_info":"pxImgInfo","m_hw_img_decode":"pxImgDecode","m_hw_aud_open":"pxAudOpen","m_hw_aud_read":"pxAudRead",
+            "m_hw_aud_seek":"pxAudSeek","m_hw_aud_close":"pxAudClose","m_hw_webp_info":"pxWebpInfo","m_hw_webp_decode":"pxWebpDecode"}
+        for k in media.keys() {if M_HELP[k]!=null {M_HELP[k]=M_HELP[media[k]]}}
+    }
+    // Fonts and PDF are Dragon's own on every target, so text is laid out the same everywhere.
+    var text={"makeFont":"pxMakeFont","fontMeasure":"pxFontMeasure","m_pdf_save":"pxPdfSave"}
+    for k in text.keys() {if M_HELP[k]!=null {M_HELP[k]=M_HELP[text[k]]}}
+    if APPLE and M_HELP["m_net_request"]!=null {
+        var apple={"m_net_request":"appleRequest","m_net_ws_connect":"appleWsConnect","m_net_ws_send":"appleWsSend",
+            "m_net_ws_recv":"appleWsRecv","m_net_ws_close":"appleWsClose"}
+        for k in apple.keys() {M_HELP[k]=M_HELP[apple[k]]}
+    }
+    // Windows has WinHTTP, so programs need no libcurl.dll there.
+    if WIN and M_HELP["m_net_request"]!=null {
+        var windows={"m_net_request":"winRequest","m_net_ws_connect":"winWsConnect","m_net_ws_send":"winWsSend",
+            "m_net_ws_recv":"winWsRecv","m_net_ws_close":"winWsClose"}
+        for k in windows.keys() {M_HELP[k]=M_HELP[windows[k]]}
+    }
+    // Android apps reach the network through DragonNet.java. Programs without an app keep libcurl.
+    M_ANDROIDNET=ANDROID and app and JNI_PKG=="org.dragonlang.runtime" and JNI_CLS=="DragonNative" and M_HELP["m_net_request"]!=null
+    if M_ANDROIDNET {
+        var android={"m_net_request":"androidRequest","m_net_ws_connect":"androidWsConnect","m_net_ws_send":"androidWsSend",
+            "m_net_ws_recv":"androidWsRecv","m_net_ws_close":"androidWsClose"}
+        for k in android.keys() {M_HELP[k]=M_HELP[android[k]]}
+    }
+    // libxml2 is not part of Android or Windows, nor there without an operating system.
+    if (ANDROID or WIN or METAL) and M_HELP["m_xml_parse"]!=null {M_HELP["m_xml_parse"]=M_HELP["pxXmlParse"]}
+    if M_PAR {
+        M_HELP["poll"]=M_HELP["taskPoll"]
+        if shared {
+            M_HELP["libraryLock"]=M_HELP["taskEnterLibrary"]
+            M_HELP["libraryLeave"]=M_HELP["taskLeaveLibrary"]
+        }
+    }
+    if M_PAR and modules.contains("machine/network.dgn") {M_HELP["netBegin"]=M_HELP["netRelease"] M_HELP["netEnd"]=M_HELP["netAcquire"] M_HELP["networkJob"]=M_HELP["taskAsync"]}
+}
+func mcompile(ast,app,test,lib,home) {
+    var shared=lib or (app and not test)
+    xbegin(shared) X_HOME=home X_CASE=False
+    M_G={} M_MOD={} M_USED={} M_FUN={} M_QUEUE=[] M_HELP={} M_LIB=lib
+    M_HINT="front end"
+    if JNI_PKG==null and not S_DISABLE and not app and not (WIN and ARM) and not (APPLE and not lib) and not DXE and len(METAL_KERNEL)==0 and scompile(ast,lib) {return null}
+    if S_STRICT {
+        METAL=BARE and not EFI
+        if not METAL {raise "program needs dynamic Dragon values or system libraries"}
+        METAL_USED={} BOOT_HEAP=False BOOT_HW=False
+        if RV {X_B=bytes(4096) X_PC=4096}
+    }
+    mhelpers(ast,home,app,shared)
+
+    if len(M_ESC)>0 {moduleUsage(ast)}
+    var decl={}
+    g_collect_top_level_decls(ast,decl)
+    decl["_v_argv"]=1 decl["_v_PI"]=1 decl["_v_E"]=1
+    for k in g_set_keys_sorted(decl) {mglobal(k)}
+    var allf={}
+    var mutated={}
+    g_collect_top_level_funcs(ast,allf)
+    g_collect_all_mutated(ast,mutated)
+    for k2 in allf.keys() { if mutated[k2]==null {M_FUN[k2]=1} }
+    if app and allf["_v_dragon_host_render"]==null {raise "app needs the dragon/ui framework"}
+    if app and allf["_v_main"]==null {msym("d:main") mi("nullleaf")}
+    // QEMU starts a RISC-V image at its first byte
+    if METAL and RV {xjmp("entry")}
+    tprogram(ast)
+    sspecialize(ast,lib)
+    M_QUEUE.push(["top",[],ast,{},null,False])
+    if not shared { mstart(app,test) }
+    if shared { mexports(ast,app) }
+    var i=0
+    while i<len(M_QUEUE) { mfn(M_QUEUE[i]) i=i+1 }
+    irfinish()
+    if METAL {metalFinish() return null}
+    xfinish()
+}
+func mexportraw(name,fn) {
+    mneed(fn)
+    if A32 {A32_THUNKS["r:"+fn]=1 xexport(name,"cb:r:"+fn) return null}
+    xexport(name,"r:"+fn)
+}
+func mexports(ast,app) {
+    mglobal("raw_v_W_mutex") X_RW=X_RW+56
+    mneed("release")
+    if app {
+        for key in ["init","render","event","is_dirty","tick","platform_calls","platform_result","back","set_media","lifecycle","last_error"] {
+            muiwrap(key)
+            if JNI_PKG!=null {jui(key,len(M_HELP["ui_"+key][3]))}
+        }
+        return null
+    }
+    var info=cn_resolve(ast,True)
+    mexportraw("dgn_free_string","dropString")
+    var lists=False
+    for name in info[2] {
+        var sig=CN_SIGS["f:"+name]
+        if sig[1]=="L" {lists=True}
+        for param in sig[0] {if param[1]=="L" {lists=True}}
+        mbridge(name,sig[0],sig[1],False)
+        if JNI_PKG!=null {mbridge(name,sig[0],sig[1],True)}
+    }
+    if lists {
+        mexportraw("dgn_strlist_len","outLen")
+        mexportraw("dgn_strlist_get","outGet")
+        mexportraw("dgn_free_strlist","dropList")
+    }
+}
+func mbridge(name,params,ret,jni) {
+    var lab="export:"+name
+    if jni {lab="jni:"+name name=cn_jni_symbol(JNI_PKG,JNI_CLS,name)}
+    msym(lab) xexport(name,lab)
+    var fix=mpro()
+    if A32 {a32entry()}
+    var count=len(params)
+    var d=mslot(count)
+    var i=0 var gi=0 var fi=0 var spill=16 var env=0
+    if jni {
+        env=mslot(1)
+        if A32 {a32incoming(env,"P") a32incoming(mslot(1),"P")} else {mmem(137,7,env) gi=2}
+    }
+    // Integer and floating argument banks are independent in SysV AMD64.
+    for p in params {
+        var dest=d+i*8
+        if A32 {
+            a32incoming(dest,p[1])
+        } elif p[1]=="F" and fi<8 {
+            dbits(fi) mput(dest) fi=fi+1
+        } elif ARM and p[1]!="F" and gi<8 {
+            amemoff(False,gi,29,dest) gi=gi+1
+        } elif p[1]!="F" and gi<6 {
+            mmem(137,M_ARGS[gi],dest) gi=gi+1
+        } else {
+            if APPLE and ARM and p[1]=="B" {
+                adisplace(12,29,spill) x32(0xb9400189) spill=spill+4
+            } else {
+                spill=(spill+7) & -8
+                if ARM {amemoff(True,9,29,spill)} else {x("488b85") x32(spill)}
+                spill=spill+8
+            }
+            mput(dest)
+        }
+        i=i+1
+    }
+    var guard=mprotect()
+    var types={"S":"fromC","I":"integer","F":"number","L":"inList","B":"tf"}
+    i=0
+    for pp in params {
+        mget(d+i*8)
+        if jni and pp[1]=="S" {mtwo("jstringIn",env)}
+        elif jni and pp[1]=="L" {mtwo("jlistIn",env)}
+        else {
+            if pp[1]=="B" {
+                if jni {mi("bool8")}
+                else {mi("zeroExtend")}
+            }
+            mone(types[pp[1]])
+        }
+        mput(d+i*8) i=i+1
+    }
+    mpair(d,count) mi("clear2")
+    if jni {xcall("d:"+lab.substring(4,len(lab)))} else {xcall("d:"+name)}
+    if jni and ret=="S" {mone("cstr") mtwo("jstringOut",env)}
+    elif jni and ret=="L" {mtwo("jlistOut",env)}
+    elif ret=="S" {mone("cstr") mi("arg0") xsys("strdup")}
+    elif ret=="L" {mone("outList")}
+    elif ret=="F" {mone("dbl")}
+    elif ret=="B" {mone("truth")}
+    else {mone("un")}
+    mfinishcall(guard,ret,null)
+    mend(fix)
+}
+
+// A kernel is a folder of restricted Dragon, as in machine/. Its functions
+// join those of the runtime or take the place of one with the same name.
+func mkernel() {
+    var paths=[]
+    for given in METAL_KERNEL {
+        if not file.is_dir(given) {paths.push(given) continue}
+        var names=os.listdir(given)
+        names.sort()
+        for name in names {if name.ends_with(".dgn") {paths.push(ca_join(given,name))}}
+    }
+    for path in paths {
+        var text=file.read_all(path)
+        if text==null {raise "cannot read "+path}
+        mreplace(text,path)
+    }
+}
+// Functions that take the place of earlier ones with the same name.
+func mreplace(text,path) {
+    for h in ca_parse_source(text,path)[2] {
+        if h[0]!="FuncDef" {raise "a kernel file holds only functions: "+path}
+        M_HELP[h[2]]=h
+    }
+}
+func mreadhelpers(home,path) {
+    var text=mc_asset(home,path)
+    var rt=ca_parse_source(text,path)
+    for h in rt[2] {
+        if h[0]!="FuncDef" { raise "invalid word support source" }
+        // metal.dgn has its own hw functions, host.dgn adds the ones for pictures and sound
+        var own=METAL and path=="machine/host.dgn" and M_HELP[h[2]]!=null
+        if M_HELP[h[2]]!=null and not own {raise "duplicate helper "+h[2]}
+        if not own {M_HELP[h[2]]=h}
+    }
+}
+
+// Set the exception boundary *inside* the public function's live frame.
+// Any Dragon error unlocks the module and returns an ABI-safe value.
+func mprotect() {
+    var buf=mslot(68)
+    var catcher=xlabel()
+    mi("frame0") mcall("libraryLock")
+    mlea(0,buf) mcall("enterTry")
+    mlea(0,buf) xsys("_setjmp") mi("test32") xj(133,catcher)
+    mcall("libraryInit")
+    return [buf,catcher]
+}
+func mfinishcall(guard,kind0,env) {
+    var val=msave()
+    mlea(0,guard[0]) mcall("leaveTry")
+    mget(val) mone("libraryLeave")
+    if kind0=="F" {mi("double0")}
+    mi("return")
+    xmark(guard[1])
+    mget(guard[0]+520) mone("libraryError")
+    if env!=null {mtwo("jstringOut",env)}
+    elif kind0!="init" {mnum(0)}
+    mone("libraryLeave")
+    if kind0=="F" {mi("dzero")}
+    mi("return")
+}
+func muiwrap(key) {
+    var lab="api:"+key
+    var helper="ui_"+key
+    var count=len(M_HELP[helper][3])
+    msym(lab) xexport("dgn_app_"+key,lab)
+    var fix=mpro() var at=mslot(count)
+    if A32 {a32entry()}
+    var i=0
+    while i<count {
+        if A32 {a32incoming(at+8*i,"P")} else {mmem(137,M_ARGS[i],at+8*i)}
+        i=i+1
+    }
+    var guard=mprotect()
+    mregisters(at,count) mcall(helper)
+    mfinishcall(guard,key,null)
+    mend(fix)
+}
+func cn_jni_mangle(s) {
+    var out = ""
+    var i = 0
+    while i < len(s) {
+        var ch = s[i]
+        var k = ord(ch)
+        var alnum = (k >= 48 and k <= 57) or (k >= 65 and k <= 90) or (k >= 97 and k <= 122)
+        if ch == "_" { out = out + "_1" }
+        elif ch == ";" { out = out + "_2" }
+        elif ch == "[" { out = out + "_3" }
+        elif alnum { out = out + ch }
+        else {
+            var hx = "0123456789abcdef"
+            out = out + "_0" + hx[(k >> 12) & 15] + hx[(k >> 8) & 15] + hx[(k >> 4) & 15] + hx[k & 15]
+        }
+        i = i + 1
+    }
+    return out
+}
+
+func cn_jni_symbol(package, cls, method) {
+    var parts = []
+    for c in package.split(".") { parts.push(cn_jni_mangle(c)) }
+    return "Java_" + parts.join("_") + "_" + cn_jni_mangle(cls) + "_" + cn_jni_mangle(method)
+}
+
+var JNI_PKG=null
+var JNI_CLS=null
+var M_ANDROIDNET=False
+func jui(key,count) {
+    var camel={"is_dirty":"isDirty","set_media":"setMedia","last_error":"lastError","platform_calls":"platformCalls","platform_result":"platformResult"}
+    var method=camel.get(key,key)
+    var lab="jni:"+key
+    msym(lab) xexport(cn_jni_symbol(JNI_PKG,JNI_CLS,method),lab)
+    var fix=mpro() var env=mslot(1) var at=mslot(count)
+    if A32 {a32entry() a32incoming(env,"P") a32incoming(mslot(1),"P")} else {mmem(137,7,env)}
+    var base=2
+    if key=="init" {base=3}
+    var i=0
+    if A32 and key=="init" {a32incoming(mslot(1),"P")}
+    while i<count {
+        if A32 {
+            if key=="tick" {a32incoming(at+8*i,"I")} else {a32incoming(at+8*i,"P")}
+        } else {mmem(137,M_ARGS[i+base],at+8*i)}
+        i=i+1
+    }
+    var guard=mprotect()
+    // init runs on a thread that can see the app's classes; keep what net calls need.
+    if key=="init" and M_ANDROIDNET {marg(0,env) mcall("jniRemember")}
+    i=0
+    while i<count and key!="tick" {
+        marg(0,env) marg(1,at+i*8) mcall("jstringIn")
+        mone("cstr") mput(at+i*8)
+        i=i+1
+    }
+    mregisters(at,count) mcall("ui_"+key)
+    var textual=["init","render","platform_calls","last_error"].contains(key)
+    if textual {mtwo("jstringOut",env)}
+    // An uncaught Dragon error returns its message to Java rather than a null string.
+    if key=="init" or key=="last_error" {mfinishcall(guard,"jni",env)} else {mfinishcall(guard,"jni",null)}
+    mend(fix)
+}

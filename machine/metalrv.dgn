@@ -1,0 +1,95 @@
+// The board of a RISC-V machine without an operating system: QEMU "virt" started with -bios none.
+// The program runs in machine mode and sees memory as it is, so there are no page tables.
+// These functions replace what metal.dgn has for a PC, with metalany.dgn.
+func boardMemory() {return 0x80000000}
+func boardTree() {return W_tree}
+func boardSettings() {return 0x10100000}
+func boardPci() {return 0x30000000}
+func boardPorts() {return 0x3000000}
+func boardPciMemory() {return 0x40000000}
+func boardRate() {return 10000000}
+func boardPut(c) {
+    while (octet(0x10000005) & 32)==0 {C_pause()}
+    poke(0x10000000,c)
+    return 0
+}
+func boardHas() {return octet(0x10000005) & 1}
+func boardGet() {return octet(0x10000000)}
+func metalDate() {
+    // nanoseconds, the lower half first
+    var low=u32(0x101000)
+    return (u32(0x101004)<<32 | low)/1000000000
+}
+func boardOff(code0) {
+    if code0==0 {store32(0x100000,0x5555)} else {store32(0x100000,(code0 & 255)<<16 | 0x3333)}
+    C_stop()
+}
+func metalMap() {return 0}
+func c_traps() {
+    var room=c_malloc(4096) var at=(room+15) & -16 var i=512
+    C_memcpy(at,code("metal:vectors"),1024)
+    // the place for the handler is the first that holds zero after the code
+    while load(at+i)!=0 {i=i+8}
+    store(at+i,code("r:metalTrap"))
+    C_vbar(at,c_malloc(16384)+16368)
+    // Running out of stack is noticed by a piece of memory nobody may touch.
+    C_hole(W_guard)
+}
+func metalFault(frame,where) {
+    var n=load(frame+8)
+    W_out=0
+    if (n==5 or n==7) and where>=W_guard and where<W_guard+2097152 {
+        c_puts("Dragon error: stack overflow")
+        c_exit(1)
+    }
+    metalText("Dragon error: ")
+    if n==5 or n==4 {metalText("cannot read address ") metalHex(where)}
+    elif n==7 or n==6 {metalText("cannot write address ") metalHex(where)}
+    elif n==2 {metalText("invalid instruction")}
+    else {metalText("processor exception ") metalHex(n)}
+    metalText(" (instruction ") metalHex(load(frame+16)) c_puts(")")
+    c_exit(1)
+}
+func metalTrap(frame,where) {
+    if load(frame)<32 {metalFault(frame,where) return 0}
+    store(0x2004000,C_tsc()+40000)
+    metalTick()
+    return 0
+}
+func metalTimer() {
+    if W_timer!=0 {return 0}
+    W_timer=1
+    // 250 times a second
+    store(0x2004000,C_tsc()+40000)
+    C_ticks()
+    C_sti()
+    return 0
+}
+// Tasks
+// The first registers a task is given lie where C_swap takes them from.
+func metalSpawn(f,arg,given,kib) {
+    metalTasks()
+    if kind(f)!=7 {return -1}
+    if W_taskCount>=256 {return -1}
+    metalReap()
+    if kib<256 {kib=256}
+    var size=kib*1024
+    var stack=c_malloc(size)
+    if stack==0 {return -1}
+    var t=c_calloc(1,96)
+    var top=stack+size-64
+    store(top,f) store(top+8,arg) store(top+16,given) store(top+24,0)
+    var sp=top-208
+    C_memset(sp,0,208)
+    store(sp,code("r:metalRun"))
+    W_taskLast=W_taskLast+1
+    store(t+8,sp) store(t+16,stack+size) store(t+32,W_taskLast) store(t+40,1) store(t+48,stack)
+    store(t+72,0)
+    var end=W_waiting
+    while load(end)!=0 {end=load(end)}
+    store(end,t)
+    W_taskCount=W_taskCount+1
+    metalTimer()
+    return W_taskLast
+}
+

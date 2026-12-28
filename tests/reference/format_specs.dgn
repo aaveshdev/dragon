@@ -1,0 +1,6 @@
+var a = ["P {:.2f} [{:>6}] [{:<4}] [{:05}] {{x}} {} {:.1f} {:.0f} {:zz}", 3.14159, 42, "ab", 7, "s", 2, 2.5, 9]
+showln(format(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]))
+showln(format("{} and {}", 1))
+showln(format("no args"), format(5, 1), format("{:.2f}", "txt"), format("{:>x}", 3))
+showln(format("é{:>4}", "é"))
+showln(format("{:.2f}", -0.005), format("{:.3f}", 1000000.0), format("{:.2f}", 0.125))

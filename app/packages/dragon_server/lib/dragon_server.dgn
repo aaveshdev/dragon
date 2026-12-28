@@ -1,0 +1,559 @@
+import "ffi"
+import "mem"
+import "os"
+import "json"
+import "time"
+import "package:dragon_wire" as *
+
+var DS_STATUS = {"200": "OK", "201": "Created", "204": "No Content", "301": "Moved Permanently", "302": "Found",
+    "304": "Not Modified", "400": "Bad Request", "401": "Unauthorized", "403": "Forbidden", "404": "Not Found",
+    "405": "Method Not Allowed", "409": "Conflict", "413": "Content Too Large", "415": "Unsupported Media Type",
+    "422": "Unprocessable Content", "429": "Too Many Requests", "431": "Request Header Fields Too Large",
+    "500": "Internal Server Error", "501": "Not Implemented", "503": "Service Unavailable"}
+var DS_HASHER = null
+
+func ds_now() { return int(time.unix()) }
+
+// ---------------------------------------------------------------- replies
+func reply(status, body = "", content_type = "text/plain; charset=utf-8") {
+    return {"__reply": True, "status": status, "body": body, "headers": {"Content-Type": content_type}, "cookies": []}
+}
+func text_reply(body, status = 200) { return reply(status, body) }
+func html_reply(body, status = 200) { return reply(status, body, "text/html; charset=utf-8") }
+func json_reply(data, status = 200) { return reply(status, json.encode(data), "application/json; charset=utf-8") }
+func error_reply(status, message) { return json_reply({"error": message}, status) }
+func redirect(location, status = 302) {
+    var ds_out = reply(status, "")
+    ds_out["headers"]["Location"] = location
+    return ds_out
+}
+
+// ---------------------------------------------------------------- text helpers
+func ds_hex_value(c) {
+    var ds_n = ord(c)
+    if ds_n >= 48 and ds_n <= 57 { return ds_n - 48 }
+    if ds_n >= 65 and ds_n <= 70 { return ds_n - 55 }
+    if ds_n >= 97 and ds_n <= 102 { return ds_n - 87 }
+    return -1
+}
+
+// percent-decoding; plus_is_space for query strings; null when the text is malformed
+func ds_url_decode(text, plus_is_space) {
+    var ds_out = []
+    var ds_plain = ""
+    var ds_i = 0
+    var ds_n = len(text)
+    while ds_i < ds_n {
+        var ds_c = text[ds_i]
+        if ds_c == "%" {
+            if ds_i + 2 >= ds_n { return null }
+            var ds_high = ds_hex_value(text[ds_i + 1])
+            var ds_low = ds_hex_value(text[ds_i + 2])
+            if ds_high < 0 or ds_low < 0 or ds_high * 16 + ds_low == 0 { return null }
+            dw_append(ds_out, dw_bytes(ds_plain))
+            ds_plain = ""
+            ds_out.push(ds_high * 16 + ds_low)
+            ds_i = ds_i + 3
+        } else {
+            if ds_c == "+" and plus_is_space { ds_c = " " }
+            ds_plain = ds_plain + ds_c
+            ds_i = ds_i + 1
+        }
+    }
+    dw_append(ds_out, dw_bytes(ds_plain))
+    return dw_text(ds_out, 0, len(ds_out))
+}
+
+func ds_pairs(text, separator, decode) {
+    var ds_out = {}
+    for ds_part in text.split(separator) {
+        var ds_clean = ds_part.trim()
+        if ds_clean == "" { continue }
+        var ds_bits = ds_clean.split("=")
+        var ds_name = ds_bits[0]
+        var ds_value = ""
+        if len(ds_bits) > 1 { ds_value = ds_clean.substring(len(ds_name) + 1, len(ds_clean)) }
+        if decode {
+            ds_name = ds_url_decode(ds_name, True)
+            ds_value = ds_url_decode(ds_value, True)
+        }
+        if ds_name != null and ds_value != null { ds_out[ds_name] = ds_value }
+    }
+    return ds_out
+}
+
+func ds_segments(path) {
+    var ds_out = []
+    for ds_part in path.split("/") { if ds_part != "" { ds_out.push(ds_part) } }
+    return ds_out
+}
+
+// the values of :name and *name parts, or null when the path does not match the pattern
+func ds_match(pattern, parts) {
+    var ds_params = {}
+    var ds_i = 0
+    while ds_i < len(pattern) {
+        var ds_want = pattern[ds_i]
+        if ds_want.starts_with("*") {
+            var ds_rest = []
+            var ds_k = ds_i
+            while ds_k < len(parts) { ds_rest.push(parts[ds_k]) ds_k = ds_k + 1 }
+            ds_params[ds_want.substring(1, len(ds_want))] = ds_rest.join("/")
+            return ds_params
+        }
+        if ds_i >= len(parts) { return null }
+        if ds_want.starts_with(":") { ds_params[ds_want.substring(1, len(ds_want))] = parts[ds_i] }
+        elif ds_want != parts[ds_i] { return null }
+        ds_i = ds_i + 1
+    }
+    if len(parts) != len(pattern) { return null }
+    return ds_params
+}
+
+// ---------------------------------------------------------------- base64url and constant-time compare
+func ds_b64url(data) {
+    var ds_text = dw_b64_encode(data)
+    return ds_text.split("+").join("-").split("/").join("_").split("=").join("")
+}
+func ds_unb64url(text) { return dw_b64_decode(text.split("-").join("+").split("_").join("/")) }
+func ds_same_bytes(a, b) {
+    if len(a) != len(b) { return False }
+    var ds_diff = 0
+    var ds_i = 0
+    while ds_i < len(a) { ds_diff = ds_diff | (a[ds_i] ^ b[ds_i]) ds_i = ds_i + 1 }
+    return ds_diff == 0
+}
+func random_token(size = 32) { return ds_b64url(dw_random(size)) }
+
+// ---------------------------------------------------------------- passwords (PBKDF2-HMAC-SHA256)
+// Uses the system's own implementation when there is one, which is many times faster.
+func ds_hasher() {
+    if DS_HASHER != null { return DS_HASHER }
+    DS_HASHER = {"kind": "dragon", "lib": null}
+    if os.name() == "windows" {
+        var ds_cng = dw_open(["bcrypt.dll"])
+        if ds_cng != null {
+            ffi.def(ds_cng, "BCryptDeriveKeyPBKDF2", "int", ["pointer", "pointer", "int", "pointer", "int", "long", "pointer", "int", "int"])
+            DS_HASHER = {"kind": "windows", "lib": ds_cng}
+        }
+    } else {
+        var ds_ssl = dw_open(["libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.3.dylib"])
+        if ds_ssl != null {
+            ffi.def(ds_ssl, "EVP_sha256", "pointer", [])
+            ffi.def(ds_ssl, "PKCS5_PBKDF2_HMAC", "int", ["pointer", "int", "pointer", "int", "int", "pointer", "int", "pointer"])
+            DS_HASHER = {"kind": "openssl", "lib": ds_ssl}
+        }
+    }
+    return DS_HASHER
+}
+
+func ds_derive(password, salt, rounds) {
+    var ds_how = ds_hasher()
+    if ds_how["kind"] == "dragon" { return dw_pbkdf2_sha256(password, salt, rounds) }
+    var ds_key = dw_buffer(password)
+    var ds_salted = dw_buffer(salt)
+    var ds_out = mem.alloc(33)
+    var ds_ok = False
+    if ds_how["kind"] == "windows" {
+        // 177 is BCRYPT_HMAC_SHA256_ALG_HANDLE
+        ds_ok = ffi.call(ds_how["lib"], "BCryptDeriveKeyPBKDF2", 177, mem.addr(ds_key), len(password),
+            mem.addr(ds_salted), len(salt), rounds, mem.addr(ds_out), 32, 0) == 0
+    } else {
+        var ds_digest = ffi.call(ds_how["lib"], "EVP_sha256")
+        ds_ok = ffi.call(ds_how["lib"], "PKCS5_PBKDF2_HMAC", mem.addr(ds_key), len(password), mem.addr(ds_salted),
+            len(salt), rounds, ds_digest, 32, mem.addr(ds_out)) == 1
+    }
+    if not ds_ok { raise "dragon_server: password hashing failed" }
+    var ds_bytes = []
+    var ds_i = 0
+    while ds_i < 32 { ds_bytes.push(int(mem.read_byte(ds_out, ds_i))) ds_i = ds_i + 1 }
+    return ds_bytes
+}
+
+// store the returned text; never the password
+func hash_password(password, rounds = 0) {
+    if rounds <= 0 {
+        rounds = 600000
+        if ds_hasher()["kind"] == "dragon" { rounds = 120000 }
+    }
+    var ds_salt = dw_random(16)
+    return ["pbkdf2_sha256", str(rounds), ds_b64url(ds_salt), ds_b64url(ds_derive(dw_bytes(password), ds_salt, rounds))].join("$")
+}
+
+func verify_password(password, stored) {
+    var ds_parts = stored.split("$")
+    if len(ds_parts) != 4 or ds_parts[0] != "pbkdf2_sha256" { return False }
+    var ds_rounds = 0
+    for ds_c in ds_parts[1].split("") {
+        if ds_c == "" { continue }
+        if not "0123456789".contains(ds_c) { return False }
+        ds_rounds = ds_rounds * 10 + ord(ds_c) - 48
+    }
+    if ds_rounds < 1 or ds_rounds > 10000000 { return False }
+    var ds_want = ds_unb64url(ds_parts[3])
+    if len(ds_want) != 32 { return False }
+    return ds_same_bytes(ds_derive(dw_bytes(password), ds_unb64url(ds_parts[2]), ds_rounds), ds_want)
+}
+
+// ---------------------------------------------------------------- JSON Web Tokens (HS256)
+func ds_check_secret(secret) {
+    if typeof(secret) != "string" or len(secret) < 32 { raise "dragon_server: the secret must be at least 32 characters" }
+}
+func ds_sign(text, secret) { return dw_hmac_sha256(dw_bytes(secret), dw_bytes(text)) }
+
+func jwt_sign(claims, secret, expires_in = 3600) {
+    ds_check_secret(secret)
+    var ds_body = {}
+    for ds_name in claims.keys() { ds_body[ds_name] = claims[ds_name] }
+    ds_body["iat"] = ds_now()
+    ds_body["exp"] = ds_now() + expires_in
+    var ds_head = ds_b64url(dw_bytes("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"))
+    var ds_text = ds_head + "." + ds_b64url(dw_bytes(json.encode(ds_body)))
+    return ds_text + "." + ds_b64url(ds_sign(ds_text, secret))
+}
+
+func ds_decode_json(part) {
+    var ds_raw = ds_unb64url(part)
+    var ds_value = null
+    try { ds_value = json.decode(dw_text(ds_raw, 0, len(ds_raw))) } catch (ds_bad) { ds_value = null }
+    return ds_value
+}
+
+// the claims of a valid, unexpired token, or null
+func jwt_verify(token, secret) {
+    ds_check_secret(secret)
+    if token == null or len(token) > 8192 { return null }
+    var ds_parts = token.split(".")
+    if len(ds_parts) != 3 { return null }
+    var ds_head = ds_decode_json(ds_parts[0])
+    if typeof(ds_head) != "map" or ds_head["alg"] != "HS256" { return null }
+    if not ds_same_bytes(dw_bytes(ds_b64url(ds_sign(ds_parts[0] + "." + ds_parts[1], secret))), dw_bytes(ds_parts[2])) { return null }
+    var ds_claims = ds_decode_json(ds_parts[1])
+    if typeof(ds_claims) != "map" { return null }
+    var ds_expires = ds_claims["exp"]
+    if ds_expires == null or ds_expires <= ds_now() { return null }
+    return ds_claims
+}
+
+// the token of an "Authorization: Bearer ..." header, or null
+func bearer(req) {
+    var ds_value = req["headers"]["authorization"]
+    if ds_value == null or len(ds_value) < 8 { return null }
+    if ds_value.substring(0, 7).lower() != "bearer " { return null }
+    return ds_value.substring(7, len(ds_value)).trim()
+}
+
+// ---------------------------------------------------------------- sessions kept in memory, named by a cookie
+class Sessions {
+    func init(seconds = 86400, secure = True, name = "session") {
+        this.seconds = seconds
+        this.secure = secure
+        this.name = name
+        this.store = {}
+    }
+    func cookie(value, age) {
+        var text = this.name + "=" + value + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + str(age)
+        if this.secure { text = text + "; Secure" }
+        return text
+    }
+    // begins a session holding data and adds its cookie to the reply
+    func start(response, data) {
+        this.sweep()
+        var id = random_token()
+        this.store[id] = {"data": data, "until": ds_now() + this.seconds}
+        response["cookies"].push(this.cookie(id, this.seconds))
+        return response
+    }
+    // the data of the request's session, or null
+    func read(req) {
+        var id = req["cookies"][this.name]
+        if id == null { return null }
+        var entry = this.store[id]
+        if entry == null or entry["until"] <= ds_now() { return null }
+        return entry["data"]
+    }
+    func end(req, response) {
+        var id = req["cookies"][this.name]
+        if id != null and this.store[id] != null { this.store[id]["until"] = 0 }
+        response["cookies"].push(this.cookie("", 0))
+        return response
+    }
+    func sweep() {
+        var now = ds_now()
+        var keep = {}
+        for id in this.store.keys() { if this.store[id]["until"] > now { keep[id] = this.store[id] } }
+        this.store = keep
+    }
+}
+
+// allows at most `most` calls per key in each window, for login and sign-up routes
+class RateLimit {
+    func init(most = 5, seconds = 60) {
+        this.most = most
+        this.seconds = seconds
+        this.seen = {}
+        this.started = ds_now()
+    }
+    func allow(key) {
+        if ds_now() - this.started >= this.seconds {
+            this.seen = {}
+            this.started = ds_now()
+        }
+        var count = this.seen[key]
+        if count == null { count = 0 }
+        this.seen[key] = count + 1
+        return count < this.most
+    }
+}
+
+// ---------------------------------------------------------------- the server
+class Server {
+    func init(max_body = 1048576, timeout = 10) {
+        this.routes = []
+        this.before = []
+        this.max_body = max_body
+        this.timeout = timeout
+        this.origin = null
+        this.running = False
+    }
+
+    func route(method, path, handler) {
+        this.routes.push([method, ds_segments(path), handler])
+        return this
+    }
+    func get(path, handler) { return this.route("GET", path, handler) }
+    func post(path, handler) { return this.route("POST", path, handler) }
+    func put(path, handler) { return this.route("PUT", path, handler) }
+    func patch(path, handler) { return this.route("PATCH", path, handler) }
+    func delete(path, handler) { return this.route("DELETE", path, handler) }
+
+    // runs before every route; return a reply to stop there, or null to go on
+    func use(step) { this.before.push(step) return this }
+    // lets web pages from this origin call the API
+    func cors(origin) { this.origin = origin return this }
+
+    // turns a parsed request into a reply; also usable in tests without a network
+    func handle(req) {
+        var parts = ds_segments(req["path"])
+        var method = req["method"]
+        if method == "OPTIONS" and this.origin != null { return reply(204) }
+        if method == "HEAD" { method = "GET" }
+        var chosen = null
+        var params = null
+        var other = False
+        for entry in this.routes {
+            var found = ds_match(entry[1], parts)
+            if found == null { continue }
+            if entry[0] != method { other = True continue }
+            chosen = entry[2]
+            params = found
+            break
+        }
+        if chosen == null {
+            if other { return error_reply(405, "method not allowed") }
+            return error_reply(404, "not found")
+        }
+        req["params"] = params
+        var result = null
+        try {
+            for step in this.before {
+                result = step(req)
+                if result != null { break }
+            }
+            if result == null { result = chosen(req) }
+        } catch (failure) {
+            showln("error in " + req["method"] + " " + req["path"] + ": " + str(failure))
+            return error_reply(500, "internal error")
+        }
+        if result == null { return reply(204) }
+        if typeof(result) == "string" { return reply(200, result) }
+        if typeof(result) == "map" and result["__reply"] == True { return result }
+        return json_reply(result)
+    }
+
+    // the bytes to send for a reply
+    func wire(response, head_only) {
+        var status = str(response["status"])
+        var reason = DS_STATUS[status]
+        if reason == null { reason = "Status" }
+        var body = dw_bytes(response["body"])
+        var lines = ["HTTP/1.1 " + status + " " + reason]
+        var headers = response["headers"]
+        for name in headers.keys() { lines.push(this.header(name, headers[name])) }
+        for cookie in response["cookies"] { lines.push(this.header("Set-Cookie", cookie)) }
+        if this.origin != null {
+            lines.push(this.header("Access-Control-Allow-Origin", this.origin))
+            lines.push("Access-Control-Allow-Headers: Authorization, Content-Type")
+            lines.push("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE")
+            lines.push("Access-Control-Allow-Credentials: true")
+        }
+        lines.push("X-Content-Type-Options: nosniff")
+        lines.push("Connection: close")
+        lines.push("Content-Length: " + str(len(body)))
+        var out = dw_bytes(lines.join("\r\n") + "\r\n\r\n")
+        if not head_only { dw_append(out, body) }
+        return out
+    }
+    func header(name, value) {
+        var text = name + ": " + str(value)
+        return text.split("\r").join(" ").split("\n").join(" ")
+    }
+
+    // reads one request from a connection: [request, null], [null, error reply], or [null, null] if it closed
+    func read_request(net, fd, ip) {
+        var chunk = mem.alloc(4096)
+        var data = []
+        var head_end = -1
+        var need = 0
+        var head = null
+        var deadline = ds_now() + this.timeout
+        while True {
+            if head_end >= 0 and len(data) - head_end >= need { break }
+            if ds_now() > deadline { return [null, null] }
+            var got = ffi.call(net["lib"], "recv", fd, mem.addr(chunk), 4096, 0)
+            if got <= 0 { return [null, null] }
+            var from = len(data) - 3
+            var i = 0
+            while i < got { data.push(int(mem.read_byte(chunk, i))) i = i + 1 }
+            if head_end < 0 {
+                if from < 0 { from = 0 }
+                while from + 3 < len(data) {
+                    if data[from] == 13 and data[from + 1] == 10 and data[from + 2] == 13 and data[from + 3] == 10 { head_end = from + 4 break }
+                    from = from + 1
+                }
+                if head_end < 0 {
+                    if len(data) > 16384 { return [null, error_reply(431, "headers too large")] }
+                    continue
+                }
+                if head_end > 16384 { return [null, error_reply(431, "headers too large")] }
+                head = this.parse_head(dw_text(data, 0, head_end - 4))
+                if head == null { return [null, error_reply(400, "bad request")] }
+                if head["headers"]["transfer-encoding"] != null { return [null, error_reply(501, "chunked bodies are not supported")] }
+                var length = head["headers"]["content-length"]
+                if length != null {
+                    for digit in length.split("") {
+                        if digit == "" { continue }
+                        if not "0123456789".contains(digit) or need > this.max_body { break }
+                        need = need * 10 + ord(digit) - 48
+                    }
+                    if need > this.max_body { return [null, error_reply(413, "body too large")] }
+                    if str(need) != length { return [null, error_reply(400, "bad content length")] }
+                }
+            }
+        }
+        head["body"] = dw_text(data, head_end, head_end + need)
+        head["ip"] = ip
+        head["json"] = null
+        var kind = head["headers"]["content-type"]
+        if kind != null and kind.contains("json") and head["body"] != "" {
+            try { head["json"] = json.decode(head["body"]) } catch (bad) { return [null, error_reply(400, "invalid JSON")] }
+        }
+        return [head, null]
+    }
+
+    func parse_head(text) {
+        var lines = text.split("\r\n")
+        var first = lines[0].split(" ")
+        if len(first) != 3 or not first[2].starts_with("HTTP/1.") { return null }
+        var target = first[1]
+        var question = target.split("?")[0]
+        var path = ds_url_decode(question, False)
+        if path == null or not path.starts_with("/") { return null }
+        var query = {}
+        if len(target) > len(question) { query = ds_pairs(target.substring(len(question) + 1, len(target)), "&", True) }
+        var headers = {}
+        var k = 1
+        while k < len(lines) {
+            var parts = lines[k].split(":")
+            if len(parts) < 2 { return null }
+            var name = parts[0].lower()
+            if name != name.trim() { return null }
+            if name == "content-length" and headers[name] != null { return null }
+            headers[name] = lines[k].substring(len(parts[0]) + 1, len(lines[k])).trim()
+            k = k + 1
+        }
+        var cookies = {}
+        if headers["cookie"] != null { cookies = ds_pairs(headers["cookie"], ";", False) }
+        return {"method": first[0], "path": path, "query": query, "headers": headers, "cookies": cookies, "params": {}}
+    }
+
+    func send(net, fd, data) {
+        var buffer = dw_buffer(data)
+        var flags = 0
+        if net["system"] == "linux" { flags = 16384 }
+        var done = 0
+        while done < len(data) {
+            var sent = ffi.call(net["lib"], "send", fd, mem.addr(buffer) + done, len(data) - done, flags)
+            if sent <= 0 { return False }
+            done = done + sent
+        }
+        return True
+    }
+
+    // opens the listening socket; host "0.0.0.0" accepts connections from other machines
+    func open(port, host) {
+        var net = dw_net()
+        var lib = net["lib"]
+        var fd_type = "int"
+        if net["system"] == "windows" { fd_type = "long" }
+        ffi.def(lib, "bind", "int", [fd_type, "pointer", "int"])
+        ffi.def(lib, "listen", "int", [fd_type, "int"])
+        ffi.def(lib, "accept", fd_type, [fd_type, "pointer", "pointer"])
+        var address = mem.alloc(16)
+        var i = 0
+        while i < 16 { mem.write_byte(address, i, 0) i = i + 1 }
+        if net["system"] == "mac" {
+            mem.write_byte(address, 0, 16)
+            mem.write_byte(address, 1, 2)
+        } else { mem.write_byte(address, 0, 2) }
+        mem.write_byte(address, 2, (port >> 8) & 255)
+        mem.write_byte(address, 3, port & 255)
+        var octets = host.split(".")
+        if len(octets) != 4 { raise "dragon_server: host must be an IPv4 address such as 127.0.0.1" }
+        var k = 0
+        for octet in octets { mem.write_byte(address, 4 + k, int(octet)) k = k + 1 }
+        var fd = ffi.call(lib, "socket", 2, 1, 0)
+        if fd < 0 { raise "dragon_server: cannot create a socket" }
+        if net["system"] == "linux" { dw_int_option(lib, fd, 1, 2, 1) }
+        if ffi.call(lib, "bind", fd, mem.addr(address), 16) != 0 or ffi.call(lib, "listen", fd, 128) != 0 {
+            ffi.call(lib, net["close"], fd)
+            raise "dragon_server: cannot listen on " + host + ":" + str(port) + " (is the port in use?)"
+        }
+        return fd
+    }
+
+    // accepts and answers one connection
+    func serve_one(net, listener) {
+        var peer = mem.alloc(16)
+        var size = mem.alloc(8)
+        mem.write_int(size, 0, 16)
+        var fd = ffi.call(net["lib"], "accept", listener, mem.addr(peer), mem.addr(size))
+        if fd < 0 { return False }
+        dw_timeouts(net, fd, this.timeout)
+        var ip = [str(int(mem.read_byte(peer, 4))), str(int(mem.read_byte(peer, 5))), str(int(mem.read_byte(peer, 6))), str(int(mem.read_byte(peer, 7)))].join(".")
+        try {
+            var got = this.read_request(net, fd, ip)
+            if got[0] != null {
+                var head_only = got[0]["method"] == "HEAD"
+                this.send(net, fd, this.wire(this.handle(got[0]), head_only))
+            } elif got[1] != null {
+                this.send(net, fd, this.wire(got[1], False))
+            }
+        } catch (failure) {
+            showln("dragon_server: " + str(failure))
+        }
+        ffi.call(net["lib"], net["close"], fd)
+        return True
+    }
+
+    // serves until the program is stopped; one request is handled at a time
+    func listen(port = 8080, host = "127.0.0.1") {
+        var listener = this.open(port, host)
+        var net = dw_net()
+        this.running = True
+        showln("Listening on http://" + host + ":" + str(port))
+        while this.running { this.serve_one(net, listener) }
+        ffi.call(net["lib"], net["close"], listener)
+    }
+    func stop() { this.running = False }
+}

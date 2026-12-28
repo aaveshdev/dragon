@@ -1,0 +1,243 @@
+// Declared numbers: `var x: float`, `var n: int`, typed parameters and results.
+var checks = 0
+var failures = 0
+func same(name, got, want) {
+    checks = checks + 1
+    if got != want or typeof(got) != typeof(want) {
+        failures = failures + 1
+        showln("FAILED", name, "got", got, "wanted", want)
+    }
+}
+func message(work) {
+    try { work() } catch (e) { return str(e) }
+    return "no error"
+}
+
+// A whole literal such as 5.0 is an int, so expected decimals go through this.
+func real(x) { return x + 0.5 - 0.5 }
+
+// Conversion and refusal.
+func echo_float(x: float) { return x }
+func echo_int(n: int) { return n }
+same("whole to float", typeof(echo_float(3)), "number")
+same("float kept", echo_float(2.5), 2.5)
+same("int kept", echo_int(-7), -7)
+same("text refused", message(func() { echo_float("a") }), "x must be a float, not string")
+same("null refused", message(func() { echo_float(null) }), "x must be a float, not null")
+same("bool refused", message(func() { echo_int(True) }), "n must be an int, not bool")
+same("float refused", message(func() { echo_int(1.5) }), "n must be an int, not number")
+
+func bad_local() {
+    var n: int = 1
+    n = n / 2
+    return n
+}
+same("local refused", message(bad_local), "n must be an int, not number")
+func good_local() {
+    var n: int = 9
+    n = n / 3
+    return n
+}
+same("exact quotient", good_local(), 3)
+
+func no_result(a: int) -> int { if a > 0 { return a } }
+same("result", no_result(4), 4)
+same("missing result", message(func() { no_result(0) }), "the result must be an int, not null")
+func converts() -> float { return 4 }
+same("result converts", typeof(converts()), "number")
+
+// Defaults and empty declarations.
+func scaled(x: float, by: float = 2) { return x * by }
+same("default converts", scaled(1.25), 2.5)
+same("default replaced", scaled(1.25, 4), real(5))
+func empty() {
+    var f: float
+    var n: int
+    n += 3
+    f += 0.5
+    return f + n
+}
+same("start at zero", empty(), 3.5)
+
+// Formulas mixing the two kinds.
+func mix(n: int, x: float) -> float { return n / 4 + x * n - n % 3 }
+same("mixed", mix(10, 0.5), 6.5)
+func ratio(a: int, b: int) -> float { return a / b }
+same("ratio", ratio(1, 4), 0.25)
+same("whole ratio", ratio(8, 4), real(2))
+same("ratio by zero", message(func() { ratio(1, 0) }) != "no error", True)
+
+// Whole numbers wrap at 64 bits and divide the usual way.
+func step(n: int) -> int { return n * 3 + 1 }
+func collatz(start: int) -> int {
+    var n: int = start
+    var steps: int = 0
+    while n != 1 {
+        if n % 2 == 0 { n = floor_int(n / 2) } else { n = step(n) }
+        steps++
+    }
+    return steps
+}
+same("collatz", collatz(27), 111)
+func floors(a: int, b: int) -> int { return floor_int(a / b) }
+same("floor", floors(7, 2), 3)
+same("floor below zero", floors(-7, 2), -4)
+same("floor both below", floors(-7, -2), 3)
+same("floor exact", floors(-8, 2), -4)
+same("floor minus one", floors(9, -1), -9)
+func rests(a: int, b: int) -> int { return a % b }
+same("remainder", rests(17, 5), 2)
+same("remainder below zero", rests(-17, 5), -2)
+same("remainder by zero", message(func() { rests(1, 0) }) != "no error", True)
+func bits(a: int, b: int) -> int { return (a & b) + (a | b) - (a ^ b) + (a << 3) - (a >> 1) }
+same("bits", bits(12, 10), 106)
+func huge(n: int) -> int { return n * n }
+same("large", huge(3000000000), 9000000000000000000)
+same("larger than a small value", huge(3000000000) + 1, 9000000000000000001)
+func hash(n: int) -> int {
+    var h: int = 1469598103
+    var i: int = 0
+    while i < n {
+        h = (h ^ i) * 16777619 % 4294967296
+        i++
+    }
+    return h
+}
+func hash_plain(n) {
+    var h = 1469598103
+    var i = 0
+    while i < n {
+        h = (h ^ i) * 16777619 % 4294967296
+        i = i + 1
+    }
+    return h
+}
+same("hash", hash(1000), hash_plain(1000))
+func fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+same("recursion", fib(20), 6765)
+
+// Shared with inner functions, loops and error handling.
+func counter() {
+    var total: float = 0
+    var add = func(x) { total = total + x }
+    add(1.5)
+    add(2)
+    var wrong = message(func() { add("x") })
+    return [total, wrong != "no error"]
+}
+same("captured", counter()[0], 3.5)
+same("captured refused", counter()[1], True)
+func over(list) {
+    var sum: float = 0
+    for value in list { sum += value }
+    return sum
+}
+same("loop", over([1, 2.5, 3]), 6.5)
+func each(list) {
+    var last: int = 0
+    var n: int = 0
+    for last in list { n = n + last }
+    return n
+}
+same("loop variable", each([1, 2, 3]), 6)
+func guarded(x: float) -> float {
+    try {
+        if x > 1.0 { return x * 2 }
+        raise "small"
+    } catch (e) { return -1.0 }
+}
+same("return from try", guarded(3), real(6))
+same("catch", guarded(0.5), real(-1))
+func truth(n: int, x: float) {
+    var out = ""
+    if n { out = out + "n" }
+    if x { out = out + "x" }
+    if not n { out = out + "0" }
+    return out
+}
+same("truth", truth(2, 0.5), "nx")
+same("truth of zero", truth(0, 0), "0")
+
+// Globals, methods and functions used as values.
+var speed: float = 3
+same("global converts", typeof(speed), "number")
+func set_speed(v) { speed = v }
+same("global refused", message(func() { set_speed("fast") }), "speed must be a float, not string")
+set_speed(5)
+same("global set", speed, real(5))
+class Point {
+    func init(x: float, y: float) {
+        this.x = x
+        this.y = y
+    }
+    func dot(ox: float, oy: float) -> float { return this.x * ox + this.y * oy }
+}
+same("method", Point(1, 2).dot(3, 0.5), real(4))
+same("method refused", message(func() { Point(1, "b") }), "y must be a float, not string")
+var held = scaled
+same("as a value", held(1.5, 2), real(3))
+func twice(f, x: float) { return f(f(x, 2), 2) }
+same("passed on", twice(scaled, 1), real(4))
+
+func with_class(x: float) -> float {
+    class Holder { func get() { return 0.5 } }
+    return x + Holder().get()
+}
+same("class inside", with_class(1), 1.5)
+func with_inner(x: float) -> float {
+    var add = func(y) { return x + y }
+    return add(0.25)
+}
+same("inner function", with_inner(1), 1.25)
+func total_of(n: int) -> int {
+    var t: int = 0
+    for (var i: int = 0; i < n; i++) { t += i }
+    return t
+}
+same("counted loop", total_of(10), 45)
+
+// Same answers with and without the declarations.
+func wave(x, y) { return x * x * 0.5 + y * 1.25 - x * y * 0.125 }
+func wave_typed(x: float, y: float) -> float { return x * x * 0.5 + y * 1.25 - x * y * 0.125 }
+func long_typed(n: int) -> float {
+    var x: float = 0.1
+    var y: float = 0.2
+    var total: float = 0
+    var i: int = 0
+    while i < n {
+        total = total + wave_typed(x, y)
+        x += 0.001
+        y -= 0.0005
+        if x > 2.0 { x -= 2.0 }
+        if y < 0.0 { y += 1.0 }
+        i++
+    }
+    return total
+}
+func long_plain(n) {
+    var x = 0.1
+    var y = 0.2
+    var total = 0.0
+    var i = 0
+    while i < n {
+        total = total + wave(x, y)
+        x = x + 0.001
+        y = y - 0.0005
+        if x > 2.0 { x = x - 2.0 }
+        if y < 0.0 { y = y + 1.0 }
+        i = i + 1
+    }
+    return total
+}
+same("long run", long_typed(20000), long_plain(20000))
+func sums(n: int) -> float {
+    var a: float = 0
+    var i: int = 0
+    while i < n { a = a * 0.5 + 1.25 i = i + 1 }
+    return a
+}
+same("register loop", sums(100), 2.5)
+showln("checks", checks, "failures", failures)

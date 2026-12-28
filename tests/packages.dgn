@@ -1,0 +1,8 @@
+import "package:dragon_game" as game
+import "package:dragon_sqlite" as dbs
+showln(game.circles_hit(0,0,2,1,1,2),game.lerp(2,10,0.5))
+var db=dbs.open_db(":memory:")
+db.migrate(["CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT)"])
+showln(db.insert("notes", {title: "Dragon 🙂"}))
+showln(db.query("SELECT title FROM notes WHERE id=?",[1])[0].title)
+db.close()

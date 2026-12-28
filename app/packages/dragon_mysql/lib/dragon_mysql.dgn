@@ -1,0 +1,462 @@
+import "package:dragon_wire" as *
+
+func my_opt(options, key, fallback) {
+    if options.keys().contains(key) and options[key] != null { return options[key] }
+    return fallback
+}
+
+func my_ident(s) {
+    var myl_ok = typeof(s) == "string" and len(s) > 0
+    if myl_ok {
+        for myl_ch in s {
+            var myl_c = ord(myl_ch)
+            if not ((myl_c >= 48 and myl_c <= 57) or (myl_c >= 65 and myl_c <= 90) or (myl_c >= 97 and myl_c <= 122) or myl_c == 95) { myl_ok = False }
+        }
+    }
+    if not myl_ok { raise "dragon_mysql: '" + str(s) + "' is not a valid table or column name (letters, digits and _ only)" }
+    return "`" + s + "`"
+}
+
+func my_le(n, size) {
+    var myl_out = []
+    var myl_i = 0
+    while myl_i < size { myl_out.push((n >> (myl_i * 8)) & 255) myl_i = myl_i + 1 }
+    return myl_out
+}
+
+func my_int(d, at, size) {
+    var myl_n = 0
+    var myl_i = size - 1
+    while myl_i >= 0 { myl_n = (myl_n << 8) | d[at + myl_i] myl_i = myl_i - 1 }
+    return myl_n
+}
+
+func my_lenenc(d, at) {
+    var myl_first = d[at]
+    if myl_first < 251 { return [myl_first, at + 1] }
+    if myl_first == 251 { return [null, at + 1] }
+    if myl_first == 252 { return [my_int(d, at + 1, 2), at + 3] }
+    if myl_first == 253 { return [my_int(d, at + 1, 3), at + 4] }
+    return [my_int(d, at + 1, 8), at + 9]
+}
+
+func my_zero(d, at) {
+    while at < len(d) and d[at] != 0 { at = at + 1 }
+    return at
+}
+
+func my_error(d) {
+    var myl_at = 3
+    if len(d) > 9 and d[3] == 35 { myl_at = 9 }
+    return dw_text(d, myl_at, len(d)) + " (error " + str(my_int(d, 1, 2)) + ")"
+}
+
+func my_value(data, start, end, kind, charset) {
+    if kind == 1 or kind == 2 or kind == 3 or kind == 8 or kind == 9 or kind == 13 {
+        var myl_text = dw_text(data, start, end)
+        if len(myl_text) <= 18 { return parse_int(myl_text) }
+        return myl_text
+    }
+    if kind == 4 or kind == 5 { return float(dw_text(data, start, end)) }
+    if kind == 16 or (charset == 63 and (kind == 15 or kind >= 249)) { return dw_cut(data, start, end) }
+    return dw_text(data, start, end)
+}
+
+class MysqlDatabase {
+    func init(stream) {
+        this.stream = stream
+        this.depth = 0
+        this.sequence = 0
+        this.status = 0
+    }
+    func live() {
+        if this.stream == null or this.stream.fd < 0 { raise "dragon_mysql: connection is closed" }
+        return this.stream
+    }
+    func close() {
+        if this.stream != null and this.stream.fd >= 0 {
+            try {
+                this.sequence = 0
+                this.send([1])
+            } catch (myl_ignored) {}
+            this.stream.close()
+        }
+        this.stream = null
+    }
+    func send(payload) {
+        var myl_total = len(payload)
+        var myl_at = 0
+        var myl_more = True
+        while myl_more {
+            var myl_size = myl_total - myl_at
+            if myl_size > 16777215 { myl_size = 16777215 }
+            var myl_packet = my_le(myl_size, 3)
+            myl_packet.push(this.sequence)
+            var myl_i = myl_at
+            while myl_i < myl_at + myl_size { myl_packet.push(payload[myl_i]) myl_i = myl_i + 1 }
+            this.stream.write(myl_packet)
+            this.sequence = (this.sequence + 1) & 255
+            myl_at = myl_at + myl_size
+            myl_more = myl_size == 16777215
+        }
+    }
+    func receive() {
+        var myl_out = []
+        var myl_more = True
+        while myl_more {
+            var myl_head = this.stream.read(4)
+            var myl_size = my_int(myl_head, 0, 3)
+            this.sequence = (myl_head[3] + 1) & 255
+            var myl_part = this.stream.read(myl_size)
+            if len(myl_out) == 0 { myl_out = myl_part } else { dw_append(myl_out, myl_part) }
+            myl_more = myl_size == 16777215
+        }
+        if len(myl_out) == 0 {
+            this.stream.close()
+            raise "dragon_mysql: the server sent an empty message"
+        }
+        return myl_out
+    }
+    func quote(v) {
+        this.live()
+        if v == null { return "NULL" }
+        var myl_t = typeof(v)
+        if myl_t == "bool" or myl_t == "boolean" {
+            if v { return "1" }
+            return "0"
+        }
+        if myl_t == "int" or myl_t == "number" or myl_t == "float" {
+            var myl_text = str(v)
+            if myl_text.contains("inf") or myl_text.contains("nan") or myl_text.contains("NaN") { raise "dragon_mysql: cannot send " + myl_text }
+            if myl_text.starts_with("-") { return " " + myl_text }
+            return myl_text
+        }
+        if myl_t == "list" or myl_t == "bytes" or myl_t == "bytearray" {
+            var myl_data = []
+            for myl_b in v { myl_data.push(int(myl_b)) }
+            return "X'" + dw_hex(myl_data) + "'"
+        }
+        if myl_t != "string" { raise "dragon_mysql: unsupported parameter type " + myl_t }
+        var myl_plain = (this.status & 512) != 0
+        var myl_data = dw_bytes(v)
+        var myl_out = [39]
+        for myl_b in myl_data {
+            if myl_plain {
+                if myl_b == 39 { myl_out.push(39) }
+                if myl_b == 0 { raise "dragon_mysql: text cannot contain a zero byte" }
+                myl_out.push(myl_b)
+            } elif myl_b == 0 { myl_out.push(92) myl_out.push(48) }
+            elif myl_b == 10 { myl_out.push(92) myl_out.push(110) }
+            elif myl_b == 13 { myl_out.push(92) myl_out.push(114) }
+            elif myl_b == 26 { myl_out.push(92) myl_out.push(90) }
+            elif myl_b == 34 or myl_b == 39 or myl_b == 92 { myl_out.push(92) myl_out.push(myl_b) }
+            else { myl_out.push(myl_b) }
+        }
+        myl_out.push(39)
+        return dw_text(myl_out, 0, len(myl_out))
+    }
+    func bind(sql, params) {
+        if params == null { return sql }
+        var myl_out = []
+        var myl_used = 0
+        var myl_i = 0
+        var myl_n = len(sql)
+        var myl_mode = ""
+        while myl_i < myl_n {
+            var myl_c = sql[myl_i]
+            var myl_next = ""
+            if myl_i + 1 < myl_n { myl_next = sql[myl_i + 1] }
+            if myl_mode == "" {
+                if myl_c == "?" {
+                    if myl_used >= len(params) { raise "dragon_mysql: not enough parameters" }
+                    myl_out.push(this.quote(params[myl_used]))
+                    myl_used = myl_used + 1
+                    myl_i = myl_i + 1
+                    continue
+                }
+                if myl_c == "'" or myl_c == "\"" or myl_c == "`" { myl_mode = myl_c }
+                elif myl_c == "#" { myl_mode = "line" }
+                elif myl_c == "-" and myl_next == "-" and (myl_i + 2 >= myl_n or ord(sql[myl_i + 2]) <= 32) { myl_mode = "line" }
+                elif myl_c == "/" and myl_next == "*" { myl_mode = "block" myl_out.push(myl_c) myl_out.push(myl_next) myl_i = myl_i + 2 continue }
+            } elif myl_mode == "line" {
+                if myl_c == "\n" { myl_mode = "" }
+            } elif myl_mode == "block" {
+                if myl_c == "*" and myl_next == "/" { myl_mode = "" myl_out.push(myl_c) myl_out.push(myl_next) myl_i = myl_i + 2 continue }
+            } elif myl_c == "\\" and myl_mode != "`" and (this.status & 512) == 0 {
+                myl_out.push(myl_c)
+                myl_out.push(myl_next)
+                myl_i = myl_i + 2
+                continue
+            } elif myl_c == myl_mode {
+                myl_mode = ""
+            }
+            myl_out.push(myl_c)
+            myl_i = myl_i + 1
+        }
+        if myl_used != len(params) { raise "dragon_mysql: too many parameters" }
+        return myl_out.join("")
+    }
+    func done_packet(d) {
+        var myl_affected = my_lenenc(d, 1)
+        var myl_id = my_lenenc(d, myl_affected[1])
+        this.status = my_int(d, myl_id[1], 2)
+        return [myl_affected[0], myl_id[0]]
+    }
+    func answer(out, failure) {
+        var myl_first = this.receive()
+        if myl_first[0] == 255 {
+            failure.push(my_error(myl_first))
+            this.status = this.status & 65527
+            return null
+        }
+        if myl_first[0] == 0 {
+            var myl_done = this.done_packet(myl_first)
+            out["changes"] = myl_done[0]
+            out["lastId"] = myl_done[1]
+            return null
+        }
+        if myl_first[0] == 251 {
+            this.stream.close()
+            raise "dragon_mysql: the server asked to read a local file, which is never allowed"
+        }
+        var myl_count = my_lenenc(myl_first, 0)[0]
+        var myl_names = []
+        var myl_kinds = []
+        var myl_charsets = []
+        var myl_i = 0
+        while myl_i < myl_count {
+            var myl_d = this.receive()
+            var myl_at = 0
+            var myl_name = ""
+            var myl_field = 0
+            while myl_field < 6 {
+                var myl_size = my_lenenc(myl_d, myl_at)
+                myl_at = myl_size[1]
+                if myl_field == 4 { myl_name = dw_text(myl_d, myl_at, myl_at + myl_size[0]) }
+                myl_at = myl_at + myl_size[0]
+                myl_field = myl_field + 1
+            }
+            myl_names.push(myl_name)
+            myl_charsets.push(my_int(myl_d, myl_at + 1, 2))
+            myl_kinds.push(myl_d[myl_at + 7])
+            myl_i = myl_i + 1
+        }
+        this.receive()
+        var myl_rows = []
+        while True {
+            var myl_d = this.receive()
+            if myl_d[0] == 255 {
+                failure.push(my_error(myl_d))
+                this.status = this.status & 65527
+                return null
+            }
+            if myl_d[0] == 254 and len(myl_d) < 9 {
+                this.status = my_int(myl_d, 3, 2)
+                out["rows"] = myl_rows
+                return null
+            }
+            var myl_item = {}
+            var myl_at = 0
+            var myl_k = 0
+            while myl_k < myl_count {
+                var myl_size = my_lenenc(myl_d, myl_at)
+                myl_at = myl_size[1]
+                if myl_size[0] == null { myl_item[myl_names[myl_k]] = null }
+                else {
+                    myl_item[myl_names[myl_k]] = my_value(myl_d, myl_at, myl_at + myl_size[0], myl_kinds[myl_k], myl_charsets[myl_k])
+                    myl_at = myl_at + myl_size[0]
+                }
+                myl_k = myl_k + 1
+            }
+            myl_rows.push(myl_item)
+        }
+    }
+    func run(sql, params) {
+        var myl_stream = this.live()
+        var myl_text = dw_bytes(this.bind(sql, params))
+        var myl_request = [3]
+        dw_append(myl_request, myl_text)
+        this.sequence = 0
+        this.send(myl_request)
+        var myl_out = {rows: [], changes: 0, lastId: 0}
+        var myl_failure = []
+        this.answer(myl_out, myl_failure)
+        while len(myl_failure) == 0 and (this.status & 8) != 0 {
+            this.answer({rows: [], changes: 0, lastId: 0}, myl_failure)
+        }
+        if len(myl_failure) > 0 { raise "dragon_mysql: " + myl_failure[0] }
+        return myl_out
+    }
+    func exec(sql, params = null) {
+        var myl_r = this.run(sql, params)
+        return {changes: myl_r["changes"], lastId: myl_r["lastId"]}
+    }
+    func query(sql, params = null) { return this.run(sql, params)["rows"] }
+    func one(sql, params = null) {
+        var myl_rows = this.query(sql, params)
+        if len(myl_rows) == 0 { return null }
+        return myl_rows[0]
+    }
+    func value(sql, params = null) {
+        var myl_r = this.one(sql, params)
+        if myl_r == null { return null }
+        for myl_k in myl_r.keys() { return myl_r[myl_k] }
+        return null
+    }
+    func insert(table, values) {
+        var myl_cols = []
+        var myl_marks = []
+        var myl_args = []
+        for myl_k in values.keys() {
+            myl_cols.push(my_ident(myl_k))
+            myl_marks.push("?")
+            myl_args.push(values[myl_k])
+        }
+        return this.exec("INSERT INTO " + my_ident(table) + " (" + myl_cols.join(", ") + ") VALUES (" + myl_marks.join(", ") + ")", myl_args)["lastId"]
+    }
+    func transaction(fn) {
+        var myl_level = this.depth
+        var myl_mark = "dragon_" + str(myl_level)
+        if myl_level == 0 { this.exec("START TRANSACTION") } else { this.exec("SAVEPOINT " + myl_mark) }
+        this.depth = myl_level + 1
+        var myl_result = null
+        try {
+            myl_result = fn()
+        } catch (myl_err) {
+            this.depth = myl_level
+            if myl_level == 0 { this.exec("ROLLBACK") } else { this.exec("ROLLBACK TO SAVEPOINT " + myl_mark) }
+            raise myl_err
+        }
+        this.depth = myl_level
+        if myl_level == 0 { this.exec("COMMIT") } else { this.exec("RELEASE SAVEPOINT " + myl_mark) }
+        return myl_result
+    }
+}
+
+func my_scramble(plugin, password, salt) {
+    if password == "" { return [] }
+    var myl_p = dw_bytes(password)
+    if plugin == "mysql_native_password" {
+        var myl_once = dw_sha1(myl_p)
+        var myl_mixed = dw_append(dw_append([], salt), dw_sha1(myl_once))
+        return dw_xor(myl_once, dw_sha1(myl_mixed))
+    }
+    if plugin == "caching_sha2_password" {
+        var myl_once = dw_sha256(myl_p)
+        var myl_mixed = dw_sha256(myl_once)
+        dw_append(myl_mixed, salt)
+        return dw_xor(myl_once, dw_sha256(myl_mixed))
+    }
+    raise "dragon_mysql: the account uses the sign-in method " + plugin + ", which this driver does not support"
+}
+
+func my_sign_in(db, options) {
+    var myl_stream = db.stream
+    var myl_hello = db.receive()
+    if myl_hello[0] == 255 { raise "dragon_mysql: " + my_error(myl_hello) }
+    if myl_hello[0] != 10 { raise "dragon_mysql: unsupported server protocol (is this a MySQL server?)" }
+    var myl_at = my_zero(myl_hello, 1) + 5
+    var myl_salt = dw_cut(myl_hello, myl_at, myl_at + 8)
+    myl_at = myl_at + 9
+    var myl_caps = my_int(myl_hello, myl_at, 2)
+    db.status = my_int(myl_hello, myl_at + 3, 2)
+    myl_caps = myl_caps | (my_int(myl_hello, myl_at + 5, 2) << 16)
+    var myl_salt_size = myl_hello[myl_at + 7]
+    myl_at = myl_at + 18
+    var myl_rest = myl_salt_size - 8
+    if myl_rest < 13 { myl_rest = 13 }
+    dw_append(myl_salt, dw_cut(myl_hello, myl_at, myl_at + myl_rest - 1))
+    myl_at = myl_at + myl_rest
+    var myl_plugin = "mysql_native_password"
+    if (myl_caps & 524288) != 0 { myl_plugin = dw_text(myl_hello, myl_at, my_zero(myl_hello, myl_at)) }
+    if (myl_caps & 512) == 0 or (myl_caps & 32768) == 0 { raise "dragon_mysql: the server is too old" }
+
+    var myl_mode = my_opt(options, "ssl", null)
+    var myl_ca = my_opt(options, "ssl_ca", null)
+    if myl_mode == null {
+        myl_mode = "prefer"
+        if myl_ca != null { myl_mode = "verify-full" }
+    }
+    if not ["disable", "prefer", "require", "verify-full"].contains(myl_mode) { raise "dragon_mysql: ssl must be disable, prefer, require or verify-full" }
+    var myl_database = my_opt(options, "database", null)
+    var myl_flags = 1 | 4 | 512 | 8192 | 32768 | 131072 | 262144 | 524288
+    if myl_database != null { myl_flags = myl_flags | 8 }
+    var myl_use_tls = myl_mode != "disable" and (myl_caps & 2048) != 0
+    if myl_mode == "prefer" and dw_ssl() == null { myl_use_tls = False }
+    if not myl_use_tls and (myl_mode == "require" or myl_mode == "verify-full") { raise "dragon_mysql: the server does not accept TLS connections" }
+    if myl_use_tls { myl_flags = myl_flags | 2048 }
+    var myl_head = my_le(myl_flags, 4)
+    dw_append(myl_head, my_le(16777216, 4))
+    myl_head.push(45)
+    var myl_i = 0
+    while myl_i < 23 { myl_head.push(0) myl_i = myl_i + 1 }
+    if myl_use_tls {
+        db.send(myl_head)
+        myl_stream.start_tls(myl_mode == "verify-full", myl_ca)
+    }
+    var myl_password = my_opt(options, "password", "")
+    var myl_reply = dw_append([], myl_head)
+    dw_append(myl_reply, dw_bytes(my_opt(options, "user", "")))
+    myl_reply.push(0)
+    if myl_plugin != "mysql_native_password" and myl_plugin != "caching_sha2_password" { myl_plugin = "mysql_native_password" }
+    var myl_proof = my_scramble(myl_plugin, myl_password, myl_salt)
+    myl_reply.push(len(myl_proof))
+    dw_append(myl_reply, myl_proof)
+    if myl_database != null {
+        dw_append(myl_reply, dw_bytes(myl_database))
+        myl_reply.push(0)
+    }
+    dw_append(myl_reply, dw_bytes(myl_plugin))
+    myl_reply.push(0)
+    db.send(myl_reply)
+
+    while True {
+        var myl_d = db.receive()
+        if myl_d[0] == 0 {
+            db.done_packet(myl_d)
+            return null
+        }
+        if myl_d[0] == 255 { raise "dragon_mysql: " + my_error(myl_d) }
+        if myl_d[0] == 254 and len(myl_d) > 1 {
+            var myl_end = my_zero(myl_d, 1)
+            myl_plugin = dw_text(myl_d, 1, myl_end)
+            var myl_last = len(myl_d)
+            if myl_last > myl_end + 1 and myl_d[myl_last - 1] == 0 { myl_last = myl_last - 1 }
+            myl_salt = dw_cut(myl_d, myl_end + 1, myl_last)
+            db.send(my_scramble(myl_plugin, myl_password, myl_salt))
+        } elif myl_d[0] == 1 and myl_plugin == "caching_sha2_password" and len(myl_d) == 2 and myl_d[1] == 3 {
+            continue
+        } elif myl_d[0] == 1 and myl_plugin == "caching_sha2_password" and len(myl_d) == 2 and myl_d[1] == 4 {
+            var myl_secret = dw_bytes(myl_password)
+            myl_secret.push(0)
+            if myl_stream.ssl != 0 { db.send(myl_secret) }
+            else {
+                var myl_key = my_opt(options, "public_key", null)
+                if myl_key == null {
+                    if not my_opt(options, "allow_public_key", False) {
+                        raise "dragon_mysql: this account needs an encrypted connection; use TLS, pass public_key, or set allow_public_key: true on a network you trust"
+                    }
+                    db.send([2])
+                    var myl_sent = db.receive()
+                    if myl_sent[0] != 1 { raise "dragon_mysql: the server did not send its public key" }
+                    myl_key = dw_text(myl_sent, 1, len(myl_sent))
+                }
+                db.send(dw_rsa_oaep(myl_key, dw_xor(myl_secret, myl_salt)))
+            }
+        } else { raise "dragon_mysql: the server asks for a sign-in method this driver does not support" }
+    }
+}
+
+func mysql_connect(options) {
+    var myl_stream = dw_connect(my_opt(options, "host", "127.0.0.1"), my_opt(options, "port", 3306), my_opt(options, "timeout", 10))
+    var myl_db = MysqlDatabase(myl_stream)
+    try {
+        my_sign_in(myl_db, options)
+        myl_db.run("SET NAMES utf8mb4", null)
+    } catch (myl_err) {
+        myl_stream.close()
+        raise myl_err
+    }
+    myl_stream.timeout(my_opt(options, "query_timeout", 0))
+    return myl_db
+}

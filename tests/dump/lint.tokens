@@ -1,0 +1,21 @@
+Keyword	func	1	1	-
+Name	f	1	6	-
+Op	(	1	7	-
+Name	a	1	8	-
+Op	)	1	9	-
+Op	{	1	11	-
+Keyword	return	1	13	-
+Name	b	1	20	-
+Op	}	1	22	-
+Keyword	var	2	1	-
+Name	q	2	5	-
+Op	=	2	7	-
+Name	unknown	2	9	-
+Op	(	2	16	-
+Number	1	2	17	1
+Op	)	2	18	-
+Name	showln	3	1	-
+Op	(	3	7	-
+Name	q	3	8	-
+Op	)	3	9	-
+Eof		4	0	-

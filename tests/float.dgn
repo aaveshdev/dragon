@@ -1,0 +1,12 @@
+func integrate(n) {
+    var a=0.125
+    var b=0.375
+    var i=0
+    while i<n {
+        a = a*0.9999997 + b*0.25
+        b = b*0.999998 + 0.000001
+        i=i+1
+    }
+    return a
+}
+showln(floor_int(integrate(1000000)))

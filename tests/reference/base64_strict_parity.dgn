@@ -1,0 +1,23 @@
+import "base64"
+showln(base64.decode("aGVsbG8="))
+showln(base64.decode("!!!!"))
+showln(base64.decode("aGVsbG8"))
+showln(base64.decode("aGV sbG8="))
+showln(base64.decode(""))
+showln(base64.decode("a"))
+showln(base64.decode("aGVsbG8=="))
+showln(base64.decode("aGVsbG8=x"))
+showln(base64.decode("YQ=="))
+showln(base64.decode("YR=="))
+showln(base64.decode("YQ=="))
+showln(base64.decode("/w=="))
+showln(base64.decode("YQ=a"))
+showln(base64.decode("===="))
+showln(base64.decode("YWI="))
+showln(base64.decode("YWJj\n"))
+showln(base64.decode(5))
+var l = [1]
+try { l.nothing() showln("no error") } catch (e) { showln("err", e) }
+var m = {"a": 1}
+try { m.a() showln("no error") } catch (e) { showln("err", e) }
+try { "abc".nothing() showln("no error") } catch (e) { showln("err", e) }

@@ -1,0 +1,9 @@
+import "avr/native"
+import "custom_driver.h"
+import "custom_driver.c"
+func calc(x: int) -> int { return custom_value(x) }
+func setup() {
+    Serial.begin(9600)
+    Serial.printlnInt(calc(5))
+}
+func loop() {}

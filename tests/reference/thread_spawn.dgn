@@ -1,0 +1,21 @@
+import "thread"
+var log = []
+var total = 0
+func worker(id, label) {
+    var junk = []
+    var i = 0
+    while i < 200 {
+        junk.push({"n": i, "s": label + str(i)})
+        i = i + 1
+    }
+    log.push(label + ":" + str(id) + ":" + str(len(junk)))
+}
+var k = 0
+while k < 5 {
+    thread.spawn(worker, [k, "w"])
+    k = k + 1
+}
+sleep(0.5)
+log.sort()
+showln(log)
+showln(len(log))

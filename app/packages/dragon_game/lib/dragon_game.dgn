@@ -1,0 +1,136 @@
+// dragon_game: a small 2D game toolkit on top of the Dragon UI canvas.
+//
+//   //   import "package:dragon_game" as *
+//
+//   class MyGame extends Game {
+//       func init() { super.init(width: 360, height: 640, background: 0xFF87CEEB) }
+//       func start() { this.x = 180 }                       // new round
+//       func update(dt) { this.x += 60 * dt }               // dt in seconds
+//       func draw(g) { g.circle(this.x, 320, 20, 0xFFE53935) }   // g draws in the 360 x 640 virtual space
+//       func tapDown(x, y) { }                              // touch / mouse press, in virtual coordinates
+//   }
+//   runApp(App(title: "Game", home: Screen(body: GameView(MyGame()))))
+//
+// The virtual size is scaled to fit the screen (letterboxed), so a game plays the same on a phone and a desktop window.
+import "math"
+
+// ---------------------------------------------------------------- math helpers
+func clamp(v, lo, hi) {
+    if (v < lo) { return lo }
+    if (v > hi) { return hi }
+    return v
+}
+func lerp(a, b, t) { return a + (b - a) * t }
+func rand_range(lo, hi) { return lo + math.random() * (hi - lo) }
+func rand_int(lo, hi) { return lo + floor_int(math.random() * (hi - lo + 1)) }
+func rects_overlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
+}
+func circle_rect_hit(cx, cy, r, rx, ry, rw, rh) {
+    nx = clamp(cx, rx, rx + rw)
+    ny = clamp(cy, ry, ry + rh)
+    dx = cx - nx
+    dy = cy - ny
+    return dx * dx + dy * dy <= r * r
+}
+func circles_hit(ax, ay, ar, bx, by, br) {
+    dx = ax - bx
+    dy = ay - by
+    rr = ar + br
+    return dx * dx + dy * dy <= rr * rr
+}
+
+// ---------------------------------------------------------------- game base class
+class Game {
+    func init(width = 360, height = 640, background = null) {
+        this.width = width
+        this.height = height
+        this.background = background == null ? 0xFF101820 : background
+        this.edgeColor = 0xFF000000
+        this.multiTouch = 0
+        this.safeTop = 0                 // height of the status bar / notch area, in game units (set by GameView)
+        this.time = 0.0
+        this.frames = 0
+        this.fps = 0
+        this.paused = False
+        this.keys = {}
+        this.fpsClock = 0
+        this.fpsFrames = 0
+    }
+    // override these
+    func start() { }
+    func update(dt) { }
+    func draw(g) { }                         // g: GameCanvas
+    // raw pointer events: id (finger, or 0 for the mouse), phase "down" | "move" | "up", position in game units.
+    // The default feeds the single-pointer handlers below; override it for multi-touch (twin-stick controls).
+    func pointer(id, phase, x, y) {
+        if (phase == "down") { this.tapDown(x, y) }
+        elif (phase == "move") { this.tapMove(x, y) }
+        else { this.tapUp() }
+    }
+    func tapDown(x, y) { }
+    func tapMove(x, y) { }
+    func tapUp() { }
+    func key(name, down) { }                 // desktop keyboard: "Space", "ArrowLeft", "a", ...
+    func isKeyDown(name) { return this.keys[name] == True }
+    func restart() { this.start() }
+    func pause() { this.paused = True }
+    func resume() { this.paused = False }
+
+    func step(dt) {
+        if (this.paused) { return }
+        this.time += dt
+        this.frames += 1
+        this.update(dt)
+    }
+}
+
+// a rectangle that moves: position, size, velocity
+class Body {
+    func init(x = 0, y = 0, w = 0, h = 0, vx = 0, vy = 0) {
+        this.x = x
+        this.y = y
+        this.w = w
+        this.h = h
+        this.vx = vx
+        this.vy = vy
+    }
+    func move(dt) {
+        this.x += this.vx * dt
+        this.y += this.vy * dt
+    }
+    func overlaps(o) { return rects_overlap(this.x, this.y, this.w, this.h, o.x, o.y, o.w, o.h) }
+    func cx() { return this.x + this.w / 2 }
+    func cy() { return this.y + this.h / 2 }
+}
+
+// short-lived dots: p = Particles(); p.burst(x, y, 12, color); p.update(dt); p.draw(g)
+class Particles {
+    func init() { this.items = [] }
+    func burst(x, y, count, color, speed = 160, life = 0.6) {
+        i = 0
+        while (i < count) {
+            a = rand_range(0, 6.2831853)
+            v = rand_range(speed * 0.3, speed)
+            this.items.push({x: x, y: y, vx: math.cos(a) * v, vy: math.sin(a) * v, life: life, max: life, color: color})
+            i += 1
+        }
+    }
+    func update(dt) {
+        keep = []
+        for p in this.items {
+            p.life -= dt
+            if (p.life > 0) {
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                p.vy += 300 * dt
+                keep.push(p)
+            }
+        }
+        this.items = keep
+    }
+    func draw(g) {
+        for p in this.items { g.circle(p.x, p.y, 1.5 + 3.0 * p.life / p.max, p.color) }
+    }
+}
+

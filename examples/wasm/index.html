@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dragon in a web page</title>
+<textarea id="text" rows="4" cols="60">Dragon runs here without a server</textarea>
+<p id="result"></p>
+<script type="module">
+  import { load } from "./words.js";
+  const words = await load();
+  const text = document.getElementById("text"), result = document.getElementById("result");
+  const show = () => {
+    result.textContent = `${words.count(text.value)} words, the longest is "${words.longest(text.value)}". ` +
+      `There are ${words.primes(1000000)} primes below a million.`;
+  };
+  text.addEventListener("input", show);
+  show();
+</script>

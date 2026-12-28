@@ -1,0 +1,41 @@
+name: __DRAGON_ID__
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  __DRAGON_ID__:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Resources/MaterialIcons-Regular.ttf
+      - path: Resources/assets
+        type: folder
+    dependencies:
+      __DRAGON_FRAMEWORKS__
+      - sdk: libxml2.tbd
+      - sdk: libz.tbd
+      - sdk: libsqlite3.tbd
+      - framework: Native/dragon_lib.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "__DRAGON_PACKAGE__"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Dragon-Bridging-Header.h
+        SWIFT_VERSION: "5.9"
+        SUPPORTS_MACCATALYST: __DRAGON_CATALYST__
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: "__DRAGON_APP_NAME__"
+        UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - "__DRAGON_PACKAGE__"
+        NSFaceIDUsageDescription: "Face ID unlocks __DRAGON_APP_NAME__."
+        NSLocalNetworkUsageDescription: "__DRAGON_APP_NAME__ connects to servers on your network."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true__DRAGON_ATS__
+        __DRAGON_PLIST__

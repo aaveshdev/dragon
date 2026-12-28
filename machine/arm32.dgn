@@ -1,0 +1,618 @@
+// 32-bit ARM (ARMv7-A, ARM state, soft-float calls, VFP arithmetic) for Dragon's 64-bit word runtime.
+// A32=True implies ARM=True so the shared emitter takes its AArch64 paths, which land here.
+//
+//   x9 (result)   = r4:r5      x10 = r8:r9      x11 = r2:r3       r6:r7 and r8:r9 are temporaries
+//   x0..x5        = words 0..5 of the 48-byte outgoing area at [sp]. A caller fills it, a callee reads it
+//                   at [fp+40+8*i]. Words are 64-bit. Results come back in r0:r1.
+//   fp = r11 = sp after the prologue, so frame slots keep their negative offsets from fp.
+// Pointers are 32-bit and zero-extended into words. libc calls take the low halves of words 0..3
+// in r0..r3 (and 4..5 on the stack when asked), per AAPCS.
+var A32_NARGS=4
+var A32_ARGS={"mmap":1,"sendto":1,"recvfrom":1}
+var A32_CMP=null
+// Functions the C library calls back: AAPCS arguments arrive in r0..r3 and the result leaves in r0.
+var A32_CB={"r:taskWorker":1,"r:streamWrite":1,"r:pngRead":1,"r:pdfWrite":1,"r:pdfDropFont":1,"r:windowClosed":1,"r:desktopTick":1,"r:clicked":1,"r:toggled":1,"r:editChanged":1,"r:rangeChanged":1,"r:comboChanged":1}
+var A32_THUNKS={}
+var A32_ARGS={"mmap":1,"sendto":1,"recvfrom":1,"poll_x":1}
+var A32_RET64={"strtoll":1,"atoll":1,"lseek64":1,"strtod":1,"atof":1}
+// Everything else that returns a 32-bit int is sign-extended; these return pointers or sizes.
+var A32_PTR={"malloc":1,"calloc":1,"realloc":1,"strdup":1,"fopen":1,"getenv":1,"strchr":1,"strrchr":1,"strstr":1,"strpbrk":1,"memcpy":1,"memmove":1,"memset":1,"dlsym":1,"dlopen":1,"opendir":1,"readdir":1,"realpath":1,"getcwd":1,"localtime_r":1,"mkdtemp":1,"strlen":1,"strcspn":1,"strspn":1,"fread":1,"fwrite":1,"mmap":1,"fgets":1,"dragon_alloc":1,"strerror":1,"sqlite3_column_text":1,"sqlite3_errmsg":1,"sqlite3_libversion":1,"sqlite3_column_name":1,"sqlite3_bind_parameter_name":1,"curl_easy_init":1,"curl_slist_append":1,"curl_easy_strerror":1,"cairo_create":1,"cairo_image_surface_create_from_png_stream":1,"cairo_image_surface_create_for_data":1,"cairo_image_surface_get_data":1,"FT_Get_Postscript_Name":1}
+func a32real(n) {
+    if n==9 {return 4}
+    if n==10 {return 8}
+    if n==11 {return 2}
+    return null
+}
+func a32enc(v) {
+    v=v & 0xffffffff
+    var r=0
+    while r<16 {
+        var rot=(v<<(2*r)) | (v>>(32-2*r))
+        if r==0 {rot=v}
+        rot=rot & 0xffffffff
+        if rot<256 {return (r<<8) | rot}
+        r=r+1
+    }
+    return -1
+}
+func a32mov(rd,v,cond) {
+    v=v & 0xffffffff
+    var c=cond<<28
+    var e=a32enc(v)
+    if e>=0 {x32(c+0x03a00000+(rd<<12)+e) return null}
+    e=a32enc(0xffffffff-v)
+    if e>=0 {x32(c+0x03e00000+(rd<<12)+e) return null}
+    x32(c+0x03000000+(((v & 0xffff)>>12)<<16)+(rd<<12)+(v & 4095))
+    if v>65535 {
+        var hi=v>>16
+        x32(c+0x03400000+((hi>>12)<<16)+(rd<<12)+(hi & 4095))
+    }
+}
+// Data-processing with an immediate, or through ip when it does not encode.
+func a32dpi(op,s,rd,rn,v,cond) {
+    var e=a32enc(v)
+    var c=cond<<28
+    if e>=0 {x32(c+0x02000000+(op<<21)+(s<<20)+(rn<<16)+(rd<<12)+e) return null}
+    a32mov(12,v,cond)
+    x32(c+(op<<21)+(s<<20)+(rn<<16)+(rd<<12)+12)
+}
+func a32dpr(op,s,rd,rn,rm,cond) {x32((cond<<28)+(op<<21)+(s<<20)+(rn<<16)+(rd<<12)+rm)}
+func a32movr(rd,rm) {if rd!=rm {a32dpr(13,0,rd,0,rm,14)}}
+// Word and pair loads and stores. Offsets that do not encode are formed in ip.
+func a32word(load,byte,rt,rn,off) {
+    var op=0x05000000
+    if load {op=op+0x00100000}
+    if byte {op=op+0x00400000}
+    if off>=0 and off<4096 {x32(0xe0000000+op+0x00800000+(rn<<16)+(rt<<12)+off) return null}
+    if off<0 and off>-4096 {x32(0xe0000000+op+(rn<<16)+(rt<<12)+(0-off)) return null}
+    a32dpi(4,0,12,rn,off,14)
+    x32(0xe0000000+op+0x00800000+(12<<16)+(rt<<12))
+}
+func a32pair(load,rt,rn,off) {
+    var base=0xe1c000f0
+    if load {base=0xe1c000d0}
+    if off>=0 and off<256 {x32(base+(rn<<16)+(rt<<12)+((off>>4)<<8)+(off & 15)) return null}
+    if off<0 and off>-256 {
+        var m=0-off
+        x32(base-0x00800000+(rn<<16)+(rt<<12)+((m>>4)<<8)+(m & 15)) return null
+    }
+    a32dpi(4,0,12,rn,off,14)
+    x32(base+(12<<16)+(rt<<12))
+}
+func a32ld(n,rt) {
+    var r=a32real(n)
+    if r!=null {
+        if r!=rt {a32movr(rt,r) a32movr(rt+1,r+1)}
+        return null
+    }
+    if n<0 or n>7 {raise "ARM32 has no register for AArch64 n"+str(n)}
+    a32pair(True,rt,13,8*n)
+}
+func a32st(n,rt) {
+    var r=a32real(n)
+    if r!=null {
+        if r!=rt {a32movr(r,rt) a32movr(r+1,rt+1)}
+        return null
+    }
+    if n<0 or n>7 {raise "ARM32 has no register for AArch64 n"+str(n)}
+    a32pair(False,rt,13,8*n)
+}
+func t32_amov(dst,src) {
+    if dst==src {return null}
+    var d=a32real(dst)
+    if d!=null {a32ld(src,d) return null}
+    var s=a32real(src)
+    if s!=null {a32st(dst,s) return null}
+    a32ld(src,6) a32st(dst,6)
+}
+func t32_aim(reg,value) {
+    var lo=value & 0xffffffff
+    var hi=(value>>32) & 0xffffffff
+    var r=a32real(reg)
+    var t=r
+    if r==null {t=6}
+    a32mov(t,lo,14) a32mov(t+1,hi,14)
+    if r==null {a32st(reg,6)}
+}
+// ip = address of label s, resolved by afix. Three words: movw, movt, add pc.
+func a32addr(rd,s) {
+    X_FIX.push([len(X_B),s,"a32pc"])
+    x32(0xe3000000+(rd<<12)) x32(0xe3400000+(rd<<12)) x32(0xe08f0000+(rd<<12)+rd)
+}
+func t32_aptr(reg,s) {
+    var r=a32real(reg)
+    var t=r
+    if r==null {t=6}
+    a32addr(t,s) a32mov(t+1,0,14)
+    if r==null {a32st(reg,6)}
+}
+// A register pair value holding a base address: returns the real register with the low word.
+func a32base(n) {
+    if n==29 {return 11}
+    if n==31 {return 13}
+    var r=a32real(n)
+    if r!=null {return r}
+    a32word(True,False,12,13,8*n)
+    return 12
+}
+func t32_adisplace(dst,base,delta) {
+    if dst==31 and base==31 {
+        if delta<0 {a32dpi(2,0,13,13,0-delta,14)} else {a32dpi(4,0,13,13,delta,14)}
+        return null
+    }
+    var b=a32base(base)
+    var r=a32real(dst)
+    var t=r
+    if r==null {t=6}
+    if delta<0 {a32dpi(2,0,t,b,0-delta,14)} else {a32dpi(4,0,t,b,delta,14)}
+    a32mov(t+1,0,14)
+    if r==null {a32st(dst,6)}
+}
+func t32_amemoff(loadOp,reg,base,d) {
+    var b=a32base(base)
+    var r=a32real(reg)
+    if r==null {
+        if loadOp {a32pair(True,6,b,d) a32st(reg,6)} else {a32ld(reg,6) a32pair(False,6,b,d)}
+        return null
+    }
+    a32pair(loadOp,r,b,d)
+}
+// reg is the AArch64 number already mapped through A_REG. d<0 is a frame slot, d>=0 a global slot.
+func t32_amem(op,reg,d) {
+    var r=A_REG[reg]
+    var base=11
+    if d>=0 {
+        a32addr(12,"g"+str(d))
+        base=12 d=0
+    }
+    if op==137 and r<=5 {
+        // Reading an incoming argument word: the caller's outgoing area above the saved registers.
+        a32pair(True,6,11,40+8*r) a32pair(False,6,base,d)
+        return null
+    }
+    if op==141 {
+        var t=a32real(r)
+        var tt=t
+        if tt==null {tt=6}
+        if d<0 {a32dpi(2,0,tt,base,0-d,14)} else {a32dpi(4,0,tt,base,d,14)}
+        a32mov(tt+1,0,14)
+        if t==null {a32st(r,6)}
+        return null
+    }
+    if op==59 {
+        a32pair(True,8,base,d)
+        A32_CMP=[["r",r],["t",8]]
+        return null
+    }
+    if op==255 {
+        a32pair(True,6,base,d)
+        a32dpi(4,1,6,6,1,14) a32dpi(5,0,7,7,0,14)
+        a32pair(False,6,base,d)
+        return null
+    }
+    var rg=a32real(r)
+    if rg==null {
+        if op==139 {a32pair(True,6,base,d) a32st(r,6)} else {a32ld(r,6) a32pair(False,6,base,d)}
+        return null
+    }
+    a32pair(op==139,rg,base,d)
+}
+// Branches. Conditions use the ARM numbering shared with AArch64.
+func a32branch(cond,link,s) {
+    X_FIX.push([len(X_B),s,"a32b"])
+    var op=0x0a000000
+    if link {op=0x0b000000}
+    x32((cond<<28)+op)
+}
+func t32_abranch(op,s) {a32branch(14,op==0x94000000,s)}
+// A compare is recorded and emitted at its branch, where the condition decides the sequence.
+func a32cmp(a,b) {A32_CMP=[a,b]}
+func a32operand(desc,tmp) {
+    if desc[0]=="t" {return desc[1]}
+    var r=a32real(desc[1])
+    if r!=null {return r}
+    a32ld(desc[1],tmp)
+    return tmp
+}
+// Emit flags for the recorded compare and return the condition to test. Swaps turn > and <= into < and >=.
+func a32flags(cc) {
+    var c=A32_CMP
+    if c==null {raise "ARM32 condition without a compare"}
+    var a=c[0] var b=c[1]
+    if a[0]=="flags" {return cc}
+    if a[0]=="tst" {
+        a32dpi(8,1,0,a32operand(["r",a[1]],6),b[1],14)
+        return cc
+    }
+    if a[0]=="w" {
+        a32dpi(10,1,0,a32operand(["r",a[1]],6),0,14)
+        return cc
+    }
+    if b[0]=="i" {
+        var ar=a32operand(a,6)
+        if b[1]==0 and (cc==0 or cc==1) {
+            a32dpr(12,1,12,ar,ar+1,14)
+            return cc
+        }
+        a32mov(8,b[1] & 0xffffffff,14) a32mov(9,(b[1]>>32) & 0xffffffff,14)
+        b=["t",8]
+    }
+    if cc==0 or cc==1 {
+        var xa=a32operand(a,6) var ya=a32operand(b,8)
+        a32dpr(10,1,0,xa+1,ya+1,14)
+        a32dpr(10,1,0,xa,ya,0)
+        return cc
+    }
+    var swap=cc==12 or cc==13 or cc==8 or cc==9
+    var p=a32operand(a,6) var q=a32operand(b,8)
+    if swap {
+        var tmp=p p=q q=tmp
+    }
+    a32dpr(10,1,0,p,q,14)
+    a32dpr(6,1,12,p+1,q+1,14)
+    if cc==12 {return 11}
+    if cc==13 {return 10}
+    if cc==8 {return 3}
+    if cc==9 {return 2}
+    return cc
+}
+func t32_acond(cond,s) {
+    var cc=a32flags(cond)
+    a32branch(cc,False,s)
+}
+func t32_acset(cc) {
+    var c=a32flags(cc)
+    a32mov(4,0,14) a32mov(4,1,c) a32mov(5,0,14)
+}
+func t32_acmp(reg) {A32_CMP=[["r",9],["r",reg]]}
+func t32_afix(f,v) {
+    var at=f[0]
+    if f[2]=="a32b" {
+        var d=v-(at+8)
+        if 0!=(d & 3) or d< -33554432 or d>=33554432 {raise "ARM32 branch out of range "+f[1]}
+        xp(at,xr(at)+((d>>2) & 0xffffff))
+        return null
+    }
+    var off=v-(at+16)
+    xp(at,xr(at)+(((off & 0xffff)>>12)<<16)+(off & 4095))
+    var hi=(off>>16) & 0xffff
+    xp(at+4,xr(at+4)+((hi>>12)<<16)+(hi & 4095))
+}
+func t32_apro() {
+    a32dpi(2,0,13,13,4,14)
+    x32(0xe92d4ff0)
+    a32movr(11,13)
+    var i=len(X_B) x32(0) x32(0) x32(0)
+    return i
+}
+func t32_aend(i,size) {
+    var total=size+64
+    xp(i,0xe3000000+(12<<12)+(((total & 0xffff)>>12)<<16)+(total & 4095))
+    var hi=(total>>16) & 0xffff
+    xp(i+4,0xe3400000+(12<<12)+((hi>>12)<<16)+(hi & 4095))
+    xp(i+8,0xe04dd00c)
+    aim(9,0) areturn()
+    A32_EXPORT=False
+}
+func t32_areturn() {
+    if not A32_EXPORT {a32pair(False,4,11,40)}
+    a32movr(0,4) a32movr(1,5) a32movr(13,11)
+    x32(0xe8bd4ff0) a32dpi(4,0,13,13,4,14) x32(0xe12fff1e)
+}
+var A32_STACK={"mmap":2,"sendto":2,"recvfrom":2,"select":1,"setsockopt":1,"getsockopt":1,"sqlite3_prepare_v2":1,"sqlite3_bind_text":1,"sqlite3_bind_blob":1,"sqlite3_exec":1,"regexec":1,"curl_ws_recv":1,"curl_ws_send":2,"FT_New_Memory_Face":1,"EVP_CipherInit_ex":2,"EVP_CipherUpdate":1,"EVP_Digest":2,"HMAC":3,"PKCS5_PBKDF2_HMAC":4,"xmlReaderForMemory":1,"gtk_box_pack_start":1,"g_signal_connect_data":2}
+var A32_MATH1={"sin":1,"cos":1,"tan":1,"asin":1,"acos":1,"atan":1,"sinh":1,"cosh":1,"tanh":1,"exp":1,"log":1,"log10":1,"log2":1,"sqrt":1,"fabs":1,"floor":1,"ceil":1,"round":1,"trunc":1,"cbrt":1}
+var A32_MATH2={"atan2":1,"pow":1,"fmod":1,"hypot":1}
+func t32_asystem(name) {
+    X_EXT["!"+name]=1
+    var math=A32_MATH1[name]!=null or A32_MATH2[name]!=null
+    var stack=A32_STACK[name]
+    if stack==null {stack=0}
+    var K=0
+    if name=="snprintf" {K=8}
+    elif stack>0 {K=((stack*4)+7) & -8}
+    if math {
+        x32(0xec510b10)
+        if A32_MATH2[name]!=null {x32(0xec532b11)}
+    } else {
+        a32word(True,False,0,13,0) a32word(True,False,1,13,8)
+        a32word(True,False,2,13,16) a32word(True,False,3,13,24)
+        if name=="printf" {a32pair(True,2,13,8)}
+        if name=="dprintf" {a32pair(True,2,13,16)}
+        if name=="sqlite3_bind_double" {x32(0xec532b10)}
+    }
+    if K>0 {
+        a32dpi(2,0,13,13,K,14)
+        if name=="snprintf" {a32pair(True,6,13,K+24) a32pair(False,6,13,0)}
+        else {
+            var i=0
+            while i<stack {a32word(True,False,12,13,K+32+8*i) a32word(False,False,12,13,4*i) i=i+1}
+        }
+    }
+    a32addr(12,"!"+name)
+    a32word(True,False,12,12,0)
+    x32(0xe12fff3c)
+    if K>0 {a32dpi(4,0,13,13,K,14)}
+    if math or name=="strtod" or name=="atof" or name=="sqlite3_column_double" {
+        x32(0xec410b10)
+        return null
+    }
+    a32movr(4,0)
+    if A32_RET64[name]!=null {a32movr(5,1)}
+    elif A32_PTR[name]!=null {a32mov(5,0,14)}
+    else {x32(0xe1a05fc0)}
+}
+func t32_aprint() {raise "ARM32 has no direct console path"}
+func t32_adecimal() {raise "ARM32 has no scalar decimal writer"}
+func t32_abinary(op) {
+    if A_TEST[op]!=null {
+        a32cmp(["r",9],["r",3])
+        acset(A_TEST[op])
+        return null
+    }
+    a32pair(True,6,13,24)
+    if op=="+" {x32(0xe0944006) x32(0xe0a55007) return null}
+    if op=="-" {x32(0xe0544006) x32(0xe0c55007) return null}
+    if op=="&" {x32(0xe0044006) x32(0xe0055007) return null}
+    if op=="|" {x32(0xe1844006) x32(0xe1855007) return null}
+    if op=="^" {x32(0xe0244006) x32(0xe0255007) return null}
+    if op=="*" {
+        x32(0xe0832694) x32(0xe0233794) x32(0xe0233695)
+        a32movr(4,2) a32movr(5,3)
+        return null
+    }
+    if op=="<<" {
+        a32dpi(0,0,6,6,63,14)
+        x32(0xe1a05615) x32(0xe246c020) x32(0xe1855c14)
+        x32(0xe266c020) x32(0xe1855c34) x32(0xe1a04614)
+        return null
+    }
+    if op==">>" {
+        a32dpi(0,0,6,6,63,14)
+        x32(0xe1a04634) x32(0xe266c020) x32(0xe1844c15) x32(0xe256c020)
+        x32(0x51844c55) x32(0xe1a05655)
+        return null
+    }
+    if op=="/" or op=="%" {a32divide(op=="%") return null}
+    raise "unknown ARM32 operator "+op
+}
+// Signed truncating division of r4:r5 by r6:r7, shift-and-subtract, 64 iterations.
+func a32divide(remainder) {
+    // r12 = quotient sign mask, lr = remainder sign mask
+    a32dpr(1,0,12,5,7,14) x32(0xe1a0cfcc) x32(0xe1a0efc5)
+    // |N| in r4:r5 and |D| in r6:r7
+    x32(0xe1a02fc5) a32dpr(1,0,4,4,2,14) a32dpr(1,0,5,5,2,14) a32dpr(2,1,4,4,2,14) a32dpr(6,0,5,5,2,14)
+    x32(0xe1a03fc7) a32dpr(1,0,6,6,3,14) a32dpr(1,0,7,7,3,14) a32dpr(2,1,6,6,3,14) a32dpr(6,0,7,7,3,14)
+    a32mov(8,0,14) a32mov(9,0,14) a32mov(10,64,14)
+    var loop=xlabel()
+    xmark(loop)
+    a32dpr(4,1,4,4,4,14) a32dpr(5,1,5,5,5,14) a32dpr(5,1,8,8,8,14) a32dpr(5,0,9,9,9,14)
+    a32dpr(2,1,2,8,6,14) a32dpr(6,1,3,9,7,14)
+    a32dpr(13,0,8,0,2,2) a32dpr(13,0,9,0,3,2) a32dpi(12,0,4,4,1,2)
+    a32dpi(2,1,10,10,1,14)
+    a32branch(1,False,loop)
+    if remainder {
+        a32movr(4,8) a32movr(5,9) a32dpr(1,0,4,4,14,14) a32dpr(1,0,5,5,14,14) a32dpr(2,1,4,4,14,14) a32dpr(6,0,5,5,14,14)
+    } else {
+        a32dpr(1,0,4,4,12,14) a32dpr(1,0,5,5,12,14) a32dpr(2,1,4,4,12,14) a32dpr(6,0,5,5,12,14)
+    }
+}
+func a32op(name) {
+    // Single-condition tests set the flags at once, because the branch can follow other loads.
+    if name=="test" {a32dpr(12,1,12,4,5,14) A32_CMP=[["flags"],["flags"]] return null}
+    if name=="test32" {a32dpi(10,1,0,4,0,14) A32_CMP=[["flags"],["flags"]] return null}
+    if name=="testOdd" {a32dpi(8,1,0,4,1,14) A32_CMP=[["flags"],["flags"]] return null}
+    if name=="testBits" {a32dpi(8,1,0,4,7,14) A32_CMP=[["flags"],["flags"]] return null}
+    if name=="testDouble" {
+        a32pair(True,8,4,0)
+        a32dpi(2,1,12,8,3,14) a32dpr(12,1,12,12,9,14)
+        A32_CMP=[["flags"],["flags"]]
+        return null
+    }
+    if name=="arg0" {a32st(0,4) return null}
+    if name=="arg1" {a32st(1,4) return null}
+    if name=="arg2" {a32st(2,4) return null}
+    if name=="arg3" {a32st(3,4) return null}
+    if name=="arg4" {a32st(4,4) return null}
+    if name=="arg5" {a32st(5,4) return null}
+    if name=="from4" {a32ld(4,4) return null}
+    if name=="from0" {a32ld(0,4) return null}
+    if name=="clear0" {aim(0,0) return null}
+    if name=="clear1" {aim(1,0) return null}
+    if name=="clear2" {aim(2,0) return null}
+    if name=="clear" {a32mov(4,0,14) a32mov(5,0,14) return null}
+    if name=="frame0" {adisplace(0,29,0) return null}
+    if name=="frame" {adisplace(9,29,0) return null}
+    if name=="eqzero" {
+        x32(0xe194c005)
+        a32mov(4,0,14) a32mov(4,1,0) a32mov(5,0,14)
+        return null
+    }
+    if name=="booltag" {
+        a32dpi(0,0,4,4,1,14) x32(0xe1a04104) a32dpi(4,0,4,4,2,14) a32mov(5,0,14)
+        return null
+    }
+    if name=="neg" {a32dpi(3,1,4,4,0,14) a32dpi(7,0,5,5,0,14) return null}
+    if name=="load" {a32pair(True,4,4,0) return null}
+    if name=="octet" {a32word(True,True,4,4,0) a32mov(5,0,14) return null}
+    if name=="u32" {a32word(True,False,4,4,0) a32mov(5,0,14) return null}
+    if name=="signed32" {a32word(True,False,4,4,0) x32(0xe1a05fc4) return null}
+    if name=="store" {a32word(True,False,12,13,24) a32pair(False,4,12,0) return null}
+    if name=="store32" {a32word(True,False,12,13,24) a32word(False,False,4,12,0) return null}
+    if name=="poke" {a32word(True,False,12,13,24) a32word(False,True,4,12,0) return null}
+    if name=="zeroExtend" {a32mov(5,0,14) return null}
+    if name=="bool8" {a32dpi(0,0,4,4,255,14) a32mov(5,0,14) return null}
+    if name=="cindirect" {
+        a32word(True,False,0,13,0) a32word(True,False,1,13,8)
+        a32word(True,False,2,13,16) a32word(True,False,3,13,24)
+        x32(0xe12fff34) a32movr(4,0) a32mov(5,0,14) return null
+    }
+    if name=="indirect" {x32(0xe12fff34) a32pair(True,4,13,0) return null}
+    if name=="return" {areturn() return null}
+    if name=="nullleaf" {aim(0,0) x32(0xe12fff1e) return null}
+    if name=="leaf" {x32(0xe12fff1e) return null}
+    if name=="trap" {x32(0xe7f000f0) return null}
+    if name=="start" {
+        a32movr(6,13)
+        a32dpi(2,0,13,13,64,14) a32dpi(0,0,13,13,0xfffffff8,14)
+        a32mov(11,0,14)
+        a32word(True,False,4,6,0) a32mov(5,0,14) a32st(0,4)
+        a32dpi(4,0,4,6,4,14) a32st(1,4)
+        return null
+    }
+    if name=="stack2" {a32movr(4,6) a32mov(5,0,14) a32st(2,4) return null}
+    if name=="empty" {aim(0,0) aim(1,0) aim(2,0) return null}
+    if name=="double0" {x32(0xec454b10) return null}
+    if name=="double1" {x32(0xec454b11) return null}
+    if name=="bits" {x32(0xec554b10) return null}
+    if name=="dadd" {x32(0xee300b01) return null}
+    if name=="dsub" {x32(0xee300b41) return null}
+    if name=="dmul" {x32(0xee200b01) return null}
+    if name=="ddiv" {x32(0xee800b01) return null}
+    if name=="dlt" {
+        x32(0xeeb40bc1) x32(0xeef1fa10)
+        a32mov(4,0,14) a32mov(4,1,4) a32mov(5,0,14)
+        return null
+    }
+    if name=="deq" {
+        x32(0xeeb40b41) x32(0xeef1fa10)
+        a32mov(4,0,14) a32mov(4,1,0) a32mov(5,0,14)
+        return null
+    }
+    if name=="dzero" {a32mov(6,0,14) a32mov(7,0,14) x32(0xec476b10) return null}
+    if name=="i2d" {
+        x32(0xee005a10) x32(0xeeb80bc0)
+        a32mov(6,0,14) a32mov(7,0x41f00000,14) x32(0xec476b11) x32(0xee200b01)
+        x32(0xee014a10) x32(0xeeb81b41) x32(0xee300b01)
+        x32(0xec554b10)
+        return null
+    }
+    if name=="d2i" {a32d2i() return null}
+    if name=="counterCmp" {A32_CMP=[["r",8],["r",5]] return null}
+    if name=="counterNext" {a32dpi(4,0,8,8,2,14) A32_CMP=[["r",8],["r",5]] return null}
+    if name=="decimalArg" {a32st(3,4) return null}
+    raise "missing ARM32 instruction selection "+name
+}
+// Truncating double to int64 as on x86-64: out-of-range and NaN give INT64_MIN.
+func a32d2i() {
+    // r4:r5 holds the double bits. Truncate toward zero; overflow, infinity and NaN give INT64_MIN.
+    var done=xlabel() var big=xlabel() var zero=xlabel() var left=xlabel() var apply=xlabel()
+    x32(0xe1a06085) x32(0xe1a06aa6)
+    a32dpi(2,1,6,6,1023,14)
+    a32branch(4,False,zero)
+    a32dpi(10,1,0,6,63,14)
+    a32branch(10,False,big)
+    a32dpi(0,0,7,5,0x000fffff,14) a32dpi(12,0,7,7,0x00100000,14)
+    a32movr(8,4) a32movr(9,7)
+    a32dpi(10,1,0,6,52,14)
+    a32branch(12,False,left)
+    a32dpi(3,0,12,6,52,14)
+    a32dpi(3,0,2,12,32,14) a32dpi(2,0,3,12,32,14)
+    x32(0xe1a08c38) x32(0xe1888219) x32(0xe1888339) x32(0xe1a09c39)
+    a32branch(14,False,apply)
+    xmark(left)
+    a32dpi(2,0,12,6,52,14) a32dpi(3,0,2,12,32,14)
+    x32(0xe1a09c19) x32(0xe1899238) x32(0xe1a08c18)
+    xmark(apply)
+    x32(0xe1a02fc5)
+    a32dpr(1,0,8,8,2,14) a32dpr(1,0,9,9,2,14) a32dpr(2,1,8,8,2,14) a32dpr(6,0,9,9,2,14)
+    a32movr(4,8) a32movr(5,9)
+    a32branch(14,False,done)
+    xmark(zero)
+    a32mov(4,0,14) a32mov(5,0,14)
+    a32branch(14,False,done)
+    xmark(big)
+    a32mov(4,0,14) a32mov(5,0x80000000,14)
+    xmark(done)
+}
+func a32dbits(index) {
+    if index==0 {x32(0xec554b10)} else {x32(0xec554b11)}
+}
+
+func a32thunks() {
+    for sym in A32_THUNKS.keys() {
+        xpad(4)
+        xmark("cb:"+sym)
+        a32dpi(2,0,13,13,4,14) x32(0xe92d4ff0)
+        a32dpi(2,0,13,13,64,14)
+        a32mov(6,0,14)
+        var i=0
+        while i<4 {a32word(False,False,i,13,8*i) a32word(False,False,6,13,8*i+4) i=i+1}
+        a32branch(14,True,sym)
+        a32word(True,False,0,13,0)
+        a32dpi(4,0,13,13,64,14)
+        x32(0xe8bd4ff0) a32dpi(4,0,13,13,4,14) x32(0xe12fff1e)
+    }
+}
+
+// Exported functions are called with the C convention: r0..r3 and then the stack, 64-bit values in even pairs.
+var A32_EXPORT=False
+var A32_GI=0
+var A32_SPILL=0
+func a32entry() {A32_EXPORT=True A32_GI=0 A32_SPILL=0}
+func a32incoming(dest,t) {
+    if t=="F" or t=="I" {
+        if (A32_GI & 1)==1 {A32_GI=A32_GI+1}
+        if A32_GI<4 {
+            a32pair(False,A32_GI,11,dest)
+            A32_GI=A32_GI+2
+        } else {
+            A32_SPILL=(A32_SPILL+7) & -8
+            a32pair(True,6,11,40+A32_SPILL) a32pair(False,6,11,dest)
+            A32_SPILL=A32_SPILL+8
+        }
+        return null
+    }
+    if A32_GI<4 {
+        a32word(False,False,A32_GI,11,dest)
+        A32_GI=A32_GI+1
+    } else {
+        a32word(True,False,6,11,40+A32_SPILL) a32word(False,False,6,11,dest)
+        A32_SPILL=A32_SPILL+4
+    }
+    a32mov(6,0,14) a32word(False,False,6,11,dest+4)
+}
+
+
+// AAPCS32 base PCS (Android armeabi-v7a and Linux armel). The runtime
+// packs r0-r3 followed by stack words; doubles/int64 are even-aligned.
+// r8 holds the buffer and survives an AAPCS call, including Thumb callees.
+func a32foreign(at) {
+    mget(at+8) a32movr(8,4)
+    mget(at) a32movr(12,4)
+    a32dpi(2,0,13,13,112,14)
+    var i=0
+    while i<28 {
+        a32word(True,False,6,8,16+i*4)
+        a32word(False,False,6,13,i*4)
+        i=i+1
+    }
+    i=0
+    while i<4 {a32word(True,False,i,8,i*4) i=i+1}
+    x32(0xe12fff3c) // blx ip
+    a32dpi(4,0,13,13,112,14)
+    a32word(False,False,0,8,256) a32word(False,False,1,8,260)
+    a32word(False,False,0,8,264) a32word(False,False,1,8,268)
+    mnum(0)
+}
+
+
+// The Cairo intrinsics take one or two leading C pointers, then doubles.
+// In base AAPCS32 the first double always occupies r2:r3; the rest spill.
+func a32cairo(name,at,pointers,total) {
+    X_EXT["!"+name]=1
+    var extra=(total-pointers-1)*8
+    if extra>0 {a32dpi(2,0,13,13,extra,14)}
+    var i=pointers+1
+    while i<total {
+        mget(at+i*8)
+        a32pair(False,4,13,(i-pointers-1)*8)
+        i=i+1
+    }
+    mget(at+pointers*8) a32movr(2,4) a32movr(3,5)
+    mget(at) a32movr(0,4)
+    if pointers==2 {mget(at+8) a32movr(1,4)}
+    a32addr(12,"!"+name) a32word(True,False,12,12,0)
+    x32(0xe12fff3c)
+    if extra>0 {a32dpi(4,0,13,13,extra,14)}
+    a32movr(4,0) a32mov(5,0,14)
+}

@@ -1,0 +1,945 @@
+// Platform renderers are editable source from the original Dragon kit.
+// The product of this step contains compiled Dragon code and host sources.
+var P_RELEASE=False
+var P_FORCE=False
+var P_WATCH=False
+var P_SIM=False
+var P_QEMU=False
+var P_INIT=False
+// Where Dragon keeps each platform's project inside the app folder: android/ (package.json "androidDir"),
+// ios/ and windows/ (the "dir" of the "ios" / "windows" object).
+func projectDefaultDir(meta,platform) {
+    var sub=null
+    if platform=="android" {sub=meta.get("androidDir",null)}
+    elif typeof(meta.get(platform,null))=="map" {sub=meta.get(platform,{}).get("dir",null)}
+    if typeof(sub)=="string" and len(sub)>0 and not sub.starts_with("/") and not sub.contains("..") and not sub.contains(":") {return sub}
+    return platform
+}
+// A project that already has its own Gradle/Xcode/.NET files (made by an earlier Dragon or by hand) is kept as it
+// is: only the native library and the assets are refreshed, unless --force asks for the host files to be written
+// again. A project that Direct wrote itself carries a .dragon-direct marker and is regenerated as before, so
+// plugin and permission changes still arrive.
+func projectExists(host,out) {
+    if P_FORCE or file.exists(ca_join(out,".dragon-direct")) {return False}
+    if host=="android" {return file.exists(ca_join(out,"app/build.gradle.kts"))}
+    if host=="ios" {return file.exists(ca_join(out,"project.yml"))}
+    if host=="windows" and file.is_dir(out) {
+        for item in os.listdir(out) {if item.ends_with(".csproj") {return True}}
+    }
+    return False
+}
+var P_RUN=False
+// An Android application id: reverse-DNS segments of letters, digits and underscores, none starting with a digit.
+func androidId(text) {
+    if typeof(text)!="string" or not text.contains(".") {return null}
+    for seg in text.split(".") {
+        if len(seg)==0 {return null}
+        var first=True
+        for b in bytes(seg) {
+            var letter=b>=65 and b<=90 or b>=97 and b<=122 or b==95
+            if not (letter or (b>=48 and b<=57 and not first)) {return null}
+            first=False
+        }
+    }
+    return text
+}
+func shellQuote(s) {return "\""+s+"\""}
+// Gradle release the Android plugin in app/hosts/android needs
+var ANDROID_GRADLE="8.11.1"
+
+// The Android SDK: ANDROID_HOME, else the folder Android Studio installs it in.
+func androidSdk() {
+    var places=[os.getenv("ANDROID_HOME"),os.getenv("ANDROID_SDK_ROOT")]
+    var local=os.getenv("LOCALAPPDATA")
+    if local!=null {places.push(ca_join(local,"Android/Sdk"))}
+    var user=os.getenv("HOME")
+    if user!=null {places.push(ca_join(user,"Android/Sdk")) places.push(ca_join(user,"Library/Android/sdk"))}
+    for place in places {
+        if place!=null and place!="" and file.is_dir(ca_join(place,"platforms")) {return place.split("\\").join("/")}
+    }
+    return null
+}
+
+// What Gradle needs in a new project: its wrapper, and local.properties naming the SDK.
+func androidPrepare(home,out) {
+    if not file.exists(ca_join(out,"gradlew")) {projectCopy(ca_join(home,"app/gradle-wrapper"),out,null,0)}
+    var sdk=androidSdk()
+    var props=ca_join(out,"local.properties")
+    if sdk!=null and not file.exists(props) {projectWrite(props,bytes("sdk.dir="+sdk+"\n"))}
+}
+
+// Lets Gradle and adb run from a plain shell: finds Android Studio's Java and the SDK's tools.
+func androidEnvironment() {
+    var win=os.name()=="windows"
+    var programs=os.getenv("ProgramFiles")
+    if os.getenv("JAVA_HOME")==null and programs!=null {
+        var jbr=ca_join(programs,"Android/Android Studio/jbr")
+        if file.is_dir(jbr) {os.setenv("JAVA_HOME",jbr)}
+    }
+    if os.getenv("JAVA_HOME")==null and os.name()=="macos" {
+        var studio="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+        if file.is_dir(studio) {os.setenv("JAVA_HOME",studio)}
+    }
+    var sdk=androidSdk()
+    var path=os.getenv("PATH")
+    if sdk!=null and path!=null {
+        var sep=":"
+        if win {sep=";"}
+        os.setenv("PATH",path+sep+ca_join(sdk,"platform-tools"))
+    }
+}
+
+// version code and name of an Android app, from "build" and "version" in package.json
+func androidVersion(meta) {
+    var code=meta.get("build",1)
+    if typeof(code)!="int" or code<1 or code>2100000000 {raise "package.json \"build\" must be a whole number from 1 to 2100000000"}
+    var name=""
+    for ch in str(meta.get("version","1.0")).split("") {
+        if "0123456789.+-_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(ch) {name=name+ch}
+    }
+    if name=="" {name="1.0"}
+    return [str(code),name]
+}
+
+func gradleRecent(text) {
+    var at=text.split("gradle-")
+    if len(at)<2 {return False}
+    var parts=at[len(at)-1].split("-")[0].split(".")
+    if len(parts)<2 {return False}
+    var major=parse_int(parts[0]) var minor=parse_int(parts[1])
+    var patch=0
+    if len(parts)>2 {patch=parse_int(parts[2])}
+    return major==8 and (minor>11 or minor==11 and patch>=1)
+}
+
+// a wrapper left by an earlier build may be too old for the Android plugin
+func gradleUpgradeWrapper() {
+    var path="gradle/wrapper/gradle-wrapper.properties"
+    if not file.exists(path) {return null}
+    var lines=file.read_all(path).split("\n")
+    var changed=False
+    var i=0
+    while i<len(lines) {
+        if lines[i].starts_with("distributionUrl=") and not gradleRecent(lines[i]) {
+            lines[i]="distributionUrl=https\\://services.gradle.org/distributions/gradle-"+ANDROID_GRADLE+"-bin.zip"
+            changed=True
+        }
+        i=i+1
+    }
+    if changed {
+        file.write(path,lines.join("\n"))
+        showln("Gradle wrapper updated to "+ANDROID_GRADLE)
+    }
+}
+
+// Makes the wrapper in an empty folder, so that an older system Gradle never has to read the project.
+func gradleMakeWrapper(abs) {
+    var work=os.private_dir()
+    var back=os.cwd()
+    os.chdir(work)
+    file.write("settings.gradle.kts","")
+    var ok=os.system("gradle wrapper --gradle-version "+ANDROID_GRADLE)==0
+    os.chdir(back)
+    var made=[]
+    for name in ["gradlew","gradlew.bat","gradle/wrapper/gradle-wrapper.jar","gradle/wrapper/gradle-wrapper.properties"] {
+        var from=ca_join(work,name)
+        if ok and file.exists(from) {projectWrite(ca_join(abs,name),file.read_bytes(from)) made.push(name)}
+        if file.exists(from) {file.delete(from)}
+    }
+    return len(made)>0
+}
+
+// Builds the generated project with Gradle: use the project's wrapper, else create
+// one with a system `gradle`, else run `gradle` directly. With P_RUN, installs the APK with adb and starts it.
+func androidGradle(out,pkg) {
+    androidEnvironment()
+    var win=os.name()=="windows"
+    var abs=os.realpath(out)
+    var quiet=" >/dev/null 2>&1"
+    if win {quiet=" >NUL 2>&1"}
+    var haveGradle=os.system("gradle -v"+quiet)==0
+    var wrapper="gradlew"
+    if win {wrapper="gradlew.bat"}
+    var start=os.cwd()
+    os.chdir(abs)
+    var cmd=""
+    if file.exists(wrapper) {
+        cmd="gradlew.bat"
+        if not win {cmd="sh gradlew"}
+    } elif haveGradle {
+        showln("No Gradle wrapper yet -- generating one with your system `gradle`...")
+        if gradleMakeWrapper(abs) and file.exists(wrapper) {
+            cmd="gradlew.bat"
+            if not win {cmd="sh gradlew"}
+        } else {cmd="gradle"}
+    } else {
+        os.chdir(start)
+        var why="no Gradle available: no wrapper in "+out+" and no working `gradle` on PATH. Install Gradle (and the Android SDK, with ANDROID_HOME set) and run this again, or open "+out+" in Android Studio."
+        if P_RUN {raise why}
+        showln("The project was written, but no APK was built: "+why)
+        return null
+    }
+    if file.exists(".dragon-direct") {gradleUpgradeWrapper()}
+    var task="assembleDebug"
+    var variant="debug"
+    if P_RELEASE {task="bundleRelease assembleRelease" variant="release"}
+    showln("Running "+cmd+" "+task+" ...")
+    var rc=os.system(cmd+" "+task)
+    os.chdir(start)
+    if rc!=0 {raise "Gradle build failed (see output above)"}
+    var dir=ca_join(abs,"app/build/outputs/apk/"+variant)
+    var apk=ca_join(dir,"app-"+variant+".apk")
+    if not file.exists(apk) {apk=ca_join(dir,"app-"+variant+"-unsigned.apk")}
+    if not file.exists(apk) {
+        showln("Gradle reported success but no APK was found. Look under: "+dir)
+        return null
+    }
+    showln("Built: "+apk)
+    var unsigned=apk.ends_with("-unsigned.apk")
+    if variant=="release" {
+        var bundle=ca_join(abs,"app/build/outputs/bundle/release/app-release.aab")
+        if file.exists(bundle) {
+            showln("Built: "+bundle)
+            if not unsigned {showln("Upload the .aab file to Google Play; the .apk is for installing directly.")}
+        }
+        if unsigned {
+            showln("This release build is unsigned. Run `dragon keystore`, fill in key.properties and build again.")
+        }
+    }
+    if P_RUN {androidInstall(abs,apk,pkg)}
+    return apk
+}
+func androidInstall(abs,apk,pkg) {
+    var list=ca_join(abs,"adb-devices.txt")
+    if os.system("adb devices > "+shellQuote(list))!=0 {raise "failed to launch adb (is it on your PATH?)"}
+    var serial=null
+    var wanted=os.getenv("ANDROID_SERIAL")     // the device chosen by the editor or the shell
+    var first=True
+    for line in file.read_all(list).split("\n") {
+        if first {first=False continue}
+        var t=line.trim()
+        if t.ends_with("device") and t.contains("\t") and serial==null and (wanted==null or wanted=="" or t.split("\t")[0]==wanted) {serial=t.split("\t")[0]}
+    }
+    file.delete(list)
+    if serial==null {raise "no connected device or running emulator found (`adb devices` shows none ready). Start an emulator or connect a device with USB debugging, then try again."}
+    showln("Installing on "+serial+"...")
+    if os.system("adb -s "+serial+" install -r "+shellQuote(apk))!=0 {raise "adb install failed (see output above)"}
+    var comp=pkg+"/"+pkg+".MainActivity"
+    showln("Launching "+comp+"...")
+    if os.system("adb -s "+serial+" shell am start -n "+comp)!=0 {raise "adb shell am start failed -- the app installed but did not launch"}
+    showln("Running on "+serial+".")
+}
+func projectWrite(out,blob) {
+    mc_mkdir(ca_parent(out))
+    if blob==null or not file.publish(out,blob,False) {raise "cannot publish "+out}
+}
+func projectCopy(src,out,substitutions,depth) {
+    if depth>32 {raise "project directory nesting too deep"}
+    if file.is_dir(src) {
+        mc_mkdir(out)
+        for item in os.listdir(src) {
+            projectCopy(ca_join(src,item),ca_join(out,item),substitutions,depth+1)
+        }
+    } elif substitutions==null or src.ends_with(".ttf") {
+        projectWrite(out,file.read_bytes(src))
+    } else {
+        if out.ends_with(".template") {out=out.substring(0,len(out)-9)}
+        var data=file.read_all(src)
+        if data==null {raise "missing host source "+src}
+        for k in substitutions.keys() {data=data.replace(k,substitutions[k])}
+        projectWrite(out,data)
+    }
+}
+func projectId(name) {
+    var id="Dragon"
+    for b in bytes(name) {
+        if b>=65 and b<=90 or b>=97 and b<=122 or b>=48 and b<=57 {id=id+chr(b)}
+    }
+    return id
+}
+var P_ABIS=null
+// ABIs from package.json "abis" that Direct can build: arm64-v8a, armeabi-v7a and x86_64. There is no 32-bit x86 backend.
+func androidAbis(meta) {
+    var listed=null
+    if meta!=null {listed=meta.get("abis",null)}
+    if listed==null or len(listed)==0 {return ["arm64-v8a","armeabi-v7a","x86_64"]}
+    var wanted=[]
+    for abi in listed {
+        if abi=="arm64-v8a" or abi=="x86_64" or abi=="armeabi-v7a" {wanted.push(abi)}
+        else {showln("Skipping ABI "+str(abi)+": Dragon has no 32-bit x86 backend (it builds arm64-v8a, armeabi-v7a and x86_64).")}
+    }
+    if len(wanted)==0 {raise "none of the ABIs in package.json can be built by Dragon (arm64-v8a, armeabi-v7a, x86_64)"}
+    return wanted
+}
+func projectEmit(home,ast,dir,out,meta) {
+    P_ABIS=null
+    if meta!=null {P_ABIS=meta.get("abis",null)}
+    var root=ca_join(home,"app/hosts")
+    var name=meta.get("name","App")
+    var id=projectId(name)
+    var pkg="org.dragonlang."+id.lower()
+    if ANDROID and androidId(meta.get("package",null))!=null {pkg=meta.get("package","")}
+    var title=""
+    for ch in name.split("") {
+        if not ["\\","\"","'","&","<",">","$","\n","\r","@"].contains(ch) {title=title+ch}
+    }
+    if title=="" {title=id}
+    var subs={"__DRAGON_APP_NAME__":title,"__DRAGON_ID__":id,"__DRAGON_PACKAGE__":pkg}
+    // "allowHttp": true in package.json lets an iOS app load plain http:// from any server.
+    subs["__DRAGON_ATS__"]=""
+    if meta.get("allowHttp",False)==True {subs["__DRAGON_ATS__"]="\n          NSAllowsArbitraryLoads: true"}
+    var header=file.read_all(ca_join(home,"app/app_header.h"))
+    var host=PLATFORM
+    var plugins=projectPlugins(meta,host,subs,dir)
+    var requirements={}
+    var font="Resources"
+    var assets="Resources/assets"
+    var slices=[]
+    // "ios": {"catalyst": true} in package.json also builds the app for macOS (Mac Catalyst).
+    var catalyst=PLATFORM=="ios" and meta.get("ios",{}).get("catalyst",False)==True
+    subs["__DRAGON_CATALYST__"]="NO"
+    if catalyst {subs["__DRAGON_CATALYST__"]="YES"}
+    if ANDROID {
+        font="app/src/main/assets/dragon_fonts" assets="app/src/main/assets"
+        var abiList=androidAbis(meta)
+        var quoted=[]
+        for abi in abiList {quoted.push("\""+abi+"\"")}
+        subs["__DRAGON_ABIS__"]=quoted.join(", ")
+        var version=androidVersion(meta)
+        subs["__DRAGON_VERSION_CODE__"]=version[0]
+        subs["__DRAGON_VERSION_NAME__"]=version[1]
+        var keyPath=ca_join(os.realpath(dir),"key.properties").split("\\").join("/")
+        subs["__DRAGON_KEY_PROPERTIES__"]=keyPath.split("$").join("\\$")
+        if P_RELEASE {
+            if pkg.starts_with("com.example.") {showln("Warning: Google Play rejects com.example ids. Set \"package\" in package.json before publishing.")}
+            var props=file.read_all(ca_join(dir,"key.properties"))
+            if props!=null and os.getenv("DRAGON_STORE_PASSWORD")==null {
+                for line in props.split("\n") {
+                    if line.trim()=="storePassword=" {raise "key.properties has no password: fill in storePassword, or set DRAGON_STORE_PASSWORD"}
+                }
+            }
+        }
+        for pair in [["arm64-v8a","android-arm64"],["armeabi-v7a","android-arm32"],["x86_64","android-x64"]] {
+            if abiList.contains(pair[0]) {slices.push([pair[1],"app/src/main/jniLibs/"+pair[0]+"/libdragon_lib.so"])}
+        }
+    } elif WIN {
+        font="Resources/Fonts"
+        slices=[["windows-x64","Native/dragon_lib.dll"]]
+    } elif PLATFORM=="ios" {
+        var base="Native/dragon_lib.xcframework/"
+        slices=[["ios-arm64",base+"ios-arm64/libdragon_lib.a"],["ios-arm64-sim",base+"ios-arm64_x86_64-simulator/libdragon_lib.a"]]
+        if P_SIM {slices=[slices[1]]}
+        if catalyst {slices.push(["maccatalyst-arm64",base+"ios-arm64_x86_64-maccatalyst/libdragon_lib.a"])}
+    } else {raise "no project host for "+host}
+    if not file.is_dir(ca_join(root,host)) {raise "missing platform host sources"}
+    var products=[]
+    var keep=projectExists(host,out)
+    for slice in slices {
+        selectTarget(slice[0])
+        SONAME=ca_base(slice[1])
+        mcompile(ast,True,False,False,home)
+        requirements[slice[0]]=projectLibraries(host)
+        // The simulator and Catalyst archives hold both Mac processor types.
+        var second=""
+        if slice[0]=="ios-arm64-sim" {second="ios-x86_64-sim"}
+        if slice[0]=="maccatalyst-arm64" {second="maccatalyst-x64"}
+        if second!="" {
+            var arm=X_B
+            selectTarget(second)
+            mcompile(ast,True,False,False,home)
+            requirements[second]=projectLibraries(host)
+            fatSimulator(arm,X_B)
+        }
+        products.push([slice[1],X_B])
+        if WIN and not keep {
+            M_DESKTOP=True
+            mcompile(ast,True,True,False,home)
+            requirements["windows-exe"]=projectLibraries(host)
+            products.push(["DragonDirect.exe",X_B])
+            M_DESKTOP=False
+        }
+    }
+    var ad=ca_join(dir,"assets")
+    if file.is_dir(ad) {
+        var canonical=os.realpath(ad)
+        mc_mkdir(out)
+        var destination=os.realpath(out)+"/"
+        if destination.starts_with(canonical+"/") {raise "project output inside assets"}
+        projectCopy(ad,ca_join(out,assets),null,0)
+    } else {mc_mkdir(ca_join(out,assets))}
+    if not keep {
+        projectVendor(dir,out,host,subs,requirements,plugins,home)
+        if host=="android" {projectPrune(out,requirements,plugins)}
+        projectCopy(ca_join(root,host),out,subs,0)
+        projectWrite(ca_join(out,"native-dependencies.json"),json.encode(requirements))
+        for destName in plugins.keys() {
+            var payload=file.read_bytes(plugins[destName])
+            projectWrite(ca_join(out,destName),payload)
+            if host=="windows" and destName.starts_with("Native/") and destName.ends_with(".dll") {
+                projectWrite(ca_join(out,ca_base(destName)),payload)
+            }
+        }
+        projectCopy(ca_join(root,"MaterialIcons-Regular.ttf"),ca_join(out,font+"/MaterialIcons-Regular.ttf"),null,0)
+        if host=="ios" {projectWrite(ca_join(out,"Sources/dragon_lib.h"),header)}
+        projectWrite(ca_join(out,".dragon-direct"),bytes("generated by Dragon: files here are rewritten on every build. Delete this file to keep them.\n"))
+    } else {
+        showln("Existing "+host+" project in "+out+" kept; updating its native library and assets only (--force rewrites the host files).")
+        if ANDROID and P_RELEASE {
+            var own=file.read_all(ca_join(out,"app/build.gradle.kts"))
+            if own!=null and not own.contains("targetSdk = 36") {showln("Warning: Google Play requires targetSdk 36; check "+out+"/app/build.gradle.kts")}
+        }
+    }
+    for prod in products {
+        var dest=ca_join(out,prod[0])
+        // These ABI headers are generated outputs, even for preserved hosts.
+        if host=="ios" {projectWrite(ca_join(ca_parent(dest),"Headers/dragon_lib.h"),header)}
+        projectWrite(dest,prod[1])
+        showln(dest)
+    }
+    if host=="ios" {
+        var fw=ca_join(out,"Native/dragon_lib.xcframework")
+        projectWrite(ca_join(out,"Sources/dragon_lib.h"),header)
+        var plist=file.read_all(ca_join(root,"ios/Native/dragon_lib.xcframework/Info.plist"))
+        // A simulator-only first build must not advertise a missing device
+        // archive. Preserve a previously built device slice when it exists.
+        if not file.exists(ca_join(fw,"ios-arm64/libdragon_lib.a")) {
+            var begin=plist.index_of("<dict>\n<key>LibraryIdentifier</key><string>ios-arm64</string>")
+            if begin<0 {raise "invalid iOS XCFramework template"}
+            var tail=plist.substring(begin,len(plist)).index_of("</dict>")
+            if tail<0 {raise "invalid iOS XCFramework template"}
+            var finish=begin+tail+len("</dict>")
+            plist=plist.substring(0,begin)+plist.substring(finish,len(plist))
+        }
+        if catalyst {
+            var entry="<dict>\n<key>LibraryIdentifier</key><string>ios-arm64_x86_64-maccatalyst</string>\n<key>LibraryPath</key><string>libdragon_lib.a</string>\n<key>HeadersPath</key><string>Headers</string>\n<key>SupportedArchitectures</key><array><string>arm64</string><string>x86_64</string></array>\n<key>SupportedPlatform</key><string>ios</string>\n<key>SupportedPlatformVariant</key><string>maccatalyst</string>\n</dict>\n"
+            var end=plist.index_of("</array>\n</dict></plist>")
+            if end<0 {raise "invalid iOS XCFramework template"}
+            plist=plist.substring(0,end)+entry+plist.substring(end,len(plist))
+        }
+        projectWrite(ca_join(fw,"Info.plist"),plist)
+    }
+    if ANDROID {androidPrepare(home,out)}
+    if P_INIT {
+        showln("Project inputs written to "+out+"/")
+        return null
+    }
+    if host=="android" {androidGradle(out,pkg)}
+    if host=="windows" {
+        var csproj=""
+        for item in os.listdir(out) {if item.ends_with(".csproj") {csproj=item}}
+        windowsDotnet(out,csproj,keep)
+    }
+}
+
+// The universal binary header is big endian, even on little endian hosts.
+// Both payloads are complete static archives with their own symbol indexes.
+func fatWord(value) {
+    for shift in [24,16,8,0] {X_B.push((value>>shift) & 255)}
+}
+func fatSimulator(arm,x64) {
+    var second=(4096+len(arm)+4095) & -4096
+    if second+len(x64)>4294967295 {raise "simulator archive too large"}
+    X_B=[]
+    fatWord(0xcafebabe) fatWord(2)
+    fatWord(0x100000c) fatWord(0) fatWord(4096) fatWord(len(arm)) fatWord(12)
+    fatWord(0x1000007) fatWord(3) fatWord(second) fatWord(len(x64)) fatWord(12)
+    xpad(4096) xbytes(arm) xpad(4096) xbytes(x64)
+}
+func mobileLibrary(ast,home,app,out) {
+    var name=ca_base(out) var dest=ca_parent(out)
+    if name.ends_with(".xcframework") {name=name.substring(0,len(name)-12)}
+    if name.ends_with(".so") {name=name.substring(0,len(name)-3)}
+    if name.ends_with(".a") {name=name.substring(0,len(name)-2)}
+    var stem=name
+    if not stem.starts_with("lib") {stem="lib"+stem}
+    if name=="" {raise "provide a library stem after -o"}
+    for b in bytes(name) {
+        if not (lx_isalpha(b) or lx_isdigit(b) or b==95 or b==45) {raise "invalid library stem"}
+    }
+    var header=null
+    if app {header=file.read_all(ca_join(home,"app/app_header.h"))}
+    else {header=cn_header(ast,name)}
+    if ANDROID {
+        SONAME=stem+".so"
+        var images=[]
+        var wanted=androidAbis({"abis":P_ABIS})
+        for pair in [["android-arm64","arm64-v8a"],["android-arm32","armeabi-v7a"],["android-x64","x86_64"]] {
+            if not wanted.contains(pair[1]) {continue}
+            selectTarget(pair[0])
+            mcompile(ast,app,False,not app,home)
+            images.push([ca_join(dest,"jniLibs/"+pair[1]+"/"+SONAME),X_B])
+        }
+        for item in images {projectWrite(item[0],item[1]) showln(item[0])}
+        projectWrite(ca_join(dest,name+".h"),header)
+    } else {
+        var base=ca_join(dest,name+".xcframework")
+        var plist=file.read_all(ca_join(home,"app/hosts/ios/Native/dragon_lib.xcframework/Info.plist"))
+        if plist==null {raise "missing XCFramework metadata"}
+        var slices=[]
+        for arch in ["ios-arm64","ios-arm64-sim","ios-x86_64-sim"] {
+            selectTarget(arch)
+            mcompile(ast,app,False,not app,home)
+            slices.push(X_B)
+        }
+        fatSimulator(slices[1],slices[2])
+        for element in [["ios-arm64",slices[0]],["ios-arm64_x86_64-simulator",X_B]] {
+            var dir=ca_join(base,element[0])
+            projectWrite(ca_join(dir,"Headers/"+name+".h"),header)
+            projectWrite(ca_join(dir,stem+".a"),element[1])
+        }
+        projectWrite(ca_join(base,"Info.plist"),plist.replace("libdragon_lib.a",stem+".a"))
+        showln(base)
+    }
+}
+// Resolve plugin sources from imports and explicit package dependencies.
+// Package identifiers and class names are data, never host code fragments.
+func pluginToken(value,extra) {
+    if typeof(value)!="string" or len(value)==0 {raise "empty plugin identifier"}
+    for ch in value.split("") {
+        if not ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"+extra).contains(ch) {raise "invalid plugin identifier "+value}
+    }
+    return value
+}
+func pluginClass(value) {
+    for part in value.split(".") {
+        pluginToken(part,"")
+        if "0123456789".contains(part[0]) {raise "invalid plugin class "+value}
+    }
+    return value
+}
+func pluginWalk(root,src,dest,suffix,files,depth) {
+    if depth>24 or not os.realpath(src).starts_with(root+"/") {raise "invalid plugin source "+src}
+    if file.is_dir(src) {
+        for entry in os.listdir(src) {
+            pluginWalk(root,ca_join(src,entry),ca_join(dest,entry),suffix,files,depth+1)
+        }
+    } elif suffix=="" or src.ends_with(suffix) {
+        if files[dest]!=null {raise "duplicate plugin file "+dest}
+        files[dest]=src
+    }
+}
+func projectPlugins(meta,host,subs,dir) {
+    var used=CA_USED.keys()
+    var deps=meta.get("dependencies")
+    if typeof(deps)=="map" {
+        for key in deps.keys() {if not used.contains(key) {used.push(key)}}
+    }
+    used.sort()
+    var snippets=[] var frameworks=[]
+    var files={} var items=[] var perms=[] var libs=[] var refs=[] var info=[]
+    for name in used {
+        var rec=CA_PACKAGES[name]
+        if rec==null {continue}
+        var section=rec[1].get(host)
+        if typeof(section)!="map" {section={}}
+        var base=ca_join(rec[0],"native/"+host)
+        var language="swift" var ext=".swift"
+        pluginToken(name,"-")
+        var dest="Sources/Plugins/"+name
+        if host=="windows" {language="cs" ext=".cs"}
+        if host=="android" {language="kotlin" ext=".kt" dest="app/src/main/java/dragonplugins/"+name}
+        var src=ca_join(base,language)
+        var root=os.realpath(rec[0])
+        if file.is_dir(src) {pluginWalk(root,src,dest,ext,files,0)}
+        var cls=section.get("plugin")
+        if cls!=null {
+            pluginClass(cls)
+            var item=cls+"(ctx)"
+            if host=="windows" {item="new "+item}
+            if host=="ios" {item=cls+"(context: ctx)"}
+            if items.contains(item) {raise "duplicate plugin "+cls}
+            items.push(item)
+        }
+        if host=="android" {
+            var ad=ca_join(base,"assets")
+            if file.is_dir(ad) {pluginWalk(root,ad,"app/src/main/assets","",files,0)}
+            var fragment=section.get("manifest")
+            if fragment!=null {
+                var fileName=ca_join(rec[0],fragment)
+                if not ca_is_file(fileName) or not os.realpath(fileName).starts_with(root+"/") {raise "invalid Android manifest path"}
+                var xml=file.read_all(fileName)
+                if xml.contains("<!") or xml.contains("<?") or xml.contains("</application") or xml.contains("</manifest") {raise "invalid Android application fragment"}
+                snippets.push(xml)
+            }
+            for perm in section.get("permissions",[]) {
+                var attrs=""
+                if typeof(perm)=="map" {
+                    var maxSdk=perm.get("maxSdkVersion")
+                    if maxSdk!=null {
+                        if typeof(maxSdk)!="int" or maxSdk<1 or maxSdk>999 {raise "invalid maxSdkVersion"}
+                        attrs=" android:maxSdkVersion=\""+str(maxSdk)+"\""
+                    }
+                    perm=perm.get("name")
+                }
+                if ["android.permission.INTERNET","android.permission.ACCESS_NETWORK_STATE","android.permission.VIBRATE","android.permission.POST_NOTIFICATIONS"].contains(perm) {continue}
+                var tag="<uses-permission android:name=\""+pluginToken(perm,".-")+"\""+attrs+" />"
+                if not perms.contains(tag) {perms.push(tag)}
+            }
+            for lib in section.get("gradle",[]) {
+                if lib.starts_with("implementation(\"") and lib.ends_with("\")") {lib=lib.substring(16,len(lib)-2)}
+                var line="implementation(\""+pluginToken(lib,".:-+")+"\")"
+                if not libs.contains(line) {libs.push(line)}
+            }
+        } elif host=="windows" {
+            for ref in section.get("nuget",[]) {
+                var pair=ref.split(":")
+                if len(pair)!=2 {raise "expected NuGet name:version"}
+                var dep="<PackageReference Include=\""+pluginToken(pair[0],".-")+"\" Version=\""+pluginToken(pair[1],".-")+"\" />"
+                if not refs.contains(dep) {refs.push(dep)}
+            }
+        } else {
+            for fw in section.get("xcframeworks",[]) {
+                var fwPath=ca_join(dir,fw)
+                if file.is_dir(fwPath) {
+                    if not fw.ends_with(".xcframework") or not os.realpath(fwPath).starts_with(os.realpath(dir)+"/") {raise "invalid framework path"}
+                    var baseName=pluginToken(ca_base(fw),".-")
+                    var dst="Frameworks/"+baseName
+                    pluginWalk(os.realpath(dir),fwPath,dst,"",files,0)
+                    if not frameworks.contains(dst) {frameworks.push(dst)}
+                }
+            }
+            var plist=section.get("infoPlist",{})
+            for k in plist.keys() {
+                var val=plist[k]
+                if typeof(val)=="list" {
+                    for elem in val {if typeof(elem)!="string" {raise "expected plist strings for "+k}}
+                } elif typeof(val)!="string" and typeof(val)!="bool" and typeof(val)!="int" {raise "unsupported plist property "+k}
+                info.push(pluginToken(k,".-")+": "+json.encode(val))
+            }
+        }
+    }
+    subs["__DRAGON_APPLICATION__"]=snippets.join("\n        ")
+    var links=[]
+    for item in frameworks {links.push("- framework: "+item+"\n        embed: false")}
+    subs["__DRAGON_FRAMEWORKS__"]=links.join("\n      ")
+    subs["__DRAGON_PLUGINS__"]=items.join(", ")
+    subs["__DRAGON_PERMISSIONS__"]=perms.join("\n    ")
+    subs["__DRAGON_GRADLE__"]=libs.join("\n    ")
+    subs["__DRAGON_NUGET__"]=refs.join("\n    ")
+    subs["__DRAGON_PLIST__"]=info.join("\n        ")
+    return files
+}
+
+// Record dependencies selected by reachable calls, separately for each ABI.
+func projectLibraries(host) {
+    var req=[]
+    if host=="windows" {
+        for dll in W_DLL.keys() {
+            if not ["msvcrt.dll","ucrtbase.dll","KERNEL32.dll","USER32.dll","GDI32.dll","ADVAPI32.dll","winsqlite3.dll","WS2_32.dll","winhttp.dll"].contains(dll) {req.push(dll)}
+        }
+    } else {
+        for lib in X_LIBS {
+            if ["libc.so","libc.so.6","libm.so","libm.so.6","libz.so","libz.so.1","libdl.so","libobjc.so"].contains(lib) {continue}
+            if host=="ios" {
+                if ["libsqlite3.so.0","libxml2.so.2"].contains(lib) {continue}
+                lib=lib.split(".so")[0]+".a"
+            }
+            if not req.contains(lib) {req.push(lib)}
+        }
+    }
+    req.sort()
+    return req
+}
+func projectVendor(dir,out,host,subs,req,files,home) {
+    var base=ca_join(dir,"native/"+host)
+    var origins=[]
+    if host=="android" {origins.push(["jniLibs","app/src/main/jniLibs",".so"])}
+    if host=="windows" {origins.push(["dll","Native",".dll"])}
+    for spec in origins {
+        var src=ca_join(base,spec[0])
+        if file.is_dir(src) {pluginWalk(os.realpath(dir),src,spec[1],spec[2],files,0)}
+    }
+    var extra=[]
+    for target in req.keys() {
+        var prefix="Native/"
+        if target=="android-arm64" {prefix="app/src/main/jniLibs/arm64-v8a/"}
+        if target=="android-x64" {prefix="app/src/main/jniLibs/x86_64/"}
+        if target=="android-arm32" {prefix="app/src/main/jniLibs/armeabi-v7a/"}
+        for lib in req[target] {
+            if host=="ios" {
+                var folder=lib.substring(0,len(lib)-2)+".xcframework"
+                var dst="Frameworks/"+folder
+                if not extra.contains(dst) {
+                    var srcPath=ca_join(base,folder)
+                    if file.is_dir(srcPath) {
+                        pluginWalk(os.realpath(dir),srcPath,dst,"",files,0)
+                        extra.push(dst)
+                    } else {showln("Missing iOS link dependency",srcPath)}
+                }
+            } elif files[prefix+lib]==null {
+                // libraries that come with Dragon, such as SQLite for Android; the app's own copy wins
+                var shipped=ca_join(home,"app/native/android/jniLibs/"+ca_base(prefix.substring(0,len(prefix)-1))+"/"+lib)
+                if host=="android" and ca_is_file(shipped) {files[prefix+lib]=shipped}
+                else {showln("Missing native dependency",target,lib)}
+            }
+        }
+    }
+    for dest in files.keys() {
+        if ca_base(dest).lower()=="dragon_lib.dll" or ca_base(dest)=="libdragon_lib.so" {raise "vendor library would overwrite application code"}
+    }
+    for entry in extra {
+        subs["__DRAGON_FRAMEWORKS__"]=subs["__DRAGON_FRAMEWORKS__"]+"
+      - framework: "+entry+"
+        embed: false"
+    }
+}
+
+// Takes out libraries that an earlier build copied into the Android project and this one does not.
+// .dragon-libs remembers what was copied. libsqlite3.so is also checked without it, for projects
+// built before the record existed.
+func projectPrune(out,req,files) {
+    var jni="app/src/main/jniLibs/"
+    var record=ca_join(out,".dragon-libs")
+    var old=[]
+    var text=file.read_all(record)
+    if text!=null {
+        for line in text.split("\n") {old.push(line.trim())}
+    }
+    var sqlite=False
+    for target in req.keys() {
+        if req[target].contains("libsqlite3.so") {sqlite=True}
+    }
+    if not sqlite {
+        for abi in ["arm64-v8a","armeabi-v7a","x86_64"] {old.push(jni+abi+"/libsqlite3.so")}
+    }
+    for dest in old {
+        if not dest.starts_with(jni) or not dest.ends_with(".so") or dest.contains("..") or dest.ends_with("/libdragon_lib.so") {continue}
+        var path=ca_join(out,dest)
+        if files[dest]==null and file.exists(path) {
+            file.delete(path)
+            showln("Removed unused library",dest)
+        }
+    }
+    var now=""
+    for dest in files.keys() {
+        if dest.starts_with(jni) {now=now+dest+"\n"}
+    }
+    projectWrite(record,bytes(now))
+}
+
+// Windows: build the WPF project with `dotnet build` when the .NET SDK is present and, for
+// `dragon run --platform windows`, start the app.
+// The program is named by <AssemblyName> in the project file, or else after the file itself.
+func windowsAssembly(text,csproj) {
+    var open="<AssemblyName>"
+    if text!=null {
+        var at=text.index_of(open)
+        var end=text.index_of("</AssemblyName>")
+        if at>=0 and end>at {return text.substring(at+len(open),end).trim()}
+    }
+    return csproj.substring(0,len(csproj)-7)
+}
+func windowsDotnet(out,csproj,keep) {
+    var quiet=" >NUL 2>&1"
+    if os.name()!="windows" {quiet=" >/dev/null 2>&1"}
+    if os.system("dotnet --version"+quiet)!=0 {
+        showln("")
+        showln("The native library is ready in "+ca_join(out,"Native")+". Install the .NET 8 SDK and run `dragon build --platform windows` again to produce the .exe")
+        showln("(or `cd "+out+"` and `dotnet run -c Release`).")
+        if not keep {showln("DragonDirect.exe is a basic window that shows text, buttons and switches only; it cannot draw canvases or games.")}
+        if P_RUN {raise "the .NET 8 SDK is required to run the Windows app"}
+        return null
+    }
+    var cfg="Debug"
+    if P_RELEASE {cfg="Release"}
+    var abs=os.realpath(out)
+    var start=os.cwd()
+    os.chdir(abs)
+    showln("Running dotnet build "+csproj+" -c "+cfg+" ...")
+    var rc=os.system("dotnet build \""+csproj+"\" -c "+cfg+" -nologo")
+    os.chdir(start)
+    if rc!=0 {raise "dotnet build failed (see output above)"}
+    var asm=windowsAssembly(file.read_all(ca_join(abs,csproj)),csproj)
+    var exe=ca_join(abs,"bin/"+cfg+"/net8.0-windows/win-x64/"+asm+".exe")
+    if not file.exists(exe) {
+        showln("dotnet reported success but "+asm+".exe was not found. Look under: "+ca_join(abs,"bin/"+cfg))
+        if P_RUN {raise "cannot start the Windows app"}
+        return null
+    }
+    showln("Built "+exe)
+    if P_RUN {
+        if os.name()!="windows" {raise "running a Windows app needs Windows"}
+        os.chdir(ca_parent(exe))
+        os.system("\""+exe+"\"")
+        os.chdir(start)
+    }
+}
+
+// Linux
+// The Linux project: C sources for a GTK/WebKit (or zero-dependency browser) host, a Makefile, the
+// renderer page and assets under linux/, built against build/libdragon_app.so. The host is the same C code; only the
+// app library comes from Direct.
+var P_BACKEND=null
+func linuxBinName(name) {
+    var s=""
+    for b in bytes(name) {
+        if b>=65 and b<=90 or b>=97 and b<=122 or b>=48 and b<=57 or b==95 or b==45 {s=s+chr(b)} else {s=s+"_"}
+    }
+    if s=="" or (bytes(s)[0]>=48 and bytes(s)[0]<=57) {return "dragon_"+s}
+    return s
+}
+func cString(s) {
+    var o="\""
+    for ch in s.split("") {
+        if ch=="\"" {o=o+"\\\""} elif ch=="\\" {o=o+"\\\\"} elif ch=="\n" {o=o+"\\n"} elif ch=="\r" {o=o+"\\r"} else {o=o+ch}
+    }
+    return o+"\""
+}
+func linuxBackend(text) {
+    var t=text.trim().lower()
+    if t=="auto" {return "auto"}
+    if ["webkit","webkitgtk","gtk","gtk3"].contains(t) {return "webkit"}
+    if ["browser","web","fallback"].contains(t) {return "browser"}
+    raise "unknown Linux backend '"+text+"' (choose from: auto, webkit, browser)"
+}
+func shellOk(cmd) {
+    var quiet=" >/dev/null 2>&1"
+    return os.system(cmd+quiet)==0
+}
+func linuxProject(home,ast,dir,meta) {
+    var lin=meta.get("linux",null)
+    if typeof(lin)!="map" {lin={}}
+    var name=str(meta.get("name","app"))
+    var title=str(lin.get("title",name))
+    var width=lin.get("width",960)
+    var height=lin.get("height",680)
+    if typeof(width)!="int" {width=960}
+    if typeof(height)!="int" {height=680}
+    var sub=lin.get("dir","linux")
+    if typeof(sub)!="string" or sub=="" {sub="linux"}
+    var out=ca_join(dir,sub)
+    var backend="auto"
+    if typeof(lin.get("backend",null))=="string" {backend=linuxBackend(lin.get("backend",""))}
+    var root=ca_join(home,"app/hosts/linux")
+    var src=ca_join(out,"src")
+    mc_mkdir(src)
+    projectCopy(ca_join(root,"c"),src,null,0)
+    projectWrite(ca_join(src,"dragon_app.h"),file.read_bytes(ca_join(home,"app/app_header.h")))
+    var bname=linuxBinName(name)
+    var info="// Generated by `dragon linux init`. Do not edit.\n#ifndef DRAGON_APP_INFO_H\n#define DRAGON_APP_INFO_H\n#define DRAGON_APP_NAME "+cString(bname)+"\n#define DRAGON_APP_TITLE "+cString(title)+"\n#define DRAGON_APP_WIDTH "+str(width)+"\n#define DRAGON_APP_HEIGHT "+str(height)+"\n#endif\n"
+    projectWrite(ca_join(src,"dragon_app_info.h"),bytes(info))
+    var res=ca_join(out,"resources")
+    projectCopy(ca_join(root,"ui/renderer.html"),ca_join(res,"renderer.html"),null,0)
+    projectCopy(ca_join(home,"app/hosts/MaterialIcons-Regular.ttf"),ca_join(res,"MaterialIcons-Regular.ttf"),null,0)
+    cli_rmtree(ca_join(res,"assets"))
+    mc_mkdir(ca_join(res,"assets"))
+    if file.is_dir(ca_join(dir,"assets")) {projectCopy(ca_join(dir,"assets"),ca_join(res,"assets"),null,0)}
+    // packages that carry Linux sources
+    cli_rmtree(ca_join(src,"plugins"))
+    var used=CA_USED.keys()
+    var deps=meta.get("dependencies")
+    if typeof(deps)=="map" {
+        for key in deps.keys() {if not used.contains(key) {used.push(key)}}
+    }
+    used.sort()
+    var factories=[] var pkgs=[] var ldflags=[] var names=[] var missing=[]
+    for pname in used {
+        var rec=CA_PACKAGES[pname]
+        if rec==null {continue}
+        names.push(pname)
+        var section=rec[1].get("linux")
+        if typeof(section)!="map" {missing.push(pname) section={}}
+        var csrc=ca_join(rec[0],"native/linux/c")
+        if file.is_dir(csrc) {
+            var files={}
+            pluginWalk(os.realpath(rec[0]),csrc,"plugins/"+pname,"",files,0)
+            for dest in files.keys() {projectWrite(ca_join(src,dest),file.read_bytes(files[dest]))}
+        }
+        if typeof(section.get("plugin",null))=="string" {factories.push(pluginClass(section.get("plugin","")))}
+        for pc in section.get("pkgConfig",[]) {if not pkgs.contains(pc) {pkgs.push(pc)}}
+        for lf in section.get("ldflags",[]) {if not ldflags.contains(lf) {ldflags.push(lf)}}
+    }
+    var reg="// Generated by `dragon linux init`. Do not edit.\n#include \"dragon_plugin.h\"\n#include <stddef.h>\n\n"
+    for f in factories {reg=reg+"extern DragonLinuxPlugin* "+f+"(const DragonPluginContext* ctx);\n"}
+    reg=reg+"\nint dragon_plugins_create(const DragonPluginContext* ctx, DragonLinuxPlugin** out_plugins, int max_plugins) {\n    (void)ctx; (void)out_plugins; (void)max_plugins;\n    int n = 0;\n"
+    for f in factories {reg=reg+"    if (n < max_plugins) { DragonLinuxPlugin* p = "+f+"(ctx); if (p) out_plugins[n++] = p; }\n"}
+    reg=reg+"    return n;\n}\n"
+    projectWrite(ca_join(src,"dragon_plugins.c"),bytes(reg))
+    var mk=file.read_all(ca_join(root,"Makefile.template"))
+    mk=mk.replace("__APP_NAME__",bname).replace("__EXTRA_PKG_CONFIG__",pkgs.join(" ")).replace("__EXTRA_LDFLAGS__",ldflags.join(" "))
+    projectWrite(ca_join(out,"Makefile"),bytes(mk))
+    projectWrite(ca_join(out,".gitignore"),bytes("build/\n"))
+    showln("Linux project written to "+out+"/ ")
+    if len(names)>0 {showln("  packages: "+names.join(", "))}
+    if len(missing)>0 {showln("  note: no Linux implementation in: "+missing.join(", ")+" (their native calls will report 'unsupported')")}
+    if P_INIT {return null}
+    if os.name()!="linux" {
+        raise "Building a Linux desktop binary requires a Linux host. The project files are ready in "+out+"/ -- run `dragon build --platform linux` on Linux."
+    }
+    // the app library
+    var buildDir=ca_join(out,"build")
+    mc_mkdir(buildDir)
+    showln("Compiling "+meta.get("main","lib/main.dgn")+" to native Linux shared library...")
+    selectTarget(hostTarget())
+    SONAME="libdragon_app.so"
+    mcompile(ast,True,False,False,home)
+    var so=ca_join(buildDir,"libdragon_app.so")
+    projectWrite(so,X_B)
+    cli_rmtree(ca_join(buildDir,"resources"))
+    projectCopy(ca_join(out,"resources"),ca_join(buildDir,"resources"),null,0)
+    var wanted=backend
+    if os.getenv("DRAGON_LINUX_BACKEND")!=null and os.getenv("DRAGON_LINUX_BACKEND").trim()!="" {wanted=linuxBackend(os.getenv("DRAGON_LINUX_BACKEND"))}
+    if P_BACKEND!=null {wanted=P_BACKEND}
+    var webkit=null
+    if shellOk("pkg-config --version") {
+        if shellOk("pkg-config --exists gtk+-3.0 webkit2gtk-4.1") {webkit="webkit2gtk-4.1"}
+        elif shellOk("pkg-config --exists gtk+-3.0 webkit2gtk-4.0") {webkit="webkit2gtk-4.0"}
+    }
+    var hint="Install GTK3 + WebKitGTK development headers:\n  Ubuntu/Debian: sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev\n  Fedora:        sudo dnf install gtk3-devel webkit2gtk4.1-devel\n  Arch:          sudo pacman -S gtk3 webkit2gtk-4.1"
+    var effective=wanted
+    if wanted=="webkit" and webkit==null {
+        raise "GTK3 + WebKitGTK development headers not found, and `--backend webkit` was requested.\nThe compiled app library is ready at "+so+".\n"+hint+"\nOr build with `--backend browser` for the zero-dependency fallback."
+    }
+    if wanted=="auto" {
+        if webkit!=null {effective="webkit"}
+        else {
+            effective="browser"
+            showln("  [linux] GTK3/WebKitGTK dev headers not found -- falling back to zero-dependency browser window backend.")
+            showln("  [linux] "+hint.replace("\n","\n  [linux] "))
+        }
+    }
+    var cc="cc"
+    if shellOk("gcc --version") {cc="gcc"} elif shellOk("clang --version") {cc="clang"}
+    var absSrc=os.realpath(src)
+    var absBuild=os.realpath(buildDir)
+    var plugs=[]
+    var pdir=ca_join(absSrc,"plugins")
+    if file.is_dir(pdir) {
+        var pn=os.listdir(pdir) pn.sort()
+        for d in pn {
+            var dd=ca_join(pdir,d)
+            if file.is_dir(dd) {
+                var fl=os.listdir(dd) fl.sort()
+                for f in fl {if f.ends_with(".c") {plugs.push(shellQuote(ca_join(dd,f)))}}
+            }
+        }
+    }
+    var exe=ca_join(absBuild,bname)
+    var cmd=cc+" -O0 -g"
+    if P_RELEASE {cmd=cc+" -O2 -DNDEBUG"}
+    cmd=cmd+" -I "+shellQuote(absSrc)
+    var link=" -L "+shellQuote(absBuild)+" -ldragon_app -Wl,-rpath,'$ORIGIN'"
+    var extra=ldflags.join(" ")
+    if effective=="webkit" {
+        if webkit=="webkit2gtk-4.0" {cmd=cmd+" -DDGN_SOUP2"}
+        var pc="gtk+-3.0 "+webkit
+        if len(pkgs)>0 {pc=pc+" "+pkgs.join(" ")}
+        cmd=cmd+" "+shellQuote(ca_join(absSrc,"main_gtk.c"))+" "+shellQuote(ca_join(absSrc,"dragon_host_gtk.c"))+" "+shellQuote(ca_join(absSrc,"dragon_platform_gtk.c"))+" "+shellQuote(ca_join(absSrc,"dragon_renderer_gtk.c"))+" "+shellQuote(ca_join(absSrc,"dragon_plugins.c"))+" "+plugs.join(" ")+" $(pkg-config --cflags "+pc+")"+link+" $(pkg-config --libs "+pc+") "+extra+" -lm -lpthread -o "+shellQuote(exe)
+    } else {
+        cmd=cmd+" "+shellQuote(ca_join(absSrc,"main_browser.c"))+" "+shellQuote(ca_join(absSrc,"dragon_plugins.c"))+" "+plugs.join(" ")
+        if len(pkgs)>0 and shellOk("pkg-config --version") {cmd=cmd+" $(pkg-config --cflags "+pkgs.join(" ")+")"}
+        cmd=cmd+link
+        if len(pkgs)>0 and shellOk("pkg-config --version") {cmd=cmd+" $(pkg-config --libs "+pkgs.join(" ")+")"}
+        cmd=cmd+" "+extra+" -lm -lpthread -o "+shellQuote(exe)
+    }
+    var label="browser"
+    if effective=="webkit" {label=webkit}
+    showln("  [linux] Building host executable ("+label+") with "+cc+"...")
+    if os.system(cmd)!=0 {raise "Linux host build failed ("+cc+" exited with non-zero status)"}
+    showln("Built "+exe+" (backend: "+label+")")
+    if P_RUN {
+        var rc=os.system(shellQuote(exe))
+        if rc!=0 {raise exe+" exited with "+str(rc)}
+    }
+    return null
+}

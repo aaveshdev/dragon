@@ -1,0 +1,87 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// Release signing: key.properties in the app folder, or the DRAGON_* environment variables (for CI).
+val keyFile = file("__DRAGON_KEY_PROPERTIES__")
+val keys = Properties()
+if (keyFile.exists()) keyFile.inputStream().use { keys.load(it) }
+fun signingValue(name: String, variable: String): String? =
+    System.getenv(variable) ?: keys.getProperty(name)?.takeIf { it.isNotEmpty() }
+
+android {
+    namespace = "__DRAGON_PACKAGE__"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "__DRAGON_PACKAGE__"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = __DRAGON_VERSION_CODE__
+        versionName = "__DRAGON_VERSION_NAME__"
+        ndk {
+            abiFilters += listOf(__DRAGON_ABIS__)
+        }
+    }
+
+    signingConfigs {
+        if (keyFile.exists() || System.getenv("DRAGON_KEYSTORE") != null) {
+            create("release") {
+                storeFile = keyFile.parentFile.resolve(signingValue("storeFile", "DRAGON_KEYSTORE") ?: "upload.jks")
+                storePassword = signingValue("storePassword", "DRAGON_STORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "DRAGON_KEY_ALIAS") ?: "upload"
+                keyPassword = signingValue("keyPassword", "DRAGON_KEY_PASSWORD") ?: storePassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDirs("src/main/jniLibs")
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.0")
+    // dragon:dependencies:begin
+    __DRAGON_GRADLE__
+    // dragon:dependencies:end
+    implementation("com.google.android.material:material:1.12.0")
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material:material")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("io.coil-kt:coil-compose:2.6.0")
+}

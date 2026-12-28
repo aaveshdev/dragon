@@ -1,0 +1,18 @@
+{
+  "name": "dragon_server",
+  "version": "0.1.0",
+  "description": "HTTP API server for Dragon: routing, JSON, JWT, sessions and password hashing.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "main": "lib/dragon_server.dgn",
+  "dependencies": {
+    "dragon_wire": "^0.1.0"
+  }
+}

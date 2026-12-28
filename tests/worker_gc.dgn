@@ -1,0 +1,26 @@
+import "thread"
+func maker(ch,seed) {
+    var saved=["持久",seed]
+    thread.send(ch,1)
+    var j=0
+    while j<120000 {
+        var item=[str(j),j*2]
+        j=j+1
+    }
+    return saved
+}
+func reducer(seed) {
+    var local=seed var r=0
+    while r<200000 {
+        local=(local*3877+29573)%139968
+        r=r+1
+    }
+    return local
+}
+var jobs=[]
+var start=thread.channel()
+for (var i=0;i<4;i++) {jobs.push(thread.spawn(maker,[start,i]))}
+for (var k=0;k<4;k++) {thread.recv(start)}
+for job in jobs {showln(await job)}
+var values=thread.pmap(reducer,range(128),4)
+showln(len(values),values[0],values[127])

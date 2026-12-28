@@ -1,0 +1,286 @@
+// Compiler diagnostics: each error shows its message, the file, line and column, the source around it,
+// a marker under the cause and, where one helps, a suggestion.
+//
+// Every parsed file is registered here. Line numbers of all files after the first are offset by
+// DG_STRIDE times the file's number, so one number in the syntax tree names both file and line.
+var DG_FILES = []
+var DG_STRIDE = 1000000
+var DG_ERRORS = 0
+
+// registers a file and moves its tokens into the file's line range
+func dg_register(path, src, toks) {
+    var id = len(DG_FILES)
+    DG_FILES.push([path, src])
+    if id > 0 {
+        var base = id * DG_STRIDE
+        for t in toks { t[2] = t[2] + base }
+    }
+}
+
+func dg_is_word(c) {
+    var n = ord(c)
+    return n == 95 or n >= 128 or (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122)
+}
+
+func dg_is_digit(c) { return ord(c) >= 48 and ord(c) <= 57 }
+
+func dg_spaces(n) {
+    var out = ""
+    var i = 0
+    while i < n { out = out + " " i = i + 1 }
+    return out
+}
+
+// the character position of a column counted in bytes, starting at 1
+func dg_char_column(text, column) {
+    var bytes_seen = 0
+    var i = 0
+    while i < len(text) and bytes_seen < column - 1 {
+        var n = ord(text[i])
+        if n < 128 { bytes_seen = bytes_seen + 1 }
+        elif n < 2048 { bytes_seen = bytes_seen + 2 }
+        elif n < 65536 { bytes_seen = bytes_seen + 3 }
+        else { bytes_seen = bytes_seen + 4 }
+        i = i + 1
+    }
+    return i
+}
+
+// where name appears in text as a whole word outside strings and comments, or -1
+func dg_find_word(text, name) {
+    var n = len(text)
+    var m = len(name)
+    var quote = ""
+    var i = 0
+    while i < n {
+        var c = text[i]
+        if quote != "" {
+            if c == "\\" { i = i + 1 }
+            elif c == quote { quote = "" }
+        } elif c == "\"" or c == "'" or c == "`" { quote = c }
+        elif c == "/" and i + 1 < n and text[i + 1] == "/" { return -1 }
+        elif i + m <= n and text.substring(i, i + m) == name {
+            var before = i == 0 or not dg_is_word(text[i - 1])
+            var after = i + m == n or not dg_is_word(text[i + m])
+            if before and after { return i }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+func dg_distance(a, b) {
+    var previous = []
+    var j = 0
+    while j <= len(b) { previous.push(j) j = j + 1 }
+    var older = []
+    var i = 1
+    while i <= len(a) {
+        var row = [i]
+        j = 1
+        while j <= len(b) {
+            var cost = 1
+            if a[i - 1] == b[j - 1] { cost = 0 }
+            var best = previous[j - 1] + cost
+            if previous[j] + 1 < best { best = previous[j] + 1 }
+            if row[j - 1] + 1 < best { best = row[j - 1] + 1 }
+            // two neighbouring letters swapped count as one mistake
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1] and older[j - 2] + 1 < best { best = older[j - 2] + 1 }
+            row.push(best)
+            j = j + 1
+        }
+        older = previous
+        previous = row
+        i = i + 1
+    }
+    return previous[len(b)]
+}
+
+// the known name closest to a misspelled one, or null
+func dg_similar(name, known) {
+    var best = null
+    var limit = 2
+    if len(name) <= 4 { limit = 1 }
+    var score = limit + 1
+    for other in known {
+        if other != name and len(other) > 0 and not other.starts_with("_") {
+            var gap = len(other) - len(name)
+            if gap <= limit and gap >= 0 - limit {
+                var d = dg_distance(name, other)
+                if d < score {
+                    score = d
+                    best = other
+                }
+            }
+        }
+    }
+    return best
+}
+
+// the text between the first pair of single quotes, or null
+func dg_quoted(message) {
+    var parts = message.split("'")
+    if len(parts) < 3 { return null }
+    return parts[1]
+}
+
+// splits "... at line N[:C]..." into {text, line, column}; line is 0 when there is none
+func dg_locate(message) {
+    var parts = message.split(" at line ")
+    var out = {"text": message, "line": 0, "column": 0}
+    if len(parts) < 2 { return out }
+    var tail = parts[len(parts) - 1]
+    var i = 0
+    var line = 0
+    while i < len(tail) and dg_is_digit(tail[i]) { line = line * 10 + ord(tail[i]) - 48 i = i + 1 }
+    if i == 0 { return out }
+    var column = 0
+    if i + 1 < len(tail) and tail[i] == ":" and dg_is_digit(tail[i + 1]) {
+        i = i + 1
+        while i < len(tail) and dg_is_digit(tail[i]) { column = column * 10 + ord(tail[i]) - 48 i = i + 1 }
+    }
+    parts.pop()
+    out["text"] = parts.join(" at line ") + tail.substring(i, len(tail))
+    out["line"] = line
+    out["column"] = column
+    return out
+}
+
+// {label, help} for the messages the compiler produces; either may be ""
+func dg_advice(text) {
+    var name = dg_quoted(text)
+    var label = ""
+    var help = ""
+    if text.starts_with("Undefined ") {
+        label = "not found in this scope"
+        if text.contains("Undefined function") { help = "define it with `func " + name + "(...)`, or import the file or module that has it" }
+        elif text.contains("Undefined class") { help = "define it with `class " + name + "`, or import the file or module that has it" }
+        else { help = "give it a value first, for example `var " + name + " = ...`" }
+    } elif text.starts_with("Expected '") {
+        label = "expected `" + name + "` here"
+        if name == ")" { help = "a `(` before this point is never closed" }
+        elif name == "]" { help = "a `[` before this point is never closed" }
+        elif name == "}" { help = "a `{` before this point is never closed" }
+        elif name == "{" { help = "the body of this statement goes inside `{ }`" }
+        elif name == "identifier" { help = "a name is needed here, and keywords cannot be used as names" }
+        if text.ends_with("got ''") { label = "the file ends here, but `" + name + "` was expected" }
+    } elif text.starts_with("Unexpected token") {
+        label = "this cannot appear here"
+        help = "check this line and the one above for a missing operator, comma or bracket"
+    } elif text.contains("Unclosed") {
+        label = "this string never ends"
+        help = "add the closing quote"
+    } elif text.contains("has no public name") {
+        label = "this module does not have it"
+        help = "check the spelling; names starting with `_` are private to their file"
+    } elif text.contains("outside loop") {
+        label = "not inside a loop"
+        help = "`break` and `continue` only work inside `for`, `while` or `do`"
+    } elif text.contains("signed 64-bit") {
+        label = "too large"
+        help = "whole numbers go up to 9223372036854775807; write it with `.0` to use a float"
+    } elif text.contains("Required parameter") {
+        label = "needs a default value"
+        help = "move required parameters before the optional ones"
+    }
+    return {"label": label, "help": help}
+}
+
+// a complete diagnostic as text; extra_help replaces the standard suggestion
+func dg_format(kind, message, extra_help) {
+    var at = dg_locate(message)
+    var text = at["text"]
+    if text.starts_with("Parse Error: ") { text = text.substring(13, len(text)) }
+    var advice = dg_advice(text)
+    var help = advice["help"]
+    if extra_help != null { help = extra_help }
+    var head = text
+    // lower the first letter of an ordinary word, not of a name such as AVR
+    if len(head) > 1 and ord(head[1]) >= 97 and ord(head[1]) <= 122 { head = head.substring(0, 1).lower() + head.substring(1, len(head)) }
+    var out = [kind + ": " + head]
+
+    var id = 0
+    var line = at["line"]
+    while line >= DG_STRIDE { line = line - DG_STRIDE id = id + 1 }
+    if line == 0 or id >= len(DG_FILES) {
+        if help != "" { out.push("  = help: " + help) }
+        return out.join("\n") + "\n"
+    }
+    var source = DG_FILES[id][1].split("\n")
+    if line > len(source) { line = len(source) }
+    var bad = source[line - 1]
+    if len(bad) > 0 and bad[len(bad) - 1] == "\r" { bad = bad.substring(0, len(bad) - 1) }
+
+    var start = -1
+    var width = 1
+    var name = dg_quoted(text)
+    if at["column"] > 0 {
+        start = dg_char_column(bad, at["column"])
+        if text.starts_with("Expected '") {
+            var parts = text.split("got '")
+            if len(parts) > 1 and len(parts[1]) > 1 { width = len(parts[1]) - 1 }
+        }
+    } elif text.contains("has no public name") {
+        var wanted = text.split("'")[3]
+        start = dg_find_word(bad, wanted)
+        width = len(wanted)
+    } elif name != null and text.starts_with("Undefined ") {
+        start = dg_find_word(bad, name)
+        width = len(name)
+    }
+    if start < 0 {
+        start = 0
+        while start < len(bad) and (bad[start] == " " or bad[start] == "\t") { start = start + 1 }
+        width = len(bad) - start
+    }
+    if start >= len(bad) and advice["label"] == "this cannot appear here" { advice["label"] = "the code stops before it is complete" }
+    if width < 1 { width = 1 }
+    if start + width > len(bad) and start < len(bad) { width = len(bad) - start }
+
+    var number = str(line)
+    var pad = dg_spaces(len(number))
+    out.push(pad + "--> " + DG_FILES[id][0] + ":" + number + ":" + str(start + 1))
+    out.push(pad + " |")
+    var first = line - 2
+    if first < 1 { first = 1 }
+    var i = first
+    while i <= line {
+        var shown = source[i - 1]
+        if len(shown) > 0 and shown[len(shown) - 1] == "\r" { shown = shown.substring(0, len(shown) - 1) }
+        var label = str(i)
+        out.push(dg_spaces(len(number) - len(label)) + label + " | " + shown)
+        i = i + 1
+    }
+    // tabs are copied so the marker lines up with the text above it
+    var marker = ""
+    var k = 0
+    while k < start {
+        if k < len(bad) and bad[k] == "\t" { marker = marker + "\t" } else { marker = marker + " " }
+        k = k + 1
+    }
+    k = 0
+    while k < width { marker = marker + "^" k = k + 1 }
+    if advice["label"] != "" { marker = marker + " " + advice["label"] }
+    out.push(pad + " | " + marker)
+    if help != "" {
+        out.push(pad + " |")
+        out.push(pad + " = help: " + help)
+    }
+    return out.join("\n") + "\n"
+}
+
+// the closing report for an error that stopped the compiler
+func dg_fatal(why, entry) {
+    if why.contains("lint failed") {
+        var many = "errors"
+        if DG_ERRORS == 1 { many = "error" }
+        showln("error: could not compile `" + entry + "` due to " + str(DG_ERRORS) + " previous " + many)
+    } else {
+        // several errors can arrive together, one on each line
+        var each = why.split("\n")
+        var separate = len(each) > 1
+        for one in each { if not one.contains(" at line ") { separate = False } }
+        if not separate { each = [why] }
+        for found in each { showln(dg_format("error", found, null)) }
+    }
+}

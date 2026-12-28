@@ -1,3 +1,7 @@
-/target
-cargo.lock
-/release
+release/
+dragon.old
+dragon.next
+*.log
+__pycache__/
+build/
+tests/speed/saved.json

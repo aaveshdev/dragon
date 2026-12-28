@@ -1,0 +1,697 @@
+// SysV AMD64. Expressions leave a word in rax. Negative offsets name
+// frame slots. Nonnegative offsets name RIP-relative image globals.
+var M_G={}
+var M_L={}
+var M_BOX={}
+// Declared types of this frame's variables: "F" a plain double in the slot, "N" a plain 64-bit whole
+// number, "f" and "I" a checked ordinary value. M_GT holds the checked globals, M_RET the declared result.
+var M_TY={}
+var M_GT={}
+var M_RET=null
+var M_PLAIN=False
+var M_TOP=0
+var M_SCRATCH=0
+var M_LOW=0
+var M_RAW=False
+var M_LOOP=[]
+var M_TRY=[]
+var M_FUN={}
+var M_QUEUE=[]
+var M_HELP={}
+var M_USED={}
+var M_CLASS=null
+var M_ENTRY=False
+var M_DEFS={}
+var M_ARGS=[7,6,2,1,8,9]
+var M_CC={"==":148,"!=":149,"<":156,">":159,"<=":158,">=":157}
+var M_OP={"+":"add","-":"sub","*":"mul","/":"div","%":"mod","==":"eq","!=":"ne","<":"lt",">":"gt","<=":"le",">=":"ge","&":"band","|":"bor","^":"bxor","<<":"shl",">>":"shr","in":"inside"}
+var M_FAST={"+":"4801c8","-":"4829c8","*":"480fafc1","&":"4821c8","|":"4809c8","^":"4831c8","<<":"48d3e0",">>":"48d3f8"}
+func mslot(n) {
+    M_TOP=M_TOP-n*8
+    if M_TOP<M_LOW { M_LOW=M_TOP }
+    return M_TOP
+}
+func mglobal(key) {
+    if M_G[key]==null { M_G[key]=X_RW X_RW=X_RW+8 }
+    return M_G[key]
+}
+func mvar(key) {
+    var d=M_L[key]
+    if d!=null { return d }
+    if M_RAW and key.starts_with("_v_W_") { return mglobal("raw"+key) }
+    if M_G[key]==null { raise "unknown binding "+key }
+    return M_G[key]
+}
+func mref(d) { xrel("g"+str(d)) }
+func mmem(op,reg,d) {
+    if ARM {amem(op,reg,d) return null}
+    var rx=72
+    if reg>=8 { rx=76 }
+    X_B.push(rx) X_B.push(op)
+    var base=(reg & 7)*8+5
+    if d>=0 { X_B.push(base) mref(d) }
+    elif d>=-128 { X_B.push(base+64) X_B.push(d & 255) }
+    else { X_B.push(base+128) x32(d) }
+}
+func mget(d) { mmem(139,0,d) }
+func mput(d) { mmem(137,0,d) }
+func marg(i,d) { mmem(139,M_ARGS[i],d) }
+func mlea(i,d) { mmem(141,M_ARGS[i],d) }
+func mnum(n) {
+    if ARM {aim(9,n) return null}
+    if n==0 { mi("clear") }
+    elif n>0 and n<=4294967295 { X_B.push(184) x32(n) }
+    elif n>=-2147483648 and n<0 { x("48c7c0") x32(n) }
+    else { x("48b8") x64(n) }
+}
+func mlabel(name) { if not ARM {x("488d05")} xrel(name) }
+func mtext(s) {
+    if not ARM {x("488d05")}
+    if M_RAW { X_STR["#"+s]=1 xrel("#"+s) }
+    else { xstr(s) }
+}
+func mtag(s) { if not ARM {x("488d05")} xstr(s) }
+func msym(label) { xpad(16) xmark(label) X_DEBUG.push(label) }
+func mneed(name) {
+    if M_USED[name]==null {
+        if M_HELP[name]==null { raise "missing source helper "+name }
+        M_USED[name]=1
+        M_QUEUE.push(["r:"+name,M_HELP[name][3],M_HELP[name][5],{},null,True])
+    }
+}
+func mcall(name) {
+    mneed(name)
+    if not ARM and not S_DISABLE and not M_RAW and len(M_LOOP)>0 and xhot(name) {return null}
+    xcall("r:"+name)
+}
+func mone(name) { mi("arg0") mcall(name) }
+func mtwo(name,d) { mi("arg1") marg(0,d) mcall(name) }
+func msave() { var d=mslot(1) mput(d) return d }
+func mload(key) {
+    if S_ACTIVE and S_REG[key]!=null {sread(S_REG[key]) return null}
+    mget(mvar(key))
+    if M_BOX[key]!=null { mi("load") }
+    elif M_TY[key]=="F" and M_L[key]!=null { mone("number") }
+    elif M_TY[key]=="N" and M_L[key]!=null { ttag() }
+}
+func mstore(key) {
+    if S_ACTIVE and S_REG[key]!=null {swrite(S_REG[key]) return null}
+    if not M_RAW and tkeep(key) {return null}
+    if M_BOX[key]!=null { mmem(139,1,mvar(key)) mi("store") }
+    else { mput(mvar(key)) }
+}
+func mtest() {
+    if not M_RAW { mone("truth") }
+    mi("test")
+}
+func mpro() {
+    M_TOP=0 M_LOW=0 M_TRY=[] M_LOOP=[] M_L={} M_BOX={} M_TY={} M_RET=null M_PLAIN=False
+    if ARM {return apro()}
+    if WIN {x("554889e5b8")} else {x("554889e54881ec")}
+    var p=len(X_B) x32(0)
+    if WIN {
+        // Touch each guard page when a large frame crosses a stack segment.
+        var again=xlabel() var tail=xlabel()
+        xmark(again) x("3d00100000") xj(130,tail)
+        x("4881ec00100000f60424002d00100000") xjmp(again)
+        xmark(tail) x("4829c4")
+    }
+    return p
+}
+func mend(p) {
+    if M_LOW < -1048576 { raise "function stack frame exceeds 1 MiB" }
+    if ARM {aend(p,(15-M_LOW) & -16) return null}
+    xp(p,(15-M_LOW) & -16)
+    x("31c0c9c3")
+}
+func mregisters(at,n) {
+    if n>6 {
+        // A kernel's functions may have more. There is nothing that could run
+        // between here and the start of the function, so globals carry them.
+        if not METAL {raise "internal word calls have at most six arguments"}
+        var extra=6
+        while extra<n {mget(at+extra*8) mput(mglobal("raw_v_W_argument"+str(extra))) extra=extra+1}
+        n=6
+    }
+    var k=0
+    while k<n { marg(k,at+k*8) k=k+1 }
+}
+func margs(args) {
+    var n=len(args)
+    if n==0 {return 0}
+    var p=mslot(n)
+    var i=0
+    for a in args { mex(a) mput(p+i*8) i=i+1 }
+    return p
+}
+func mpair(at,n) {
+    if n==0 { mi("clear0") } else { mlea(0,at) }
+    miarg(1,n)
+}
+func mrawop(op,d) {
+    mi("arg3") mget(d)
+    if ARM {abinary(op)}
+    elif M_FAST[op]!=null { x(M_FAST[op]) }
+    elif M_CC[op]!=null {
+        x("4839c80f") X_B.push(M_CC[op]) x("c00fb6c0")
+    } elif op=="/" or op=="%" {
+        // Signed, truncating division. Handle -1 without trapping on INT64_MIN.
+        x("4883f9ff750748f7d831d2eb05489948f7f9")
+        if op=="%" { x("4889d0") }
+    } else { raise "unknown word operator "+op }
+}
+// These intrinsics exist only in the compiler's trusted support source.
+// Ordinary user functions cannot turn a name into an FFI call.
+func mword(name,args) {
+    if name.starts_with("P_cairo_") {
+
+        xdep("libcairo.so.2")
+        var at=margs(args) var count=1
+        if name=="P_cairo_pdf_surface_create_for_stream" or name=="P_cairo_set_source_surface" {count=2}
+        if A32 {a32cairo(name.substring(2,len(name)),at,count,len(args)) return null}
+        if WIN {
+            // Positional XMM registers and shadow space are required even
+            // though the internal generated functions use separate banks.
+            x("4883ec30")
+            var pos=0
+            while pos<len(args) {
+                mget(at+pos*8)
+                if pos<count {x(["4889c1","4889c2"][pos])}
+                elif pos<4 {dload(pos)}
+                else {x("4889442420")}
+                pos=pos+1
+            }
+            wimport(name.substring(2,len(name))) x("4883c430") return null
+        }
+        mregisters(at,count)
+        var i=count
+        while i<len(args) {
+            mget(at+i*8)
+            if ARM {x32(0x9e670120+i-count)}
+            else {x("66480f6e") X_B.push(192+8*(i-count))}
+            i=i+1
+        }
+        xsys(name.substring(2,len(name))) return null
+    }
+    if name=="scratchWords" {
+        // Trusted runtime only. Fixed-size stack area, aligned, initialized
+        // to null so GC does not retain stale scratch values.
+        if len(args)!=1 or args[0][0]!="Int" {raise "scratchWords needs a constant"}
+        var words=args[0][2]
+        if words!=8 or M_SCRATCH==0 {raise "scratchWords outside reserved frame"}
+        var slot=M_SCRATCH
+        mnum(0)
+        var k=0
+        while k<words {mput(slot+k*8) k=k+1}
+        mmem(141,0,slot)
+        return null
+    }
+    if name=="countChars" {var slots=margs(args) if ARM {mregisters(slots,2) mcall("scalarChars")} else {xchars(slots)} return null}
+    var n=len(args)
+    if name=="platformName" {mtag(PLATFORM) return null}
+    if name=="platformArch" {if A32 {mtag("arm")} elif RV {mtag("riscv64")} elif ARM {mtag("aarch64")} else {mtag("x86_64")} return null}
+    if name=="ptrBytes" {if A32 {mnum(4)} else {mnum(8)} return null}
+    if name=="platformFamily" {if WIN {mtag("windows")} else {mtag("unix")} return null}
+    if name=="direntOffset" {if APPLE {mnum(21)} elif A32 and not ANDROID {mnum(11)} else {mnum(19)} return null}
+    if name=="nativeWindows" {if WIN {mnum(1)} else {mnum(0)} return null}
+    if name=="androidTarget" {if ANDROID {mnum(1)} else {mnum(0)} return null}
+    if name=="darwinTarget" {if APPLE {mnum(1)} else {mnum(0)} return null}
+    if name=="bsdAddrInfo" {if APPLE or ANDROID or WIN {mnum(1)} else {mnum(0)} return null}
+    if name=="appleArm" {if APPLE and ARM {mnum(1)} else {mnum(0)} return null}
+    if name=="nativeRegisters" {if A32 {mnum(4)} elif ARM {mnum(8)} else {mnum(6)} return null}
+    if name=="nativeCall" {mforeign(margs(args)) return null}
+    if name=="narrowFloat" or name=="widenFloat" {
+        if A32 {
+            mex(args[0])
+            if name=="narrowFloat" {
+                x32(0xec454b10) // vmov d0,r4,r5
+                x32(0xeeb70bc0) // vcvt.f32.f64 s0,d0
+                x32(0xee104a10) // vmov r4,s0
+                a32mov(5,0,14)
+            } else {
+                x32(0xee004a10) // vmov s0,r4
+                x32(0xeeb70ac0) // vcvt.f64.f32 d0,s0
+                x32(0xec554b10) // vmov r4,r5,d0
+            }
+            return null
+        }
+        mex(args[0]) mi("double0")
+        if name=="narrowFloat" {
+            if RV {x32(rv_f(0x20,7,10,10,1)) x32(rv_f(0x70,0,6,10,0)) x32(rv_i(19,1,6,6,32)) x32(rv_i(19,5,6,6,32)) x32(rv_f(0x79,0,10,6,0))}
+            elif ARM {x32(0x1e624000)} else {x("f20f5ac0")}
+        } else {
+            if RV {x32(rv_f(0x71,0,6,10,0)) x32(rv_f(0x78,0,10,6,0)) x32(rv_f(0x21,0,10,10,0))}
+            elif ARM {x32(0x1e22c000)} else {x("f30f5ac0")}
+        }
+        mi("bits") return null
+    }
+    if name=="frame" { mi("frame") return null }
+    if name=="stackTop" {
+        // Everything the collector has to look at lies above this address,
+        // with the registers functions keep values in.
+        if A32 or RV {mi("frame") return null}
+        if ARM {
+            var saved=19
+            while saved<29 {amemoff(False,saved,29,mslot(1)) saved=saved+1}
+            x32(0x910003e9) return null
+        }
+        for reg in [3,12,13,14,15] {mmem(137,reg,mslot(1))}
+        x("4889e0") return null
+    }
+    if name=="address" { mmem(141,0,mvar(g_mangle(args[0][2]))) return null }
+    if name=="binding" { mmem(141,0,mvar(g_mangle(args[0][2]))) return null }
+    if name=="code" {
+        var sym=args[0][2]
+        if sym.starts_with("r:") {mneed(sym.substring(2,len(sym)))}
+        if sym.starts_with("metal:") {METAL_USED[sym.substring(6,len(sym))]=1}
+        if WIN and WIN_CALLBACKS[sym]!=null {sym="win:"+sym}
+        if A32 and A32_CB[sym]!=null {A32_THUNKS[sym]=1 sym="cb:"+sym}
+        mlabel(sym)
+        return null
+    }
+    if name=="caseTable" { X_CASE=True mlabel("case:"+args[0][2]) return null }
+    if name=="dataStart" { mlabel("globals") return null }
+    if name=="dataEnd" { mlabel("endglobals") return null }
+    if name=="string" { mtag(args[0][2]) return null }
+    if name=="load" or name=="octet" or name=="u32" or name=="signed32" {
+        mex(args[0])
+        if name=="load" { mi("load") }
+        elif name=="octet" { mi("octet") }
+        elif name=="u32" { mi("u32") }
+        else { mi("signed32") }
+        return null
+    }
+    if name=="store" or name=="poke" or name=="store32" {
+        mex(args[0]) var dest=msave() mex(args[1]) mmem(139,1,dest)
+        if name=="store" { mi("store") }
+        elif name=="store32" { mi("store32") }
+        else { mi("poke") }
+        return null
+    }
+    if name=="i2d" { mex(args[0]) mi("i2d") return null }
+    if name=="d2i" { mex(args[0]) mi("d2i") return null }
+    mwords(name,margs(args),n)
+}
+// The rest of them take their arguments from a row in the frame.
+func mwords(name,a,n) {
+    if name=="invoke" { mregisters(a+8,n-1) mget(a) mi("indirect") }
+    elif name=="cinvoke" { mregisters(a+8,n-1) mget(a) mi("cindirect") }
+    elif name=="ptr" { mlea(0,a) mi("from0") }
+    elif name.starts_with("C_") {
+        if name=="C_dragon_cpu_count" {
+            if METAL {mnum(1) return null}
+            if WIN {miarg(0,65535) xsys("GetActiveProcessorCount")}
+            elif ANDROID {xsys("get_nprocs")}
+            else {if APPLE {miarg(0,58)} else {miarg(0,84)} xsys("sysconf")}
+            return null
+        }
+        var own=ownHelper(name)
+        if own!=null {mregisters(a,n) mcall(own) return null}
+        if (APPLE or ANDROID or WIN or METAL) and OWN_CRYPTO_ARRAY[name]!=null {mlea(0,a) mcall(OWN_CRYPTO_ARRAY[name]) return null}
+        if WIN and WIN_HELP[name]!=null {mregisters(a,n) mcall(WIN_HELP[name]) return null}
+        if name=="C_usleep" and M_PAR {mregisters(a,n) mcall("taskPause") return null}
+        if name=="C_posix_memalign" and WIN {mregisters(a,n) mcall("winAligned") return null}
+        if name=="C_hw_free" and WIN {mregisters(a,n) xsys("_aligned_free") return null}
+        if name=="C_localtime_r" and WIN {mregisters(a,n) mcall("winLocalTime") return null}
+        if name=="C_usleep" and WIN {mregisters(a,n) mcall("winSleep") return null}
+        if name=="C_getrandom" and WIN {mregisters(a,n) mcall("winRandom") return null}
+        if name=="C_getrandom" and APPLE {mregisters(a,n) xsys("arc4random_buf") mget(a+8) return null}
+        if WIN and not ARM and n>6 {wlongcall(name.substring(2,len(name)),a,n) return null}
+        var cname=name.substring(2,len(name))
+        if cname=="hw_free" {cname="free"}
+        if cname=="task_usleep" {cname="usleep"}
+        if n>8 and not (WIN and ARM) {raise "too many arguments to "+cname}
+        if n>8 {
+            // Windows ARM64 passes the ninth and later arguments in 8-byte stack slots.
+            var spill=(((n-8)*8)+15) & -16
+            adisplace(31,31,0-spill)
+            var at=8
+            while at<n {mget(a+at*8) astr(9,31,(at-8)*8) at=at+1}
+            mget(a+48) amov(6,9) mget(a+56) amov(7,9)
+            mregisters(a,6)
+            mi("clear")
+            xsys(cname)
+            adisplace(31,31,spill)
+            return null
+        }
+        if n>6 {
+            if ARM {
+                mget(a+48) amov(6,9)
+                if n==8 {mget(a+56) amov(7,9)}
+            } else {
+                if n==8 {mget(a+56)}
+                x("50") mget(a+48) x("50")
+            }
+            mregisters(a,6)
+        } else {mregisters(a,n)}
+        mi("clear")
+        var dep=null
+        if cname.starts_with("EVP_") or cname.starts_with("PKCS5_") or cname=="HMAC" {dep="libcrypto.so.3"}
+        if cname.starts_with("xml") {dep="libxml2.so.2"}
+        if cname.starts_with("curl_") {dep="libcurl.so.4"}
+        if cname.starts_with("FT_") {dep="libfreetype.so.6"}
+        if cname.starts_with("cairo_") {dep="libcairo.so.2"}
+        if cname=="uncompress" {dep="libz.so.1"}
+        if cname.starts_with("objc_") or cname=="sel_registerName" {dep="libobjc.so"}
+        if cname.starts_with("WebP") {dep="libwebp.so.7"}
+        if cname.starts_with("gdk_pixbuf_") {dep="libgdk_pixbuf-2.0.so.0" xdep("libgobject-2.0.so.0")}
+        if cname.starts_with("sf_") {dep="libsndfile.so.1"}
+        if dep!=null {xdep(dep)}
+        if cname.starts_with("gtk_") {xdep("libgtk-3.so.0")}
+        if cname.starts_with("g_signal_") {xdep("libgobject-2.0.so.0")}
+        elif cname.starts_with("g_") and cname!="g_object_unref" {xdep("libglib-2.0.so.0")}
+        if cname.starts_with("sqlite3_") { xdep("libsqlite3.so.0") }
+        xsys(cname)
+        if n>6 and not ARM {x("4883c410")}
+    } elif name.starts_with("gtk") and M_DESKTOP and PLATFORM=="linux" {
+        var api={"gtkRead":"gtk_range_get_value","gtkLimits":"gtk_range_set_range","gtkSteps":"gtk_range_set_increments","gtkValue":"gtk_range_set_value","gtkFraction":"gtk_progress_bar_set_fraction"}
+        if api[name]==null {raise "unsupported GTK call "+name}
+        xdep("libgtk-3.so.0") mregisters(a,1)
+        if n>1 {mget(a+8) mi("double0")}
+        if n>2 {mget(a+16) mi("double1")}
+        xsys(api[name])
+        if name=="gtkRead" {mi("bits")}
+    } elif name.starts_with("F_") and METAL {
+        mregisters(a,n) metalMath(name.substring(2,len(name)))
+    } elif name.starts_with("F_") {
+        xdep("libm.so.6")
+        mget(a) mi("double0")
+        if n>1 { mget(a+8) mi("double1") }
+        xsys(name.substring(2,len(name))) mi("bits")
+    } elif name=="sqlBindDouble" {
+        xdep("libsqlite3.so.0") mregisters(a,2) mget(a+16) mi("double0") xsys("sqlite3_bind_double")
+    }
+    elif name=="sqlColumnDouble" {
+        xdep("libsqlite3.so.0") mregisters(a,2) xsys("sqlite3_column_double") mi("bits")
+    }
+    elif name=="readDouble" { mregisters(a,n) xsys("strtod") mi("bits") }
+    elif name=="writeDouble" { mregisters(a,3) mget(a+24) mi("decimalArg") if WIN or METAL or APPLE and ARM {xsys("printDouble")} else {xsys("snprintf")} }
+    elif name=="dadd" or name=="dsub" or name=="dmul" or name=="ddiv" or name=="dlt" or name=="deq" {
+        mget(a) mi("double0") mget(a+8) mi("double1")
+        if name=="dlt" { mi("dlt") }
+        elif name=="deq" { mi("deq") }
+        else {
+            if name=="dadd" { mi("dadd") }
+            elif name=="dsub" { mi("dsub") }
+            elif name=="dmul" { mi("dmul") }
+            else { mi("ddiv") }
+            mi("bits")
+        }
+    } else {
+        if M_HELP[name]==null or len(M_HELP[name][3])!=n { raise "bad internal call "+name+"/"+str(n) }
+        mregisters(a,n) mcall(name)
+    }
+}
+
+// Load a bounded, pre-classified foreign argument vector. The target
+// function owns no Dragon data. Integer and FP results have separate slots.
+func mforeign(at) {
+    if A32 {a32foreign(at) return null}
+    var i=0
+    if ARM {
+        mget(at+8) amov(10,9)
+        adisplace(31,31,-128)
+        while i<16 {
+            amemoff(True,11,10,128+i*8) amemoff(False,11,31,i*8) i=i+1
+        }
+        i=0
+        while i<8 {
+            amemoff(True,i,10,i*8) x32(0xfd400140+((i+8)<<10)+i) i=i+1
+        }
+        mget(at) mi("indirect") adisplace(31,31,128)
+        amov(10,9) mget(at+8) amemoff(False,10,9,256) x32(0xfd008520)
+    } else {
+        mget(at+8) x("4989c34881eca0000000")
+        var base=0 var bank=M_ARGS var maxFP=8
+        if WIN {base=32 bank=[1,2,8,9] maxFP=4}
+        while i<16 {
+            x("498b83") x32(128+i*8) x("48898424") x32(base+i*8) i=i+1
+        }
+        i=0
+        while i<maxFP {x("f2410f10") X_B.push(67+8*i) X_B.push(64+8*i) i=i+1}
+        i=0
+        for r in bank {
+            if r<8 {x("498b")} else {x("4d8b")}
+            X_B.push(67+8*(r & 7)) X_B.push(8*i) i=i+1
+        }
+        mget(at) x("4989c2b80800000041ffd24881c4a0000000")
+        mmem(139,1,at+8) x("48898100010000660fd68108010000")
+    }
+    mnum(0)
+}
+
+// Count UTF-8 lead bytes, preserving the scalar rule even for malformed
+// input. Consume complete 16-byte blocks only. No POPCNT requirement.
+func xchars(at) {
+    mregisters(at,2)
+    var tail=xlabel() var loop=xlabel() var done=xlabel() var last=xlabel()
+    // xmm3 = -64 splat, xmm4 = 0, xmm2 = lane totals
+    x("b8c0c0c0c0660f6ed8660f70db00660fefe4660fefd2")
+    x("4883fe10") xj(130,tail)
+    xmark(loop)
+    // -64 > signed byte iff continuation. 0 - mask yields 0 or 1.
+    x("f30f6f07660f6fcb660f64c8660f6fc4660ff8c1660ff6c4660fd4d0")
+    x("4883c7104883ee104883fe10") xj(131,loop)
+    xmark(tail)
+    x("660f6fca660f73d908660fd4d1")
+    mget(at+8) // original byte count
+    x("66480f7ed14829c84885f6") xj(132,done)
+    xmark(last)
+    // unsigned (byte - 128) < 64
+    x("0fb60f80e98080f9404883d80048ffc748ffce") xj(133,last)
+    xmark(done)
+}
+
+// Leaf fast paths run before the stack frame. Only clobber scratch
+// registers on a miss, preserving all arguments for the generic body.
+func xleaf(lab) {
+    var miss=xlabel()
+    if lab=="r:integer" {
+        x("4889f84801c0") xj(128,miss) x("4883c801c3")
+    } elif lab=="r:un" {
+        x("40f6c701") xj(132,miss) x("4889f848d1f8c3")
+    } elif lab=="r:kind" {
+        x("40f6c701") xj(132,miss) x("b802000000c3")
+    } elif lab=="r:param" {
+        x("4839f2") xj(141,miss) x("488b04d7c3")
+    } elif lab=="r:index" or lab=="r:assign" or lab=="r:length" {
+        x("4885ff") xj(132,miss) x("40f6c707") xj(133,miss)
+        x("48833f05") xj(133,miss)
+        if lab=="r:length" {x("488b4708c3")}
+        else {
+            x("40f6c601") xj(132,miss)
+            x("4889f148d1e9483b4f08") xj(131,miss)
+            x("488b4718")
+            if lab=="r:index" {x("488b04c8c3")}
+            else {x("488914c84889d0c3")}
+        }
+    } elif lab=="r:maphash" {
+        var loop=xlabel() var done=xlabel()
+        x("4883c708b805150000")
+        xmark(loop) x("0fb60f85c9") xj(132,done)
+        x("486bc0214801c848ffc7") xjmp(loop)
+        xmark(done) x("c3")
+    } elif lab=="r:indexKnown" or lab=="r:assignKnown" or lab=="r:memberKnown" {
+        var table=xlabel()
+        x("4885ff")
+        xj(132,miss)
+        x("40f6c707")
+        xj(133,miss)
+        x("488b074883f806")
+        xj(132,table)
+        x("4883f808")
+        xj(132,table)
+        x("4883f80c")
+        xj(132,table)
+        x("4883f809")
+        xj(133,miss)
+        xmark(table)
+        if lab=="r:indexKnown" {mneed("lookupKnown") xjmp("r:lookupKnown")}
+        elif lab=="r:assignKnown" {mneed("setHash") xjmp("r:setHash")}
+        elif lab=="r:memberKnown" {
+            var plain=xlabel()
+            x("575652")
+            mneed("lookupKnown") xcall("r:lookupKnown")
+            x("5a5e5f4885c0")
+            xj(132,miss)
+            // A function may need binding to its object.
+            x("a807")
+            xj(133,plain)
+            x("48833807")
+            xj(132,miss)
+            xmark(plain)
+            x("c3")
+        }
+    } elif lab=="r:methodAt" {
+        // rdi=row with the object first, rsi=count, rdx=name, rcx=what this place
+        // remembers: class, W_epoch then, its environment and code.
+        var known=xlabel()
+        x("488b07") x("4885c0") xj(132,miss) x("a807") xj(133,miss)
+        x("833809") xj(132,known) x("83380c") xj(133,miss) xmark(known)
+        x("488b4028483b01") xj(133,miss)
+        mmem(139,0,mglobal("raw_v_W_epoch")) x("483b4108") xj(133,miss)
+        x("488b5110ff6118")
+    } elif lab=="r:div" or lab=="r:mod" {
+        // Whole numbers. A zero or -1 divisor goes to the helper.
+        var wide=xlabel() var have=xlabel()
+        x("4889f84821f0a801")
+        xj(132,miss)
+        x("4889f148d1f94885c9")
+        xj(132,miss)
+        x("4883f9ff")
+        xj(132,miss)
+        x("4889f848d1f84989c04909c849c1e820")
+        xj(133,wide)
+        x("31d2f7f1")
+        xjmp(have)
+        xmark(wide)
+        x("489948f7f9")
+        xmark(have)
+        if lab=="r:mod" {x("488d441201c3")}
+        else {
+            if M_HELP["allocBump"]==null {x("4885d2") xj(133,miss)}
+            var fraction=miss if M_HELP["allocBump"]!=null {fraction=xlabel()}
+            x("4885d2")
+            xj(133,fraction)
+            x("488d440001c3")
+            if fraction!=miss {
+                xmark(fraction)
+                x("48d1ff48d1fef2480f2ac7f2480f2acef20f5ec166480f7ec7")
+                mneed("number") xjmp("r:number")
+            }
+        }
+    } elif lab=="r:b_floor_int" {
+        var down=xlabel() var number=xlabel()
+        x("4885f6")
+        xj(132,miss)
+        x("488b07a801")
+        xj(132,number)
+        x("c3")
+        xmark(number)
+        x("4885c0")
+        xj(132,miss)
+        x("a807")
+        xj(133,miss)
+        x("48833803")
+        xj(133,miss)
+        // Truncate, then step down when that went up. Large values go to the helper.
+        x("f20f104008f2480f2cc84889ca48c1fa3448ffc24883fa01")
+        xj(135,miss)
+        x("f2480f2ac9660f2ec8")
+        xj(134,down)
+        x("48ffc9")
+        xmark(down)
+        x("488d440901c3")
+    } elif lab=="r:methodKnown" {
+        // rdi=arguments, rsi=count, rdx=object, rcx=name, r8=hash. A method
+        // with up to four plain arguments is entered directly. A map in the
+        // last place may carry named arguments, so that goes to the helper.
+        var table=xlabel() var none=xlabel() var copy=xlabel() var enter=xlabel()
+        x("4883fe04")
+        xj(135,miss)
+        x("4885d2")
+        xj(132,miss)
+        x("f6c207")
+        xj(133,miss)
+        x("488b024883f809")
+        xj(132,table)
+        x("4883f80c")
+        xj(132,table)
+        x("4883f808")
+        xj(133,miss)
+        xmark(table)
+        x("4885f6")
+        xj(132,none)
+        x("488b44f7f84885c0")
+        xj(132,none)
+        x("a807")
+        xj(133,none)
+        x("48833806")
+        xj(132,miss)
+        xmark(none)
+        x("5756525141504889d74889ce4c89c2")
+        mneed("lookupKnown") xcall("r:lookupKnown")
+        x("4158595a5e5f4885c0")
+        xj(132,miss)
+        x("a807")
+        xj(133,miss)
+        x("48833807")
+        xj(133,miss)
+        x("4883782800")
+        xj(132,miss)
+        x("4883783000")
+        xj(133,miss)
+        x("4883ec284889142431c9")
+        xmark(copy)
+        x("4839f1")
+        xj(132,enter)
+        x("4c8b0ccf4c894ccc0848ffc1")
+        xjmp(copy)
+        xmark(enter)
+        x("4889e748ffc6488b5018ff50084883c428c3")
+    } elif lab=="r:add" or lab=="r:sub" or lab=="r:mul" or lab=="r:equal" or lab=="r:less" {
+        var mixed=miss
+        // Freestanding programs have neither doubles nor this allocator.
+        var doubles=M_HELP["allocBump"]!=null and lab!="r:equal" and lab!="r:less"
+        if doubles {mixed=xlabel()}
+        x("4889f84821f0a801") xj(132,mixed)
+        if lab=="r:equal" {x("4839f70f94c00fb6c0c3")}
+        elif lab=="r:less" {x("4839f70f9cc00fb6c0c3")}
+        else {
+            if lab=="r:add" {x("488d47ff4801f0")}
+            elif lab=="r:sub" {x("488d4eff4889f84829c8")}
+            else {
+                x("4889f848d1f8488d4eff480fafc1")
+                xj(128,miss) x("4883c801")
+            }
+            xj(128,miss) x("c3")
+            if doubles {
+            // Two doubles.
+            xmark(mixed)
+            x("4885ff") xj(132,miss) x("40f6c707") xj(133,miss) x("48833f03") xj(133,miss)
+            x("4885f6") xj(132,miss) x("40f6c607") xj(133,miss) x("48833e03") xj(133,miss)
+            x("f20f104708")
+            if lab=="r:add" {x("f20f584608")} elif lab=="r:sub" {x("f20f5c4608")} else {x("f20f594608")}
+            x("66480f7ec7") mneed("number") xjmp("r:number")
+            }
+        }
+    } else {return null}
+    xmark(miss)
+}
+
+// Inline only in dynamic loops. A miss calls the ordinary helper with
+// exactly the original arguments, even on a signed overflow.
+var X_REL={"eq":148,"ne":149,"lt":156,"gt":159,"le":158,"ge":157}
+func xhot(name) {
+    var slow=xlabel() var done=xlabel()
+    if name=="poll" and not M_PAR {
+        mget(mglobal("raw_v_W_total"))
+        mmem(59,0,mglobal("raw_v_W_limit"))
+        xj(142,done)
+    } elif name=="truth" {
+        x("4889f84883e0fb4883f802") xj(133,slow)
+        x("4889f848c1e802")
+        xjmp(done)
+    } elif name=="index" or name=="assign" {
+        x("4885ff") xj(132,slow) x("40f6c707") xj(133,slow)
+        x("48833f05") xj(133,slow)
+        x("40f6c601") xj(132,slow)
+        x("4889f148d1e9483b4f08") xj(131,slow)
+        x("488b4718")
+        if name=="index" {x("488b04c8")} else {x("488914c84889d0")}
+        xjmp(done)
+    } elif X_REL[name]!=null or ["add","sub","mul","band","bor","bxor"].contains(name) {
+        x("4889f84821f0a801") xj(132,slow)
+        if name=="add" {x("488d47ff4801f0") xj(128,slow)}
+        elif name=="sub" {x("488d4eff4889f84829c8") xj(128,slow)}
+        elif name=="mul" {x("4889f848d1f8488d4eff480fafc1") xj(128,slow) x("4883c801")}
+        elif name=="bor" {x("4889f84809f0")}
+        elif name=="bxor" {x("4889f84831f04883c801")}
+        elif name!="band" {
+            x("4839f70f") X_B.push(X_REL[name]) x("c00fb6c08d048502000000")
+        }
+        xjmp(done)
+    } else {return False}
+    xmark(slow) xcall("r:"+name) xmark(done)
+    return True
+}

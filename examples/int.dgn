@@ -1,0 +1,12 @@
+func fact(n: int) -> int {
+  var result=1
+  for (var k=2; k<=n; k++) {result=result*k}
+  return result
+}
+func fib(n: int) -> int {if n<2 {return n} return fib(n-1)+fib(n-2)}
+func calc(n: int) -> int {
+  var i=0 var x=7
+  while i<n {x=(x*17+23)%1000003 i=i+1}
+  return x
+}
+showln("Dragon ✓",fib(15),fact(7),calc(10),-5,0,9223372036854775807+1)

@@ -1,0 +1,6 @@
+import "package:dragon_mysql" as pkg
+
+func main() {
+    showln("ok")
+}
+main()

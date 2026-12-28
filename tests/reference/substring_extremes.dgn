@@ -1,0 +1,5 @@
+showln("hello".substring(-3, 9223372036854775807))
+showln("hello".substring(1, 9223372036854775807))
+showln("hello".substring(9223372036854775807, 9223372036854775807))
+showln("hello".substring(2, -9))
+showln("hello".substring(0, 3))

@@ -1,0 +1,343 @@
+// `dragon migrate`.  The built-in rename table is tools/renames.txt.
+func mg_parse_table(text) {
+    var names = {}
+    var args = {}
+    var in_args = False
+    for line in text.split("\n") {
+        var l = line.trim()
+        if l == "" or l.starts_with("#") { continue }
+        if l == "[args]" { in_args = True continue }
+        var eq = l.find("=")
+        if eq >= 0 {
+            var a = l.substring(0, eq).trim()
+            var b = l.substring(eq + 1, len(l)).trim()
+            if in_args { args["a:" + a] = b } else { names["n:" + a] = b }
+        }
+    }
+    return [names, args]
+}
+
+func mg_is_ident_start(c) {
+    var o = ord(c)
+    return (o >= 65 and o <= 90) or (o >= 97 and o <= 122) or c == "_"
+}
+
+func mg_is_ident(c) {
+    var o = ord(c)
+    return (o >= 48 and o <= 57) or (o >= 65 and o <= 90) or (o >= 97 and o <= 122) or c == "_"
+}
+
+func mg_is_space(c) { return c == " " or c == "\t" or c == "\n" or c == "\r" }
+
+// returns [text, count]
+func mg_source(src, tbl, rename_strings) {
+    var names = tbl[0]
+    var args = tbl[1]
+    var n = len(src)
+    var out = []
+    var cnt = 0
+    var i = 0
+    var stack = []
+    var prev_sig = ""
+    while i < n {
+        var c = src[i]
+        var c2 = ""
+        if i + 1 < n { c2 = src[i + 1] }
+        if c == "/" and c2 == "/" {
+            while i < n and src[i] != "\n" { out.push(src[i]) i = i + 1 }
+            continue
+        }
+        if c == "/" and c2 == "*" {
+            out.push("/*")
+            i = i + 2
+            while i < n and not (src[i] == "*" and i + 1 < n and src[i + 1] == "/") { out.push(src[i]) i = i + 1 }
+            if i < n {
+                out.push("*/")
+                i = i + 2
+            }
+            continue
+        }
+        var is_raw = c == "r" and (c2 == "\"" or c2 == "'") and (i == 0 or not mg_is_ident(src[i - 1]))
+        if c == "\"" or c == "'" or is_raw {
+            if is_raw {
+                out.push("r")
+                i = i + 1
+            }
+            var q = src[i]
+            out.push(q)
+            i = i + 1
+            var body = []
+            while i < n and src[i] != q {
+                if src[i] == "\\" and not is_raw and i + 1 < n {
+                    body.push(src[i])
+                    body.push(src[i + 1])
+                    i = i + 2
+                    continue
+                }
+                body.push(src[i])
+                i = i + 1
+            }
+            var btxt = body.join("")
+            var repl = null
+            if rename_strings { repl = names.get("n:" + btxt) }
+            if repl != null {
+                out.push(repl)
+                cnt = cnt + 1
+            } else { out.push(btxt) }
+            if i < n {
+                out.push(q)
+                i = i + 1
+            }
+            prev_sig = q
+            continue
+        }
+        if c == "`" {
+            out.push("`")
+            i = i + 1
+            while i < n and src[i] != "`" {
+                if src[i] == "$" and i + 1 < n and src[i + 1] == "{" {
+                    var depth = 0
+                    var j = i + 1
+                    var s0 = j + 1
+                    while j < n {
+                        if src[j] == "{" { depth = depth + 1 }
+                        elif src[j] == "}" {
+                            depth = depth - 1
+                            if depth == 0 { break }
+                        }
+                        j = j + 1
+                    }
+                    var jend = j
+                    if jend > n { jend = n }
+                    var inner = src.substring(s0, jend)
+                    var r = mg_source(inner, tbl, rename_strings)
+                    cnt = cnt + r[1]
+                    out.push("${")
+                    out.push(r[0])
+                    out.push("}")
+                    i = j + 1
+                    if i > n { i = n }
+                    continue
+                }
+                if src[i] == "\\" and i + 1 < n {
+                    out.push(src[i])
+                    out.push(src[i + 1])
+                    i = i + 2
+                    continue
+                }
+                out.push(src[i])
+                i = i + 1
+            }
+            if i < n {
+                out.push("`")
+                i = i + 1
+            }
+            prev_sig = "`"
+            continue
+        }
+        if mg_is_ident_start(c) {
+            var s1 = i
+            while i < n and mg_is_ident(src[i]) { i = i + 1 }
+            var word = src.substring(s1, i)
+            var k = i
+            while k < n and (src[k] == " " or src[k] == "\t") { k = k + 1 }
+            var next = ""
+            if k < n { next = src[k] }
+            var enclosing = ""
+            if len(stack) > 0 { enclosing = stack[len(stack) - 1] }
+            var after_dot = prev_sig == "."
+            var nw = names.get("n:" + word)
+            var aw = args.get("a:" + word)
+            if nw != null {
+                out.push(nw)
+                cnt = cnt + 1
+            } elif aw != null {
+                var map_key = enclosing == "{" and next == ":" and (prev_sig == "{" or prev_sig == ",") and not after_dot
+                if map_key { out.push(word) } else {
+                    out.push(aw)
+                    cnt = cnt + 1
+                }
+            } else { out.push(word) }
+            prev_sig = "a"
+            continue
+        }
+        if c == "(" or c == "[" or c == "{" { stack.push(c) }
+        elif c == ")" or c == "]" or c == "}" {
+            if len(stack) > 0 { stack.pop() }
+        }
+        out.push(c)
+        if not mg_is_space(c) { prev_sig = c }
+        i = i + 1
+    }
+    return [out.join(""), cnt]
+}
+
+func mg_declared_names(src) {
+    var out = []
+    for line in src.split("\n") {
+        var t = line.trim()
+        for kw in ["class ", "func "] {
+            if t.starts_with(kw) {
+                var rest = t.substring(len(kw), len(t))
+                var nm = ""
+                var k = 0
+                while k < len(rest) and mg_is_ident(rest[k]) {
+                    nm = nm + rest[k]
+                    k = k + 1
+                }
+                if nm != "" and not out.contains(nm) { out.push(nm) }
+            }
+        }
+    }
+    return out
+}
+
+// split_inclusive('\n')
+func mg_lines_inclusive(src) {
+    var out = []
+    var cur = ""
+    for c in src {
+        cur = cur + c
+        if c == "\n" {
+            out.push(cur)
+            cur = ""
+        }
+    }
+    if cur != "" { out.push(cur) }
+    return out
+}
+
+func mg_markdown(src, tbl, rename_strings) {
+    var out = ""
+    var total = 0
+    var block = ""
+    var in_code = False
+    var migrate_this = False
+    for line in mg_lines_inclusive(src) {
+        var tr = line.trim()
+        var raw_tr = line
+        var sp = 0
+        while sp < len(raw_tr) and (raw_tr[sp] == " " or raw_tr[sp] == "\t") { sp = sp + 1 }
+        raw_tr = raw_tr.substring(sp, len(raw_tr))
+        if raw_tr.starts_with("```") {
+            if in_code {
+                if migrate_this {
+                    var r = mg_source(block, tbl, rename_strings)
+                    total = total + r[1]
+                    out = out + r[0]
+                } else { out = out + block }
+                block = ""
+                in_code = False
+                out = out + line
+            } else {
+                in_code = True
+                var lang = raw_tr
+                while lang.starts_with("`") { lang = lang.substring(1, len(lang)) }
+                lang = lang.trim()
+                migrate_this = lang == "" or lang == "dragon" or lang == "dgn"
+                out = out + line
+            }
+        } elif in_code { block = block + line }
+        else { out = out + line }
+    }
+    return [out + block, total]
+}
+
+func mg_collect(path, out) {
+    if file.exists(path) and not file.is_dir(path) {
+        if path.ends_with(".dgn") or path.ends_with(".md") { out.push(path) }
+        return null
+    }
+    if not file.is_dir(path) { return null }
+    var names = os.listdir(path)
+    names.sort()
+    for nm in names {
+        if nm.starts_with(".") or nm == "android" or nm == "ios" or nm == "node_modules" { continue }
+        mg_collect(ca_join(path, nm), out)
+    }
+}
+
+func cli_migrate(home, args) {
+    var paths = []
+    var dry = False
+    var strings = False
+    var table_file = null
+    var i = 0
+    while i < len(args) {
+        var a = args[i]
+        if a == "--dry-run" { dry = True }
+        elif a == "--strings" { strings = True }
+        elif a == "--table" {
+            i = i + 1
+            if i < len(args) { table_file = args[i] } else { table_file = null }
+        } else { paths.push(a) }
+        i = i + 1
+    }
+    if len(paths) == 0 { paths.push(".") }
+    var ttext = null
+    if table_file != null {
+        ttext = file.read_all(table_file)
+        if ttext == null {
+            showln("can't read " + table_file + ": No such file or directory (os error 2)")
+            return 1
+        }
+    } else {
+        ttext = file.read_all(ca_join(ca_join(home, "tools"), "renames.txt"))
+        if ttext == null {
+            showln("rename table not found in " + ca_join(home, "tools"))
+            return 1
+        }
+    }
+    var tbl = mg_parse_table(ttext)
+    var files = []
+    for p in paths { mg_collect(p, files) }
+    if len(files) == 0 {
+        showln("no .dgn or .md files found")
+        return 1
+    }
+    var sources = []
+    for f in files {
+        var s = file.read_all(f)
+        if s != null { sources.push([f, s]) }
+    }
+    var newnames = []
+    for nk in tbl[0].keys() { newnames.push(tbl[0].get(nk)) }
+    var conflicts = []
+    for sf in sources {
+        if not sf[0].ends_with(".dgn") { continue }
+        if mg_source(sf[1], tbl, strings)[1] == 0 { continue }
+        for d in mg_declared_names(sf[1]) {
+            if newnames.contains(d) and tbl[0].get("n:" + d) == null {
+                conflicts.push(sf[0] + ": declares '" + d + "', which is now a built-in name; rename yours first")
+            }
+        }
+    }
+    if len(conflicts) > 0 {
+        for cf in conflicts { showln(cf) }
+        showln("nothing changed.")
+        return 1
+    }
+    var total = 0
+    var changed = 0
+    for sf2 in sources {
+        var r = null
+        if sf2[0].ends_with(".md") { r = mg_markdown(sf2[1], tbl, strings) } else { r = mg_source(sf2[1], tbl, strings) }
+        if r[1] > 0 {
+            total = total + r[1]
+            changed = changed + 1
+            if not dry {
+                if not file.write(sf2[0], r[0]) {
+                    showln("can't write " + sf2[0])
+                    return 1
+                }
+            }
+            var verb = "migrated"
+            if dry { verb = "would change" }
+            showln(verb + " " + sf2[0] + " (" + str(r[1]) + " names)")
+        }
+    }
+    var tail = ""
+    if dry { tail = " (dry run)" }
+    showln(str(changed) + " file(s), " + str(total) + " name(s)" + tail)
+    return 0
+}

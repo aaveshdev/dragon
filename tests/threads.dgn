@@ -1,0 +1,28 @@
+import "thread"
+func sq(x) {return x*x}
+func greet(x) {return "Hello "+x}
+func bad(x) {raise x}
+func produce(q,c) {
+    for (var i=0;i<500;i++) {
+        thread.atomic_add(c,1)
+        thread.send(q,i)
+    }
+    thread.close(q)
+    return 99
+}
+async func later(x) {return x+1}
+var task=later(41)
+var p=thread.spawn(greet,["Dragon"])
+showln(await p,await task,await p)
+var isoq=thread.isolate(sq,[101])
+showln(await isoq,thread.pmap(sq,[1,2,3,4,5,6],4))
+showln(thread.pmap(greet,["a","b","c"],2))
+var q=thread.channel(3)
+var c=thread.atomic(0)
+var producer=thread.spawn(produce,[q,c])
+var sum=0
+for (var k=0;k<500;k++) {sum=sum+thread.recv(q)}
+showln(await producer,sum,thread.atomic_get(c),thread.try_recv(q))
+try {var z=thread.spawn(bad,["caught"]) showln(await z)} catch (why) {showln(why)}
+var m=thread.shared()
+showln(thread.shared_add(m,"val",7),thread.shared_get(m,"val"),thread.shared_keys(m))

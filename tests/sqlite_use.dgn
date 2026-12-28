@@ -1,0 +1,6 @@
+import sqlite
+var db = sqlite.open(":memory:")
+db.exec("create table t(a integer, b text)")
+db.exec("insert into t values (1, 'x'), (2, 'y')")
+var rows = db.query("select a, b from t order by a")
+for r in rows { showln(str(r)) }

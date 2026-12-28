@@ -1,0 +1,27 @@
+import "math"
+import "json"
+var greeting = "hi "
+var calls = 0
+func add(a: int, b: int) -> int { calls = calls + 1 return a + b }
+func hyp(a: float, b: float) -> float { return math.sqrt(a * a + b * b) }
+func greet(name: str) -> str { return greeting + name + "!" }
+func words(s: str) -> strlist { return s.split(" ") }
+func join2(xs: strlist) -> str {
+    var out = ""
+    for w in xs { out = out + w.upper() + "," }
+    return out
+}
+func isbig(n: int) -> bool { return n > 100 }
+func fact(n: int) -> int {
+    var r = 1
+    for (var i = 2; i <= n; i = i + 1) { r = r * i }
+    return r
+}
+func fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }
+func lens(s: str) -> int { return s.length + len(s) }
+func mk() -> strlist {
+    var l = ["a", "b"]
+    l.push("c")
+    return l
+}
+func esc(s: str) -> str { return json.encode(s) }

@@ -1,0 +1,10 @@
+import "avr/native"
+import "Servo.h"
+var servo = 0
+func setup() { servo=Servo_attach(9) }
+func loop() {
+    Servo_write(servo,0)
+    delay(1000)
+    Servo_write(servo,90)
+    delay(1000)
+}

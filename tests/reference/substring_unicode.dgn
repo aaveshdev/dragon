@@ -1,0 +1,8 @@
+showln("Aé中🙂B".substring(1, 4))
+showln("नमस्ते दुनिया".substring(0, 2))
+showln("سلام".substring(1, 3))
+showln("café".substring(3, 4))
+showln("🙂🙂".substring(-10, 1))
+showln("🙂🙂".substring(1, 9223372036854775807))
+showln("Aé中🙂B".substring(99, 100))
+showln("Aé中🙂B".substring(2, 2))

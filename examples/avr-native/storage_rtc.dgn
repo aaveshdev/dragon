@@ -1,0 +1,12 @@
+import "avr/native"
+import "SD.h"
+import "DS3231.h"
+import "EEPROM.h"
+func setup() {
+    Wire.begin()
+    Serial.begin(9600)
+    if SD.begin(10) and SD.readBlock(0) { Serial.printlnInt(SD.get(0)) }
+    if RTC_read() { Serial.printlnInt(RTC_year()) }
+    EEPROM.update(0,42)
+}
+func loop() {}

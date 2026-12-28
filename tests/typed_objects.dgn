@@ -1,0 +1,185 @@
+// Classes with declared fields.
+var checks = 0
+var failures = 0
+func same(name, got, want) {
+    checks = checks + 1
+    if got != want or typeof(got) != typeof(want) {
+        failures = failures + 1
+        showln("FAILED", name, "got", got, typeof(got), "wanted", want, typeof(want))
+    }
+}
+func message(work) {
+    try { work() } catch (e) { return str(e) }
+    return "no error"
+}
+// A whole literal such as 5.0 is an int, so expected decimals go through this.
+func real(x) { return x + 0.5 - 0.5 }
+
+class Ball {
+    x: float
+    v: float = 2
+    hits: int
+    name: str = "ball"
+    next: Ball
+    trail: list[float]
+    func init(x: float, v: float) {
+        this.x = x
+        this.v = v
+    }
+    func move(dt: float) {
+        this.x = this.x + this.v * dt
+        if this.x > 100.0 or this.x < 0.0 {
+            this.v = 0.0 - this.v
+            this.hits = this.hits + 1
+        }
+    }
+    func energy() -> float { return this.v * this.v * 0.5 }
+    func label() { return this.name + " " + str(this.hits) }
+    func twice() -> float { return this.energy() * 2 }
+}
+class Heavy extends Ball {
+    mass: float = 10
+    func init(x: float, v: float, mass: float) {
+        super.init(x, v)
+        this.mass = mass
+    }
+    func energy() -> float { return super.energy() * this.mass }
+}
+
+var b = Ball(1, 3)
+same("float field", b.x, real(1))
+same("whole becomes float", typeof(b.v), "number")
+same("int field", b.hits, 0)
+same("text field", b.name, "ball")
+same("empty field", b.next, null)
+same("list field", len(b.trail), 0)
+b.move(0.5)
+same("moved", b.x, 2.5)
+b.x = 7
+same("written from outside", b.x, real(7))
+same("text refused", message(func() { b.x = "a" }), "x must be a float, not string")
+same("decimal refused", message(func() { b.hits = 1.5 }), "hits must be an int, not number")
+same("unchanged after", b.x, real(7))
+b.extra = "new"
+same("other fields still work", b.extra, "new")
+b.trail.push(1.5)
+same("own list", len(b.trail) + len(Ball(1, 1).trail), 1)
+same("typeof", typeof(b), "instance")
+same("label", b.label(), "ball 0")
+
+var h = Heavy(1, 2, 3)
+same("inherited", h.x, real(1))
+same("own field", h.mass, real(3))
+same("overridden", h.energy(), real(6))
+same("called from the parent", h.twice(), real(12))
+same("parent's own", Ball(1, 2).twice(), real(4))
+func through(one: Ball) -> float { return one.energy() }
+same("declared parent, child given", through(h), real(6))
+same("wrong class", message(func() { through(message) }), "one must be a Ball, not function")
+same("wrong value", message(func() { through(3) }), "one must be a Ball, not int")
+same("null has no methods", message(func() { through(null) }), "Not a function")
+func field_of(one: Ball) { return one.x + 1 }
+same("null has no fields", message(func() { field_of(null) }), "x must be a float, not null")
+
+b.next = h
+same("object field", b.next.x, real(1))
+func chain(one: Ball) -> float {
+    one.next.x = one.next.x + 0.25
+    one.next.hits++
+    one.next.hits += 2
+    return one.next.x + one.next.hits
+}
+same("through a field", chain(b), 4.25)
+same("seen outside", h.hits, 3)
+same("replacing a method", message(func() { b.move = through }), "method move of a class with declared fields cannot be replaced")
+same("replacing on the class", message(func() { Ball.move = through }), "method move of a class with declared fields cannot be replaced")
+var held = b.energy
+same("method as a value", held(), b.energy())
+
+func run(count: int, steps: int) {
+    var balls: list[Ball] = []
+    for (var i: int = 0; i < count; i++) { balls.push(Ball(i * 0.1, 10.0 + i * 0.05)) }
+    balls.push(Heavy(1, 50, 2))
+    for (var s: int = 0; s < steps; s++) {
+        for one in balls { one.move(0.0166) }
+    }
+    var hits: int = 0
+    var total: float = 0
+    for one in balls {
+        hits += one.hits
+        total += one.x + one.energy()
+    }
+    return [hits, total]
+}
+class Plain {
+    func init(x, v) { this.x = x this.v = v this.hits = 0 this.mass = 1 }
+    func move(dt) {
+        this.x = this.x + this.v * dt
+        if this.x > 100.0 or this.x < 0.0 { this.v = 0.0 - this.v this.hits = this.hits + 1 }
+    }
+    func energy() { return this.v * this.v * 0.5 * this.mass }
+}
+func run_plain(count, steps) {
+    var balls = []
+    for (var i = 0; i < count; i++) { balls.push(Plain(i * 0.1, 10.0 + i * 0.05)) }
+    var last = Plain(real(1), real(50))
+    last.mass = 2
+    balls.push(last)
+    for (var s = 0; s < steps; s++) {
+        for one in balls { one.move(0.0166) }
+    }
+    var hits = 0
+    var total = 0.0
+    for one in balls {
+        hits = hits + one.hits
+        total = total + (one.x + one.energy())
+    }
+    return [hits, total]
+}
+var fast = run(200, 2000)
+var slow = run_plain(200, 2000)
+same("same hits", fast[0], slow[0])
+same("same total", fast[1], slow[1])
+same("something in the list", message(func() {
+    var balls: list[Ball] = [Ball(1, 1), 5]
+    for one in balls { one.move(1) }
+}), "one must be a Ball, not int")
+
+// Many short-lived objects while others stay alive.
+func churn(n: int) -> float {
+    var keep: Ball = Ball(1, 1)
+    keep.next = Ball(2, 2)
+    var s: float = 0
+    for (var i: int = 0; i < n; i++) {
+        var one: Ball = Ball(i, 1)
+        one.next = keep
+        s += one.next.next.x + one.x * 0.5
+    }
+    return s
+}
+same("cleanup", churn(20000), real(40000) + 0.25 * 19999 * 20000)
+
+func inner_use() {
+    var one: Ball = Ball(1, 2)
+    var go = func(dt) { one.move(dt) return one.x }
+    go(1)
+    return go(0.5)
+}
+same("captured object", inner_use(), real(4))
+class Node {
+    value: int
+    children: list[Node]
+    func init(value: int) { this.value = value }
+    func total() -> int {
+        var sum: int = this.value
+        for child in this.children { sum += child.total() }
+        return sum
+    }
+}
+var tree = Node(1)
+for (var i = 2; i < 6; i++) { tree.children.push(Node(i)) }
+tree.children[0].children.push(Node(100))
+same("tree", tree.total(), 115)
+same("large int field", message(func() { tree.value = 9000000000000000000 }), "no error")
+same("large int read", tree.value, 9000000000000000000)
+showln("checks", checks, "failures", failures)

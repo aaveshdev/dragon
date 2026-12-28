@@ -1,0 +1,359 @@
+// Helpers use internal word semantics. All public results are tagged.
+func byteCount(v) {
+    if kind(v)==4 {return C_strlen(v+8)}
+    if kind(v)==5 {return length(v)}
+    fail("ByteArray required") return 0
+}
+func byteData(v,size) {
+    if kind(v)==4 {return v+8}
+    var buf=alloc(size+1) var i=0
+    while i<size {poke(buf+i,un(iter(v,i))) i=i+1}
+    return buf
+}
+func byteList(p,size) {
+    var out=list(size) var i=0
+    while i<size {store(load(out+24)+8*i,octet(p+i)*2+1) i=i+1}
+    store(out+8,size) return out
+}
+func optInt(a,n,i,d) {
+    var v=param(a,n,i)
+    if kind(v)==2 {return un(v)}
+    return d
+}
+func m_file_write_bytes_slice(a,n) {
+    var path=param(a,n,0) var v=param(a,n,1)
+    if kind(path)!=4 {fail("Path required")}
+    var size=byteCount(v) var start=optInt(a,n,2,0) var end=optInt(a,n,3,size)
+    if start<0 {start=0}
+    if end<0 {end=0}
+    if end>size {end=size}
+    if start>end {return 2}
+    var p=byteData(v,size)
+    var f=C_fopen(path+8,"wb")
+    if f==0 {return 2}
+    var got=C_fwrite(p+start,1,end-start,f)
+    return tf(C_fclose(f)==0 and got==end-start)
+}
+func m_path_resolve(a,n) {
+    if kind(param(a,n,0))!=4 {return 0}
+    return m_os_realpath(a,n)
+}
+func m_time_date(a,n) {
+    var t=C_time(0) var m=map()
+    set(m,string("timestamp"),integer(t))
+    set(m,string("approx_year"),integer(1970+t/31536000))
+    return m
+}
+func m_time_date_now(a,n) {
+    var now=C_time(0) var t=alloc(64)
+    if C_localtime_r(address(now),t)==0 {return 0}
+    var m=map() var buf=alloc(64)
+    set(m,string("year"),integer(signed32(t+20)+1900))
+    set(m,string("month"),integer(signed32(t+16)+1))
+    set(m,string("day"),integer(signed32(t+12)))
+    set(m,string("hour"),integer(signed32(t+8)))
+    set(m,string("minute"),integer(signed32(t+4)))
+    set(m,string("second"),integer(signed32(t)))
+    C_strftime(buf,64,"%Y-%m-%d %H:%M:%S",t)
+    set(m,string("str"),fromC(buf)) return m
+}
+func hexBytes(p,size,uuid) {
+    var tab="0123456789abcdef" var out=strbuf(size*2+4) var i=0 var q=out+8
+    while i<size {
+        if uuid and (i==4 or i==6 or i==8 or i==10) {poke(q,45) q=q+1}
+        var v=octet(p+i)
+        poke(q,octet(tab+(v>>4))) poke(q+1,octet(tab+(v & 15)))
+        i=i+1 q=q+2
+    }
+    return out
+}
+func secureFill(p,size) {
+    while size>0 {
+        var got=C_getrandom(p,size,0)
+        if got<=0 {return 0}
+        p=p+got size=size-got
+    }
+    return 1
+}
+func m_uuid_v4(a,n) {
+    var p=alloc(16)
+    if not secureFill(p,16) {fail("random source unavailable")}
+    poke(p+6,(octet(p+6) & 15) | 64)
+    poke(p+8,(octet(p+8) & 63) | 128)
+    return hexBytes(p,16,1)
+}
+func m_net_utf8_encode(a,n) {
+    var v=param(a,n,0)
+    if kind(v)!=4 {return list(0)}
+    return byteList(v+8,C_strlen(v+8))
+}
+func m_net_utf8_decode(a,n) {
+    var v=param(a,n,0)
+    if kind(v)!=5 {return string("")}
+    var i=optInt(a,n,1,0) var end=optInt(a,n,2,length(v))
+    if i<0 {i=0}
+    if end>length(v) {end=length(v)}
+    if end<=i {return string("")}
+    var s=strbuf(end-i) var p=s+8
+    while i<end {
+        var c=un(iter(v,i)) & 255
+        if c!=0 {poke(p,c) p=p+1}
+        i=i+1
+    }
+    return s
+}
+func m_net_f64_from(a,n) {
+    var v=param(a,n,0) var i=optInt(a,n,1,0) var x=0 var j=0
+    if kind(v)!=5 or i<0 or i>=length(v) {return number(0)}
+    while j<8 {
+        x=x<<8
+        if i+j<length(v) {x=x | (un(iter(v,i+j)) & 255)}
+        j=j+1
+    }
+    return number(x)
+}
+func validBytes(v) {return kind(v)==4 or kind(v)==5}
+func digest(a,n,md) {
+    var v=param(a,n,0)
+    if not validBytes(v) {return 0}
+    var size=byteCount(v) var out=alloc(64) var got=0
+    if C_EVP_Digest(byteData(v,size),size,out,address(got),md,0)!=1 {return 0}
+    return hexBytes(out,got,0)
+}
+func m_crypto_sha256(a,n) {return digest(a,n,C_EVP_sha256())}
+func m_crypto_sha512(a,n) {return digest(a,n,C_EVP_sha512())}
+func m_crypto_md5(a,n) {return digest(a,n,C_EVP_md5())}
+func m_crypto_hmac_sha256(a,n) {
+    var k=param(a,n,0) var v=param(a,n,1)
+    if not validBytes(k) or not validBytes(v) {return 0}
+    var kl=byteCount(k) var size=byteCount(v) var out=alloc(32)
+    if C_HMAC(C_EVP_sha256(),byteData(k,kl),kl,byteData(v,size),size,out,0)==0 {return 0}
+    return hexBytes(out,32,0)
+}
+func m_crypto_pbkdf2(a,n) {
+    var k=param(a,n,0) var v=param(a,n,1)
+    if not validBytes(k) or not validBytes(v) {return 0}
+    var rounds=optInt(a,n,2,100000) var size=optInt(a,n,3,32)
+    if rounds<1 or rounds>2147483647 or size<0 or size>67108864 {return 0}
+    var kl=byteCount(k) var vl=byteCount(v) var out=alloc(size)
+    if C_PKCS5_PBKDF2_HMAC(byteData(k,kl),kl,byteData(v,vl),vl,rounds,C_EVP_sha256(),size,out)!=1 {return 0}
+    return byteList(out,size)
+}
+func m_crypto_random_bytes(a,n) {
+    var size=optInt(a,n,0,32)
+    if size<0 or size>67108864 {return 0}
+    var p=alloc(size)
+    if not secureFill(p,size) {return 0}
+    return byteList(p,size)
+}
+// AES-256-GCM wire format: nonce (12), payload, authentication tag (16).
+func aesGcm(a,n,enc) {
+    var v=param(a,n,0) var k=param(a,n,1)
+    if not validBytes(k) or not validBytes(v) {return 0}
+    if byteCount(k)!=32 {fail("AES-256 key must be exactly 32 bytes")}
+    var size=byteCount(v)
+    if not enc {size=size-28}
+    if size<0 {fail("Invalid ciphertext length")}
+    if size>99999972 {fail("data too large")}
+    var src=byteData(v,byteCount(v)) var out=alloc(size+44)
+    var iv=src var dest=out
+    if enc {
+        iv=out dest=out+12
+        if not secureFill(iv,12) {return 0}
+    } else {src=src+12}
+    var key=byteData(k,32) var ctx=C_EVP_CIPHER_CTX_new()
+    if ctx==0 {return 0}
+    var got=0 var tail=0
+    var ok=C_EVP_CipherInit_ex(ctx,C_EVP_aes_256_gcm(),0,key,iv,enc)==1
+    if ok and not enc {ok=C_EVP_CIPHER_CTX_ctrl(ctx,17,16,src+size)==1}
+    if ok {ok=C_EVP_CipherUpdate(ctx,dest,address(got),src,size)==1 and got==size}
+    if ok {ok=C_EVP_CipherFinal_ex(ctx,dest+got,address(tail))==1 and tail==0}
+    if ok and enc {ok=C_EVP_CIPHER_CTX_ctrl(ctx,16,16,dest+size)==1}
+    C_EVP_CIPHER_CTX_free(ctx)
+    if not ok {
+        C_memset(out,0,size+44)
+        if enc {fail("AES Encryption failed")}
+        fail("AES Decryption failed")
+    }
+    return byteList(out,size+28*enc)
+}
+func m_crypto_aes_encrypt(a,n) {return aesGcm(a,n,1)}
+func m_crypto_aes_decrypt(a,n) {return aesGcm(a,n,0)}
+func structSize(t) {
+    if C_strcmp(t,"pointer")==0 or C_strcmp(t,"string")==0 {return ptrBytes()}
+    if C_strcmp(t,"u8")==0 or C_strcmp(t,"i8")==0 or C_strcmp(t,"byte")==0 or C_strcmp(t,"char")==0 {return 1}
+    if C_strcmp(t,"u16")==0 or C_strcmp(t,"i16")==0 or C_strcmp(t,"short")==0 {return 2}
+    if C_strcmp(t,"u32")==0 or C_strcmp(t,"i32")==0 or C_strcmp(t,"int")==0 or C_strcmp(t,"f32")==0 or C_strcmp(t,"float")==0 {return 4}
+    if C_strcmp(t,"u64")==0 or C_strcmp(t,"i64")==0 or C_strcmp(t,"long")==0 or C_strcmp(t,"f64")==0 or C_strcmp(t,"double")==0 or C_strcmp(t,"pointer")==0 or C_strcmp(t,"string")==0 {return 8}
+    return 0
+}
+func structFloat(t) {
+    if C_strcmp(t,"f32")==0 or C_strcmp(t,"float")==0 {return 4}
+    if C_strcmp(t,"f64")==0 or C_strcmp(t,"double")==0 {return 8}
+    return 0
+}
+// The layout record is [fields, size, abi]. abi describes how a foreign call passes the struct by value:
+// bit 0 / bit 1: the first / second eight bytes hold only floats (System V passes them in vector registers);
+// bits 2-5: element size (4 or 8) when every field is the same float type, else 0; bits 6-8: field count
+// when that is 1 to 4 (a homogeneous float aggregate, which AArch64 passes one element per vector register).
+func m_struct_def(a,n) {
+    var name=param(a,n,0) var fields=param(a,n,1)
+    if kind(name)!=4 or kind(fields)!=5 {return 0}
+    if W_layouts==0 {W_layouts=map()}
+    var d=map() var types=map() var off=0 var align=1 var i=0
+    var present=0 var ints=0 var same=-1 var count=0
+    while i<length(fields) {
+        var pair=iter(fields,i) i=i+1
+        if kind(pair)==5 and length(pair)>=2 {
+            var tname=cstr(iter(pair,0))
+            var size=structSize(tname)
+            if size>0 {
+                var fl=structFloat(tname)
+                if size>align {align=size}
+                off=(off+size-1) & -size
+                if off<16 {
+                    present=present | (1<<(off>>3))
+                    if fl==0 {ints=ints | (1<<(off>>3))}
+                }
+                count=count+1
+                if fl==0 {same=0} elif same==-1 {same=fl} elif same!=fl {same=0}
+                set(types,iter(pair,1),iter(pair,0))
+                set(d,iter(pair,1),integer(off*16+size)) off=off+size
+            }
+        }
+    }
+    var len0=number(i2d((off+align-1) & -align))
+    var abi=0
+    if (present & 1)!=0 and (ints & 1)==0 {abi=abi | 1}
+    if (present & 2)!=0 and (ints & 2)==0 {abi=abi | 2}
+    if same>0 and count>=1 and count<=4 {abi=abi | (same<<2) | (count<<6)}
+    var info=list(4) push(info,d) push(info,len0) push(info,integer(abi)) push(info,integer(align)) push(info,types) set(W_layouts,name,info)
+    return len0
+}
+func m_struct_create(a,n) {
+    var name=param(a,n,0) var defn=index(W_layouts,name)
+    if defn==0 {return 0}
+    var p=map() var size=un(iter(defn,1))
+    set(p,string("__struct_id__"),name) set(p,string("__bytes__"),byteList(alloc(size),size))
+    return p
+}
+// Field storage follows the declared C type.
+func structField(a,n,write) {
+    var p=param(a,n,0) var name=param(a,n,1)
+    if kind(p)!=6 or kind(name)!=4 {return 0}
+    var defn=index(W_layouts,lookup(p,string("__struct_id__")))
+    if defn==0 {return 0}
+    var layout=lookup(iter(defn,0),name) var buf=lookup(p,string("__bytes__"))
+    if layout==0 or kind(buf)!=5 {return 0}
+    var pos=un(layout)>>4 var size=un(layout) & 15 var j=0 var bits=0
+    if pos+size>length(buf) {return 0}
+    var t=cstr(lookup(iter(defn,4),name)) var fl=structFloat(t)
+    if write {
+        var v=param(a,n,2)
+        if fl==4 {bits=narrowFloat(dbl(v))}
+        elif fl==8 {bits=dbl(v)}
+        else {bits=un(v)}
+        while j<size {assign(buf,integer(pos+j),integer((bits>>(8*j)) & 255)) j=j+1}
+        set(p,name,v) return 0
+    }
+    while j<size {bits=bits | ((un(iter(buf,pos+j)) & 255)<<(8*j)) j=j+1}
+    if fl==4 {return number(widenFloat(bits))}
+    if fl==8 {return number(bits)}
+    if size<8 and (C_strcmp(t,"i8")==0 or C_strcmp(t,"char")==0 or C_strcmp(t,"i16")==0 or C_strcmp(t,"i32")==0 or C_strcmp(t,"int")==0 or C_strcmp(t,"short")==0) {
+        var sign=1<<(size*8-1)
+        if (bits & sign)!=0 {bits=bits-(sign<<1)}
+    }
+    return integer(bits)
+}
+func m_struct_get(a,n) {return structField(a,n,0)}
+func m_struct_set(a,n) {return structField(a,n,1)}
+
+// mem.alloc is string-compatible. A private trailer retains capacity
+// across embedded zeros without pinning allocations in a global registry.
+func m_mem_alloc(a,n) {
+    var size=un(param(a,n,0))
+    if size<=0 {size=1}
+    if size>100000000 {fail("buffer too large")}
+    var s=leaf(size+32) var cap=blockSize(s) store(s,4) store(s+cap-16,0x4452414742554646) store(s+cap-8,size)
+    W_bufLast=s W_bufSize=size
+    return s
+}
+func m_mem_addr(a,n) {
+    var v=param(a,n,0)
+    if kind(v)==4 {return integer(v+8)}
+    if kind(v)==5 {return integer(load(v+24))}
+    return 0
+}
+func bufCapacity(v) {
+    if W_bufLast==v {return W_bufSize}
+    var cap=blockSize(v)
+    if cap>=32 and load(v+cap-16)==0x4452414742554646 {
+        var size=load(v+cap-8)
+        if size>=1 and size<=cap-25 {W_bufLast=v W_bufSize=size return size}
+    }
+    return -1
+}
+func bufferOp(a,n,width,write) {
+    W_hashText=0
+    var v=param(a,n,0) var off=un(param(a,n,1)) var value=param(a,n,2)
+    if n<2+write or off<0 {return 0}
+    var bits=0 var i=0
+    if kind(v)==5 {
+        if off>length(v)-width {return 0}
+        if width==1 {
+            if write {assign(v,integer(off),value) return 0}
+            return iter(v,off)
+        }
+        while i<width {
+            if write {assign(v,integer(off+i),integer((un(value)>>(8*i)) & 255))}
+            else {bits=bits | ((un(iter(v,off+i)) & 255)<<(8*i))}
+            i=i+1
+        }
+    } elif kind(v)==4 {
+        var size=bufCapacity(v)
+        if size<0 and not write {size=C_strlen(v+8)}
+        if off>size-width {return 0}
+        var p=v+8+off
+        if write {
+            if width==1 {poke(p,un(value))} else {store32(p,un(value))}
+            W_last=0 W_src=0
+        } elif width==1 {return integer(octet(p))}
+        else {bits=u32(p)}
+    } else {return 0}
+    if write {return 0}
+    return number(i2d(bits))
+}
+func m_mem_read_byte(a,n) {return bufferOp(a,n,1,0)}
+func m_mem_write_byte(a,n) {return bufferOp(a,n,1,1)}
+func m_mem_read_int(a,n) {return bufferOp(a,n,4,0)}
+func m_mem_write_int(a,n) {return bufferOp(a,n,4,1)}
+// Raw foreign addresses have the same lifetime contract as ffi.call.
+func addrOffset(a,n) {
+    if n<2 or kind(load(a))!=2 or un(load(a))==0 {return 0}
+    return un(load(a))+un(load(a+8))
+}
+func m_mem_read_ptr(a,n) {var p=addrOffset(a,n) if p==0 {return 0} if ptrBytes()==4 {return integer(u32(p))} return integer(load(p))}
+func m_mem_read_mem_int(a,n) {var p=addrOffset(a,n) if p==0 {return 0} return integer(u32(p))}
+func m_mem_read_float(a,n) {var p=addrOffset(a,n) if p==0 {return 0} return number(widenFloat(u32(p)))}
+func m_mem_write_float(a,n) {
+    var p=addrOffset(a,n)
+    if p!=0 and n>=3 {store32(p,narrowFloat(dbl(load(a+16)))) W_last=0 W_src=0}
+    return 0
+}
+func m_mem_read_string(a,n) {
+    var p=un(param(a,n,0))
+    if p==0 {return 0}
+    return fromC(p)
+}
+func streamWrite(p,size,count,b) {
+    var len0=size*count var pos=load(b+8)
+    if len0<0 or len0>100000000-pos {return 0}
+    if pos+len0>=load(b+16) {
+        var cap=(pos+len0)*2+1024
+        var ptr0=C_realloc(load(b),cap)
+        if ptr0==0 {return 0}
+        store(b,ptr0) store(b+16,cap)
+    }
+    C_memcpy(load(b)+pos,p,len0)
+    store(b+8,pos+len0) poke(load(b)+pos+len0,0) return len0
+}

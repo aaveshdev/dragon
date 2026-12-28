@@ -1,0 +1,19 @@
+var box = {"a": [1.5, 2.5, 3.5], "b": [1, 2, 3]}
+func get(k) { return box[k] }
+func t1(k) -> float {
+    var done = get(k)
+    var total: float = 0
+    if done != null { for one in done { total = total + one } return total }
+    for (var i: int = 0; i < 3; i++) { total = total + 1.0 }
+    return total
+}
+func t2(k) -> float { var done = get(k) var total: float = 0 for one in done { total = total + one } return total }
+func t3(k) -> int { var done = get(k) var total: int = 0 for one in done { total = total + one } return total }
+func t4(k, n: int) -> float {
+    var done = box[k]
+    var total: float = 0
+    if done != null { for one in done { total = total + one } return total }
+    for (var i: int = 0; i < n; i++) { total = total + i / 2 }
+    return total
+}
+showln(t1("a"), t2("a"), t2("b"), t3("b"), t4("a", 3), t4("b", 3), t4("zz", 4))

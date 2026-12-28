@@ -1,0 +1,350 @@
+// `dragon preview`: serves the app in a browser. The app is compiled to a shared library, loaded into this
+// process and driven through the same dgn_app_* functions the Android, iOS and Windows hosts use.
+// Started by `dragon preview [dir] [--port N] [--open]`; the first argument is the compiler to rebuild with.
+import "net"
+import "ffi"
+import "os"
+import "file"
+import "path"
+import "json"
+import "time"
+
+var COMPILER = argv[0]
+var HOME = argv[1]
+var DIR = "."
+var PORT = 8080
+var OPEN = False
+var k = 2
+while k < len(argv) {
+    var a = argv[k]
+    if a == "--port" {
+        if k + 1 < len(argv) { PORT = parse_int(argv[k + 1]) }
+        if PORT == null or PORT <= 0 { PORT = 8080 }
+        k = k + 2
+    } elif a == "--open" { OPEN = True k = k + 1 }
+    else { DIR = a k = k + 1 }
+}
+// a path to lib/ or to lib/main.dgn means the app folder above it
+if not file.exists(path.join(DIR, "lib/main.dgn")) {
+    if path.basename(DIR) == "lib" and file.exists(path.join(DIR, "main.dgn")) { DIR = path.dirname(DIR) }
+}
+var MEDIA = "{\"width\":411,\"height\":891,\"pixelRatio\":2.625,\"top\":24,\"bottom\":0,\"left\":0,\"right\":0,\"keyboard\":0,\"brightness\":\"light\",\"textScale\":1.0,\"locale\":\"en_US\"}"
+var EXT = ".so"
+if os.name() == "windows" { EXT = ".dll" }
+var WORK = path.join(DIR, ".dragon_preview")
+var DOCS = path.join(DIR, ".dragon_docs")
+var LIB = null
+var VERSION = 1
+var BUILDS = 0
+
+func entry() {
+    var main = "lib/main.dgn"
+    var text = file.read_all(path.join(DIR, "package.json"))
+    if text != null {
+        var meta = json.decode(text)
+        if typeof(meta) == "map" and typeof(meta.get("main", null)) == "string" { main = meta.get("main", main) }
+    }
+    return path.join(DIR, main)
+}
+func build() {
+    BUILDS = BUILDS + 1
+    file.mkdir(WORK)
+    var out = path.join(WORK, "app" + str(BUILDS) + EXT)
+    var rc = os.run_image(COMPILER, ["--app", entry(), "-o", out])
+    if rc != 0 or not file.exists(out) { return null }
+    return out
+}
+func load_app(libpath) {
+    file.mkdir(DOCS)
+    var l = ffi.loadlib(libpath)
+    if l == null { return null }
+    ffi.def(l, "dgn_app_init", "string", ["string", "string"])
+    ffi.def(l, "dgn_app_render", "string", [])
+    ffi.def(l, "dgn_app_event", "int", ["string"])
+    ffi.def(l, "dgn_app_is_dirty", "int", [])
+    ffi.def(l, "dgn_app_tick", "i64", ["i64"])
+    ffi.def(l, "dgn_app_platform_calls", "string", [])
+    ffi.def(l, "dgn_app_platform_result", "int", ["string", "string"])
+    ffi.def(l, "dgn_app_back", "int", [])
+    ffi.def(l, "dgn_app_set_media", "int", ["string"])
+    ffi.def(l, "dgn_app_lifecycle", "int", ["string"])
+    ffi.def(l, "dgn_app_last_error", "string", [])
+    var err = ffi.call(l, "dgn_app_init", os.realpath(DOCS), MEDIA)
+    if err != null and err != "" { showln("Error: " + str(err)) return null }
+    return l
+}
+func snapshot(dir, out, depth) {
+    if depth > 16 or not file.is_dir(dir) { return null }
+    for item in os.listdir(dir) {
+        var p = path.join(dir, item)
+        if file.is_dir(p) { snapshot(p, out, depth + 1) }
+        elif item.ends_with(".dgn") { out[p] = file.read_all(p) }
+    }
+    return null
+}
+func same(a, b) {
+    if len(a) != len(b) { return False }
+    for key in a.keys() { if b.get(key, null) != a[key] { return False } }
+    return True
+}
+func render() {
+    if LIB == null { return "{\"v\":1,\"error\":\"the app did not build; see the terminal\"}" }
+    var s = ffi.call(LIB, "dgn_app_render")
+    if s == null { return "{\"v\":1,\"error\":\"render failed\"}" }
+    return s
+}
+func mime(p) {
+    var ext = path.extname(p).lower()
+    if ext == ".png" or ext == "png" { return "image/png" }
+    if ext == ".jpg" or ext == ".jpeg" or ext == "jpg" or ext == "jpeg" { return "image/jpeg" }
+    if ext == ".gif" or ext == "gif" { return "image/gif" }
+    if ext == ".webp" or ext == "webp" { return "image/webp" }
+    if ext == ".svg" or ext == "svg" { return "image/svg+xml" }
+    if ext == ".json" or ext == "json" { return "application/json" }
+    if ext == ".ttf" or ext == "ttf" { return "font/ttf" }
+    return "application/octet-stream"
+}
+func yes(v) {
+    if v != 0 and v != null and v != False { return "true" }
+    return "false"
+}
+func unescape(s) { return s.replace("%20", " ") }
+func quoted(text) {
+    return "\"" + str(text).replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t") + "\""
+}
+func forward_slashes(p) { return p.replace("\\", "/") }
+
+// Requests go through the curl program. net.request would make this server need libcurl.dll, which
+// Windows does not have, and the server would not start at all.
+func fetch(method, url, headers, body, timeout) {
+    if not url.starts_with("http://") and not url.starts_with("https://") { return {"status": 0, "error": "only http and https are supported"} }
+    file.mkdir(WORK)
+    var base = forward_slashes(os.realpath(WORK)) + "/request"
+    var out = base + ".body"
+    var head = base + ".headers"
+    var code = base + ".status"
+    file.write(out, "")
+    file.write(head, "")
+    var cfg = "url = " + quoted(url) + "\n"
+    if method == "HEAD" { cfg = cfg + "head\n" }
+    else { cfg = cfg + "request = " + quoted(method) + "\n" }
+    for name in headers.keys() { cfg = cfg + "header = " + quoted(str(name) + ": " + str(headers[name])) + "\n" }
+    if body != "" {
+        file.write(base + ".send", body)
+        cfg = cfg + "data-binary = " + quoted("@" + base + ".send") + "\n"
+    }
+    var seconds = int(timeout / 1000)
+    if seconds < 1 { seconds = 30 }
+    cfg = cfg + "max-time = " + str(seconds).split(".")[0] + "\n"
+    cfg = cfg + "location\nmax-redirs = 5\nproto = \"=http,https\"\nsilent\nshow-error\n"
+    cfg = cfg + "output = " + quoted(out) + "\ndump-header = " + quoted(head) + "\nwrite-out = \"%{http_code}\"\n"
+    file.write(base + ".cfg", cfg)
+    var program = "curl"
+    if os.name() == "windows" { program = "curl.exe" }
+    // only our own file names reach the shell; everything from the app is inside the config file
+    var rc = os.system(program + " -q -K \"" + base + ".cfg\" > \"" + code + "\"")
+    var status = parse_int(str(file.read_all(code)).trim())
+    if rc != 0 or status == null or status == 0 { return {"status": 0, "error": "request failed (curl code " + str(rc) + ")"} }
+    var found = {}
+    for line in str(file.read_all(head)).split("\n") {
+        if line.starts_with("HTTP/") { found = {} }
+        var colon = line.index_of(":")
+        if colon > 0 { found[line.substring(0, colon).lower()] = line.substring(colon + 1, len(line)).trim() }
+    }
+    return {"status": status, "body": str(file.read_all(out)), "headers": found}
+}
+func proxy_http(payload) {
+    var spec = null
+    try { spec = json.decode(payload) } catch (e) { return json.encode({"status": 0, "error": str(e)}) }
+    if typeof(spec) != "map" { return json.encode({"status": 0, "error": "invalid request"}) }
+    var method = str(spec.get("method", "GET")).upper()
+    for letter in method.split("") { if not "ABCDEFGHIJKLMNOPQRSTUVWXYZ-".contains(letter) { return json.encode({"status": 0, "error": "invalid HTTP method"}) } }
+    var body = spec.get("body", null)
+    var parts = spec.get("bodyParts", null)
+    if typeof(parts) == "list" {
+        body = ""
+        for part in parts {
+            if typeof(part) == "map" and typeof(part.get("text", null)) == "string" { body = body + part["text"] }
+        }
+    }
+    var headers = spec.get("headers", {})
+    if typeof(headers) != "map" { headers = {} }
+    var payload = ""
+    if body != null { payload = body }
+    var r = fetch(method, str(spec.get("url", "")), headers, payload, spec.get("timeout", 30000))
+    if r["status"] == 0 { return json.encode({"status": 0, "error": r["error"]}) }
+    return json.encode({"status": r["status"], "body": r["body"], "headers": r["headers"]})
+}
+func query_value(url, key) {
+    var idx = url.index_of("?")
+    if idx < 0 { return "" }
+    for kv in url.substring(idx + 1, len(url)).split("&") {
+        if kv.starts_with(key + "=") { return kv.substring(len(key) + 1, len(kv)) }
+    }
+    return ""
+}
+func percent_decode(s) {
+    var out = ""
+    var i = 0
+    var hex = "0123456789ABCDEF"
+    while i < len(s) {
+        var c = s.substring(i, i + 1)
+        if c == "%" and i + 2 < len(s) + 0 and i + 2 <= len(s) - 1 {
+            var hi = hex.index_of(s.substring(i + 1, i + 2).upper())
+            var lo = hex.index_of(s.substring(i + 2, i + 3).upper())
+            if hi >= 0 and lo >= 0 { out = out + chr(hi * 16 + lo) i = i + 3 continue }
+        }
+        if c == "+" { out = out + " " } else { out = out + c }
+        i = i + 1
+    }
+    return out
+}
+
+var SEEN = {}
+snapshot(path.join(DIR, "lib"), SEEN, 0)
+var LASTCHECK = now_ms()
+var APP = build()
+if APP != null { LIB = load_app(APP) }
+if LIB == null and APP == null { showln("Error: could not build " + entry()) exit(1) }
+var NO_CACHE = {"Cache-Control": "no-store"}
+var JSON_H = {"Content-Type": "application/json", "Cache-Control": "no-store"}
+var TEXT_H = {"Content-Type": "text/plain", "Cache-Control": "no-store"}
+var HTML_H = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+
+func maybe_reload() {
+    if now_ms() - LASTCHECK < 300 { return null }
+    LASTCHECK = now_ms()
+    var now = {}
+    snapshot(path.join(DIR, "lib"), now, 0)
+    if same(now, SEEN) { return null }
+    SEEN = now
+    var out = build()
+    if out == null { showln("[preview] reload failed: see the compiler output above") return null }
+    // the old code writes its screen state, and the new code reads it as it starts
+    if LIB != null { ffi.call(LIB, "dgn_app_lifecycle", "hot:save") }
+    var l = load_app(out)
+    if l == null { showln("[preview] reload failed: the new build did not start") return null }
+    LIB = l
+    // state is applied as screens are built, so build them now: another edit may come before the page asks
+    ffi.call(LIB, "dgn_app_render")
+    VERSION = VERSION + 1
+    showln("[preview] reloaded")
+    return null
+}
+
+// a fresh copy of the code with nothing carried over
+func restart() {
+    var out = build()
+    if out == null { return False }
+    file.write(path.join(DOCS, ".dragon_hot.json"), "")
+    var l = load_app(out)
+    if l == null { return False }
+    LIB = l
+    VERSION = VERSION + 1
+    showln("[preview] restarted")
+    return True
+}
+
+func handler(req, res) {
+    maybe_reload()
+    var url = req.path
+    var p = url
+    var q = ""
+    var cut = url.index_of("?")
+    if cut >= 0 { p = url.substring(0, cut) q = url.substring(cut + 1, len(url)) }
+    var m = req.method
+    var body = req.body
+    if m == "GET" and p == "/icons.ttf" {
+        res.send_file(path.join(HOME, "app/hosts/MaterialIcons-Regular.ttf"), 200, {"Content-Type": "font/ttf"})
+        return null
+    }
+    if m == "GET" and p.starts_with("/asset/") {
+        var rel = unescape(p.substring(7, len(p)))
+        if rel.contains("..") { res.send("forbidden", 403, {}) return null }
+        var found = null
+        if file.exists(path.join(DIR, rel)) and not file.is_dir(path.join(DIR, rel)) { found = path.join(DIR, rel) }
+        elif file.exists(path.join(DIR, "assets/" + rel)) and not file.is_dir(path.join(DIR, "assets/" + rel)) { found = path.join(DIR, "assets/" + rel) }
+        if found == null { res.send("not found", 404, {}) return null }
+        res.send_file(found, 200, {"Content-Type": mime(found)})
+        return null
+    }
+    if m == "POST" and p == "/api/http" {
+        res.send(proxy_http(body), 200, {"Content-Type": "application/json"})
+        return null
+    }
+    if m == "GET" and p == "/" {
+        var override = os.getenv("DRAGON_PREVIEW_HTML")
+        var page = path.join(HOME, "app/preview/index.html")
+        if override != null and override != "" and file.exists(override) { page = override }
+        res.send_file(page, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"})
+        return null
+    }
+    if m == "POST" and p == "/api/restart" {
+        res.send(yes(restart()), 200, TEXT_H)
+        return null
+    }
+    if m == "GET" and p == "/api/frame" { res.send(render(), 200, JSON_H) return null }
+    if m == "GET" and p == "/api/version" { res.send(str(VERSION), 200, TEXT_H) return null }
+    if m == "POST" and p == "/api/event" {
+        var ok = 0
+        if LIB != null { ok = ffi.call(LIB, "dgn_app_event", body) }
+        res.send(yes(ok), 200, TEXT_H)
+        return null
+    }
+    if m == "POST" and p == "/api/tick" {
+        var now = parse_int(body.trim())
+        if now == null { now = now_ms() }
+        var next = -1
+        var dirty = 0
+        if LIB != null {
+            next = ffi.call(LIB, "dgn_app_tick", now)
+            dirty = ffi.call(LIB, "dgn_app_is_dirty")
+        }
+        res.send(str(next) + "," + yes(dirty), 200, TEXT_H)
+        return null
+    }
+    if m == "GET" and p == "/api/platform" {
+        var s = "[]"
+        if LIB != null { s = ffi.call(LIB, "dgn_app_platform_calls") }
+        if s == null { s = "[]" }
+        res.send(s, 200, JSON_H)
+        return null
+    }
+    if m == "POST" and p == "/api/platform_result" {
+        var id = percent_decode(query_value(url, "id"))
+        var ok = 0
+        if LIB != null { ok = ffi.call(LIB, "dgn_app_platform_result", id, body) }
+        res.send(yes(ok), 200, TEXT_H)
+        return null
+    }
+    if m == "POST" and p == "/api/back" {
+        var ok = 0
+        if LIB != null { ok = ffi.call(LIB, "dgn_app_back") }
+        res.send(yes(ok), 200, TEXT_H)
+        return null
+    }
+    if m == "POST" and p == "/api/lifecycle" {
+        var ok = 0
+        if LIB != null { ok = ffi.call(LIB, "dgn_app_lifecycle", body.trim()) }
+        res.send(yes(ok), 200, TEXT_H)
+        return null
+    }
+    if m == "POST" and p == "/api/media" {
+        MEDIA = body
+        var ok = 0
+        if LIB != null { ok = ffi.call(LIB, "dgn_app_set_media", body) }
+        res.send(yes(ok), 200, TEXT_H)
+        return null
+    }
+    res.send("not found", 404, {})
+    return null
+}
+
+net.start_http_server(PORT, handler, "127.0.0.1")
+var URL = "http://127.0.0.1:" + str(PORT) + "/"
+showln("Dragon preview running at " + URL + "  (edit any .dgn under lib/ to reload, Ctrl+C to stop)")
+if OPEN {
+    if os.name() == "windows" { os.system("explorer " + URL) }
+    else { os.system("xdg-open " + URL + " >/dev/null 2>&1 &") }
+}
+while True { sleep(1) }

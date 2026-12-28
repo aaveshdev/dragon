@@ -1,0 +1,78 @@
+// Every formula is worked out twice: once in one piece, which the compiler may keep in registers, and once
+// with a function call for each step, which always uses the ordinary helpers. The answers must be identical.
+import "math"
+func plus(a, b) { return a + b }
+func minus(a, b) { return a - b }
+func times(a, b) { return a * b }
+func over(a, b) { return a / b }
+func below(a, b) { return a < b }
+
+class Point {
+    func init(x, y) {
+        this.x = x
+        this.y = y
+    }
+    func size() { return this.x * this.x + this.y * this.y }
+    func shifted(k) { return this.x + this.y * k - 0.5 }
+}
+
+var checks = 0
+var failures = 0
+func same(name, a, b) {
+    checks = checks + 1
+    if typeof(a) != typeof(b) or a != b {
+        failures = failures + 1
+        showln("WRONG", name, a, b)
+    }
+}
+var calls = 0
+func counted(v) {
+    calls = calls + 1
+    return v
+}
+
+var values = [0.1, -2.5, 3.0, 1000000.25, 7, -3, 0, 4000000000]
+for a in values {
+    for b in values {
+        same("sum of products", a * a + b * b, plus(times(a, a), times(b, b)))
+        same("literals", a * 0.5 + b * 1.25 - a * b * 0.125, minus(plus(times(a, 0.5), times(b, 1.25)), times(times(a, b), 0.125)))
+        same("nested", (a + 0.25) * (b - 1.5) - (a - b) * 2.0, minus(times(plus(a, 0.25), minus(b, 1.5)), times(minus(a, b), 2.0)))
+        if b != 0 { same("divide", a * 1.5 / b + a, plus(over(times(a, 1.5), b), a)) }
+        same("call first", counted(a) + b * 0.5, plus(a, times(b, 0.5)))
+        var p = Point(a, b)
+        same("fields", p.size(), plus(times(a, a), times(b, b)))
+        same("fields and literal", p.shifted(b), minus(plus(a, times(b, b)), 0.5))
+        var row = [a, b]
+        same("items", row[0] * 0.5 + row[1], plus(times(row[0], 0.5), row[1]))
+        var limit = plus(b, 0.5)
+        same("compare", a * 1.0 < b + 0.5, below(a, limit))
+        var seen = ""
+        if a > 2.0 or b < 0.0 { seen = "yes" } else { seen = "no" }
+        var wanted = "no"
+        if below(2, a) { wanted = "yes" }
+        if below(b, 0) { wanted = "yes" }
+        same("if", seen, wanted)
+        same("not", not (a >= 0.1 and b <= 3.0), below(a, 0.1) or below(3, b))
+    }
+}
+same("calls", calls, 64)
+
+// A value captured by a function keeps working.
+var total = 0.0
+func gather(v) { total = total + v * 0.5 }
+var n = 0
+while n < 1000 {
+    gather(n)
+    n = n + 1
+}
+same("captured", total, plus(249749.5, 0.5))
+
+var caught = ""
+try {
+    var zero = 0.0
+    var bad = 1.5 * 2.5 / zero + 1.0
+    caught = "no error " + str(bad)
+} catch (e) { caught = str(e) }
+showln("division by zero:", caught)
+showln("text:", "a" + str(1.5 * 3) + "b")
+showln("checks", checks, "failures", failures)

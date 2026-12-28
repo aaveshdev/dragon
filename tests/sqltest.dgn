@@ -1,0 +1,8 @@
+import sqlite
+import json
+var db=sqlite.open(":memory:")
+db.exec("create table t(x integer, y text, z real); insert into t values(1,'ok',0.25)")
+sqlite.exec(db,"insert into t values(:num, :msg, :val)",{"num":9223372036854775807,"msg":"hé","val":-3.25})
+showln(json.encode(sqlite.query(db,"select * from t where x>?",[0])))
+showln(db.close())
+try {db.exec("select 1")} catch(e) {showln(e)}

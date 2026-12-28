@@ -1,0 +1,28 @@
+var m = {}
+var i = 0
+while i < 40 { m[i * 3 - 20] = i; i = i + 1 }
+m["007"] = "lead"
+m["-0"] = "negz"
+m["12"] = "str12"
+m[12] = "int12"
+m["9223372036854775807"] = "max"
+m["9223372036854775808"] = "over"
+m["-9223372036854775808"] = "min"
+showln(m["12"], m[12], m["007"], m[7], m["-0"], m[0])
+showln(m[9223372036854775807], m["9223372036854775808"], m[-9223372036854775807 - 1])
+showln(len(m))
+m.remove("12")
+showln(m[12], len(m), m["12"])
+m[12] = "again"
+showln(m["12"], len(m))
+var ks = m.keys()
+showln(ks[0], ks[1], ks[len(ks)-1], len(ks))
+var f = {}
+f[1.5] = "a"; f[2] = "b"; f["2"] = "c"
+showln(f[1.5], f[2], f["1.5"], len(f))
+var j = 0
+while j < 200 { f[j] = j * j; j = j + 1 }
+j = 0
+var t = 0
+while j < 200 { t = t + f[j]; j = j + 2 }
+showln(t, len(f))

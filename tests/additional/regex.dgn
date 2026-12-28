@@ -1,0 +1,15 @@
+var r=regex("([a-z]+)-([0-9]+)")
+showln(r.test("x-9"),r.test("ab"))
+showln(r.match("!abc-45"),r.groups("!abc-45"))
+var find=r.find_all
+showln(find("a-1;b-22"))
+showln(r.replace("a-1;b-22","yes"))
+showln(r.groups("no"),regex("["))
+showln(regex("x*").replace("é🙂","Y"))
+var m={"one":1}
+var setKey=m.set
+setKey("two",2)
+showln(m)
+m.clear()
+m.set("x",4)
+showln(m)

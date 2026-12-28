@@ -1,0 +1,9 @@
+import "arduino"
+import "registers.h"
+uart_begin(9600)
+analog_write(PWM_PIN,DUTY)
+while True {
+    var value=analog_read8(A0)
+    uart_write(value)
+    delay_ms(50)
+}

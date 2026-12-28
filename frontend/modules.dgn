@@ -1,0 +1,40 @@
+import "file"
+// Imports of a program's own modules.
+
+var G_BASE_DIR = ""
+
+func g_path_join(a, b) {
+    if a == "" { return b }
+    if a.ends_with("/") { return a + b }
+    return a + "/" + b
+}
+
+// parent directory text of a module name such as "a/b" -> "a", "ui" -> ""
+func g_mod_parent(name) {
+    var k = len(name) - 1
+    while k >= 0 {
+        if name[k] == "/" { return name.substring(0, k) }
+        k = k - 1
+    }
+    return ""
+}
+
+func g_load_user_module(module, base) {
+    var cands = [g_path_join(base, module + ".dgn"), g_path_join(g_path_join(base, "dgn_modules"), module + ".dgn")]
+    for path in cands {
+        if file.exists(path) {
+            var src = file.read_all(path)
+            if src != null {
+                var toks = lex(src)
+                if toks[0][0] != "ERROR" {
+                    var ast = null
+                    var ok = True
+                    try { ast = p_parse(toks) } catch (perr) { ok = False }
+                    if ok and ast != null { return ast }
+                }
+            }
+        }
+    }
+    return null
+}
+

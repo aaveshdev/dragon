@@ -1,0 +1,17 @@
+{
+  "name": "dragon_game",
+  "version": "1.0.0",
+  "description": "2D game toolkit for Dragon UI apps: fixed-step game loop, virtual-resolution canvas, touch/mouse/keyboard input, collision helpers, particles and scenes. Pure Dragon, runs on every platform the UI framework runs on.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "android",
+    "ios",
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "main": "lib/dragon_game.dgn"
+}

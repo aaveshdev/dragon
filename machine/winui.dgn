@@ -1,0 +1,175 @@
+// USER32 desktop host. The window procedure records notifications. Run
+// application code only after dispatch returns to avoid nested rendering.
+func winWide(text) {
+    var p=cstr(text)
+    var start=alloc(C_strlen(p)*2+8) var q=start
+    while octet(p)!=0 {
+        var c=octet(p) p=p+1
+        if c>=128 {
+            if c<224 {c=c & 31} elif c<240 {c=c & 15} else {c=c & 7}
+            while not ascii(p) {c=c*64+(octet(p) & 63) p=p+1}
+            if c>1114111 or c>=55296 and c<=57343 {c=65533}
+        }
+        if c>=65536 {
+            c=c-65536 store32(q,55296+(c>>10)) q=q+2 c=56320+(c & 1023)
+        }
+        store32(q,c) q=q+2
+    }
+    return start
+}
+func winProc(hwnd,msg,wp,lp) {
+    if msg==2 {C_PostQuitMessage(0) W_closed=1 return 0}
+    if msg==5 {W_resize=1 return 0}
+    if msg==273 and lp!=0 and (wp & 4294901760)==0 {
+        W_clicked=wp & 65535 return 0
+    }
+    return C_DefWindowProcW(hwnd,msg,wp,lp)
+}
+func winCaption(v) {
+    if kind(v)!=6 {return string("")}
+    var t=index(v,string("text"))
+    if kind(t)==4 {return t}
+    if equal(index(v,string("type")),string("icon")) {return index(v,string("name"))}
+    var child=index(v,string("child"))
+    if kind(child)==6 {return winCaption(child)}
+    return string("")
+}
+func winControl(v,left,top,width,t) {
+    var name=string("STATIC") var style=0x50000001 var height=28
+    var title=winCaption(v)
+    var key=0 var toggle=0
+    if equal(t,string("button")) or equal(t,string("gesture")) {
+        name=string("BUTTON") style=0x50010000 height=38
+        key=index(v,string("onPressed"))
+        if key==0 {key=index(v,string("onTap"))}
+    } elif equal(t,string("checkbox")) or equal(t,string("switch")) {
+        toggle=1 name=string("BUTTON") style=0x50010003
+        key=index(v,string("onChanged"))
+    }
+    var id=length(W_controls)+1
+    if id>=65535 {fail("too many desktop controls")}
+    var hwnd=C_CreateWindowExW(0,winWide(name),winWide(title),style,left,top,width,height,W_win,id,W_instance,0)
+    if hwnd==0 {fail("could not create control")}
+    C_SendMessageW(hwnd,48,W_font,1)
+    if toggle {C_SendMessageW(hwnd,241,truth(index(v,string("value"))),0)}
+    if kind(key)!=4 and equal(name,string("BUTTON")) {C_EnableWindow(hwnd,0)}
+    push(W_controls,integer(hwnd)) push(W_events,key) push(W_checks,tf(toggle))
+    return height+8
+}
+func winLayout(v,left,top,width) {
+    if kind(v)!=6 or width<=0 {return 0}
+    var t=index(v,string("type"))
+    if equal(t,string("page")) {return winLayout(index(v,string("content")),left,top,width)}
+    if equal(t,string("scaffold")) {
+        var h=winLayout(index(v,string("appBar")),left,top,width)
+        h=h+winLayout(index(v,string("body")),left,top+h,width)
+        h=h+winLayout(index(v,string("fab")),left,top+h,width)
+        return h+winLayout(index(v,string("bottomNav")),left,top+h,width)
+    }
+    if equal(t,string("appBar")) {return winLayout(index(v,string("title")),left,top,width)}
+    if equal(t,string("visibility")) and not truth(index(v,string("visible"))) {return 0}
+    if equal(t,string("divider")) {return 12}
+    if equal(t,string("button")) or equal(t,string("gesture")) or equal(t,string("checkbox")) or equal(t,string("switch")) or equal(t,string("text")) or equal(t,string("icon")) {
+        return winControl(v,left,top,width,t)
+    }
+    var children=index(v,string("children"))
+    if kind(children)==5 and length(children)>0 {
+        var row=equal(index(v,string("dir")),string("horizontal"))
+        var stride=width/length(children) var total=0 var i=0
+        while i<length(children) {
+            var ch=iter(children,i)
+            if row {
+                var height=winLayout(ch,left+i*stride,top,stride-8)
+                if height>total {total=height}
+            } else {total=total+winLayout(ch,left,top+total,width)}
+            i=i+1
+        }
+        return total
+    }
+    return winLayout(index(v,string("child")),left,top,width)
+}
+// Types this basic window cannot draw. The WPF host renders them.
+func winUnsupported(v) {
+    if kind(v)!=6 {return 0}
+    var t=index(v,string("type"))
+    if equal(t,string("canvas")) or equal(t,string("scene3d")) or equal(t,string("video")) {return t}
+    var keys=list(8)
+    push(keys,string("content")) push(keys,string("body")) push(keys,string("child")) push(keys,string("appBar"))
+    push(keys,string("fab")) push(keys,string("bottomNav")) push(keys,string("title"))
+    var i=0
+    while i<length(keys) {
+        var r=winUnsupported(index(v,iter(keys,i)))
+        if r!=0 {return r}
+        i=i+1
+    }
+    var children=index(v,string("children"))
+    if kind(children)==5 {
+        i=0
+        while i<length(children) {
+            var r2=winUnsupported(iter(children,i))
+            if r2!=0 {return r2}
+            i=i+1
+        }
+    }
+    return 0
+}
+func winNote(kindName,left,top,width) {
+    var text=cat(cat(string("This app draws its own graphics ("),kindName),string("),\r\nwhich this basic window cannot show.\r\n\r\nRun the full Windows host instead:\r\n    dragon build <project> --platform windows\r\n    cd build\\windows\r\n    dotnet run -c Release\r\n\r\nIt needs the .NET 8 SDK."))
+    var hwnd=C_CreateWindowExW(0,winWide(string("STATIC")),winWide(text),0x50000000,left,top,width,230,W_win,1,W_instance,0)
+    if hwnd==0 {fail("could not create control")}
+    C_SendMessageW(hwnd,48,W_font,1)
+    push(W_controls,integer(hwnd)) push(W_events,0) push(W_checks,tf(0))
+}
+func winFrame() {
+    var tree=parseJSON(invoke(code("d:dragon_host_render"),0,0,0))
+    var i=0
+    while i<length(W_controls) {C_DestroyWindow(un(iter(W_controls,i))) i=i+1}
+    W_controls=list(8) W_events=list(8) W_checks=list(8)
+    var rect=alloc(16) C_GetClientRect(W_win,rect)
+    var width=u32(rect+8)
+    var title=index(tree,string("title"))
+    if truth(title) {C_SetWindowTextW(W_win,winWide(title))}
+    var root=index(tree,string("root"))
+    var unsupported=winUnsupported(root)
+    if unsupported!=0 {winNote(unsupported,20,22,width-40)}
+    else {winLayout(root,20,22,width-40)}
+    W_resize=0
+}
+func desktop() {
+    var docs=m_os_cwd(0,0)
+    uiInit(cstr(docs),"{\"width\":800,\"height\":600,\"pixelRatio\":1,\"textScale\":1,\"brightness\":\"light\",\"locale\":\"en_US\"}")
+    W_instance=C_GetModuleHandleW(0) W_font=C_GetStockObject(17)
+    var wc=alloc(72) var clsName=winWide(string("DragonDirectWindow"))
+    store(wc+8,code("r:winProc")) store(wc+24,W_instance)
+    store(wc+40,C_LoadCursorW(0,32512)) store(wc+48,6) store(wc+64,clsName)
+    if C_RegisterClassW(wc)==0 {fail("window class registration failed")}
+    W_win=C_CreateWindowExW(0,clsName,winWide(string("Dragon")),0xcf0000,0x80000000,0,800,600,0,0,W_instance,0)
+    if W_win==0 {fail("window creation failed")}
+    W_controls=list(0)
+    winFrame() C_ShowWindow(W_win,5)
+    C_SetTimer(W_win,1,16,0)
+    var msg=alloc(64)
+    while not W_closed {
+        var rc=C_GetMessageW(msg,0,0,0)
+        if rc<=0 {break}
+        C_TranslateMessage(msg) C_DispatchMessageW(msg)
+        if W_closed {break}
+        if W_clicked>0 and W_clicked<=length(W_events) {
+            var k=W_clicked-1 W_clicked=0
+            var event=iter(W_events,k)
+            if kind(event)==4 {
+                if truth(iter(W_checks,k)) {
+                    var suffix=string(":false")
+                    if C_SendMessageW(un(iter(W_controls,k)),240,0,0) {suffix=string(":true")}
+                    event=cat(event,suffix)
+                }
+                invoke(code("d:dragon_host_event"),address(event),1,0)
+            }
+        }
+        if u32(msg+8)==275 {
+            var now=b_now_ms(0,0)
+            invoke(code("d:dragon_host_tick"),address(now),1,0)
+        }
+        if W_resize or truth(invoke(code("d:dragon_host_is_dirty"),0,0,0)) {winFrame()}
+    }
+}

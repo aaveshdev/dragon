@@ -1,0 +1,2064 @@
+import "dragon/core" as *
+import "dragon/runtime" as *
+import "dragon/widgets" as *
+import "dragon/material" as *
+import "dragon/services" as *
+import "math"
+
+func x_call(obj, v) { return func() { obj.pick(v) } }
+func x_call2(fn, v) { return func() { fn(v) } }
+
+func x_opt(o) {
+    t = typeof(o)
+    if (t == "string" or t == "int" or t == "number") { return {value: o, label: str(o), icon: null} }
+    return {value: o.value, label: o.label ?? str(o.value), icon: o.icon}
+}
+
+class Segments extends View {
+    func init(options, selected = null, onChange = null, multi = False, key = null) {
+        super.init(key: key)
+        this.options = options
+        this.selected = selected
+        this.onChange = onChange
+        this.multi = multi
+    }
+    func isOn(v) {
+        if (this.multi) { return this.selected != null and this.selected.contains(v) }
+        return this.selected == v
+    }
+    func pick(v) {
+        if (this.onChange == null) { return }
+        if (not this.multi) {
+            this.onChange(v)
+            return
+        }
+        cur = this.selected == null ? [] : this.selected
+        out = []
+        found = False
+        for c in cur {
+            if (c == v) { found = True } else { out.push(c) }
+        }
+        if (not found) { out.push(v) }
+        this.onChange(out)
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        cells = []
+        i = 0
+        for raw in this.options {
+            o = x_opt(raw)
+            on = this.isOn(o.value)
+            fg = on ? cs.onSecondaryContainer : cs.onSurface
+            kids = []
+            if (on) { kids.push(Icon(Icons.check, size: 16, color: fg)) }
+            else if (o.icon != null) { kids.push(Icon(o.icon, size: 16, color: fg)) }
+            kids.push(Text(o.label, size: 14, color: fg, softWrap: False))
+            if (i > 0) { cells.push(Box(width: 1, color: cs.outline)) }
+            cells.push(Tap(onTap: x_call(this, o.value), child: Box(
+                height: 40, padding: Insets.symmetric(horizontal: 16), color: on ? cs.secondaryContainer : null,
+                alignment: Alignment.center, child: Row(kids, mainSize: "min", gap: 6))))
+            i = i + 1
+        }
+        return Box(height: 40, clipBehavior: "antiAlias",
+            decoration: Look(border: Border.all(color: cs.outline, width: 1), borderRadius: Corners.circular(20)),
+            child: Row(cells, mainSize: "min", cross: "stretch"))
+    }
+}
+
+class NavRail extends View {
+    func init(items, selected = 0, onChange = null, header = null, width = 80, key = null) {
+        super.init(key: key)
+        this.items = items
+        this.selected = selected
+        this.onChange = onChange
+        this.header = header
+        this.width = width
+    }
+    func pick(i) { if (this.onChange != null) { this.onChange(i) } }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        kids = []
+        if (this.header != null) { kids.push(this.header); kids.push(Space(height: 8)) }
+        i = 0
+        for it in this.items {
+            on = i == this.selected
+            kids.push(Tap(onTap: x_call(this, i), child: Box(width: this.width, padding: Insets.symmetric(vertical: 8),
+                child: Col([
+                    Box(width: 56, height: 32, alignment: Alignment.center,
+                        decoration: Look(color: on ? cs.secondaryContainer : null, borderRadius: Corners.circular(16)),
+                        child: Icon(it.icon, size: 24, color: on ? cs.onSecondaryContainer : cs.onSurfaceVariant)),
+                    Text(it.label, size: 12, weight: on ? 700 : 500, color: on ? cs.onSurface : cs.onSurfaceVariant)
+                ], mainSize: "min", gap: 4))))
+            i = i + 1
+        }
+        return Box(width: this.width, color: cs.surface, child: Col(kids, main: "start", cross: "center", mainSize: "max"))
+    }
+}
+
+class Steps extends View {
+    func init(steps, current = 0, onTap = null, key = null) {
+        super.init(key: key)
+        this.steps = steps
+        this.current = current
+        this.onTap = onTap
+    }
+    func pick(i) { if (this.onTap != null) { this.onTap(i) } }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        rows = []
+        i = 0
+        for st in this.steps {
+            done = i < this.current
+            active = i == this.current
+            dot = Box(width: 24, height: 24, alignment: Alignment.center,
+                decoration: Look(color: (done or active) ? cs.primary : cs.outline, shape: "circle"),
+                child: done ? Icon(Icons.check, size: 14, color: cs.onPrimary) : Text(str(i + 1), size: 12, color: cs.onPrimary))
+            body = [Text(st.title, size: 16, weight: active ? 700 : 500, color: (done or active) ? cs.onSurface : cs.onSurfaceVariant)]
+            if (st.subtitle != null) { body.push(Text(st.subtitle, size: 12, color: cs.onSurfaceVariant)) }
+            if (active and st.content != null) { body.push(Space(height: 8)); body.push(st.content) }
+            rows.push(Tap(onTap: x_call(this, i), child: Pad(Insets.symmetric(vertical: 8),
+                child: Row([dot, Grow(Col(body, cross: "start", mainSize: "min", gap: 2))], cross: "start", gap: 12))))
+            i = i + 1
+        }
+        return Col(rows, cross: "stretch", mainSize: "min")
+    }
+}
+
+class TableView extends View {
+    func init(columns, rows, striped = True, onRowTap = null, dense = False, key = null) {
+        super.init(key: key)
+        this.columns = columns
+        this.rows = rows
+        this.striped = striped
+        this.onRowTap = onRowTap
+        this.dense = dense
+    }
+    func pick(i) { if (this.onRowTap != null) { this.onRowTap(i) } }
+    func col(c) {
+        if (typeof(c) == "string") { return {label: c, flex: 2, align: "left"} }
+        return {label: c.label, flex: c.flex ?? 2, align: c.align ?? "left"}
+    }
+    func line(cells, header, bg, cs) {
+        out = []
+        n = len(this.columns)
+        k = 0
+        while (k < n) {
+            c = this.col(this.columns[k])
+            v = k < len(cells) ? cells[k] : ""
+            out.push(Grow(Text(str(v), size: 14, weight: header ? 700 : 400, textAlign: c.align, color: cs.onSurface), flex: c.flex))
+            k = k + 1
+        }
+        return Box(color: bg, padding: Insets.symmetric(horizontal: 12, vertical: this.dense ? 6 : 12),
+            child: Row(out, gap: 8))
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        labels = []
+        for c in this.columns { labels.push(this.col(c).label) }
+        kids = [this.line(labels, True, cs.surfaceVariant, cs)]
+        i = 0
+        for r in this.rows {
+            bg = (this.striped and i % 2 == 1) ? cs.surfaceVariant.withOpacity(0.4) : null
+            row = this.line(r, False, bg, cs)
+            kids.push(this.onRowTap == null ? row : Tap(onTap: x_call(this, i), child: row))
+            i = i + 1
+        }
+        return Col(kids, cross: "stretch", mainSize: "min")
+    }
+}
+
+class Suggest extends LiveView {
+    func init(options, onPick = null, hint = "Search", maxShown = 6, key = null) {
+        super.init(key: key)
+        this.options = options
+        this.onPick = onPick
+        this.hint = hint
+        this.maxShown = maxShown
+    }
+    func createState() { return SuggestState() }
+}
+class SuggestState extends Live {
+    func onInit() {
+        this.text = ""
+        this.ctl = TextController()
+    }
+    func pick(v) {
+        me = this
+        this.ctl.text = v
+        this.update(func() { me.text = "" })
+        if (this.widget.onPick != null) { this.widget.onPick(v) }
+    }
+    func build(ctx) {
+        me = this
+        cs = Theme.of(ctx).colorScheme
+        w = this.widget
+        kids = [Input(controller: this.ctl, hint: w.hint, icon: Icons.search,
+            onChange: func(v) { me.update(func() { me.text = v }) })]
+        q = this.text.lower()
+        if (len(q) > 0) {
+            rows = []
+            for o in w.options {
+                s = str(o)
+                if (len(rows) < w.maxShown and s.lower().index_of(q) >= 0) {
+                    rows.push(Item(title: Text(s), dense: True, onTap: x_call(me, s)))
+                }
+            }
+            if (len(rows) > 0) {
+                kids.push(Box(margin: Insets.only(top: 4), clipBehavior: "antiAlias",
+                    decoration: Look(color: cs.surface, border: Border.all(color: cs.outlineVariant, width: 1),
+                                     borderRadius: Corners.circular(8)),
+                    child: Col(rows, mainSize: "min", cross: "stretch")))
+            }
+        }
+        return Col(kids, mainSize: "min", cross: "stretch")
+    }
+}
+
+class SearchField extends View {
+    func init(hint = "Search", onChange = null, onSubmit = null, controller = null, key = null) {
+        super.init(key: key)
+        this.hint = hint
+        this.onChange = onChange
+        this.onSubmit = onSubmit
+        this.controller = controller
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        return Box(height: 48, padding: Insets.symmetric(horizontal: 16),
+            decoration: Look(color: cs.surfaceVariant, borderRadius: Corners.circular(24)),
+            child: Row([
+                Icon(Icons.search, size: 20, color: cs.onSurfaceVariant),
+                Grow(Input(controller: this.controller, hint: this.hint, onChange: this.onChange, onSubmit: this.onSubmit,
+                    decoration: FieldLook(hintText: this.hint, border: FieldBorder.none, isDense: True)))
+            ], gap: 12))
+    }
+}
+
+class Carousel extends LiveView {
+    func init(items, height = 180, onPage = null, key = null) {
+        super.init(key: key)
+        this.items = items
+        this.height = height
+        this.onPage = onPage
+    }
+    func createState() { return CarouselState() }
+}
+class CarouselState extends Live {
+    func onInit() { this.page = 0 }
+    func build(ctx) {
+        me = this
+        cs = Theme.of(ctx).colorScheme
+        w = this.widget
+        dots = []
+        i = 0
+        while (i < len(w.items)) {
+            dots.push(Box(width: 8, height: 8, margin: Insets.symmetric(horizontal: 3),
+                decoration: Look(color: i == this.page ? cs.primary : cs.outlineVariant, shape: "circle")))
+            i = i + 1
+        }
+        pages = []
+        for it in w.items { pages.push(Space(width: INFINITY, height: w.height, child: it)) }
+        return Col([
+            Box(height: w.height, child: Pager(children: pages, onPageChanged: func(p) {
+                me.update(func() { me.page = p })
+                if (w.onPage != null) { w.onPage(p) }
+            })),
+            Space(height: 8),
+            Row(dots, main: "center", mainSize: "min")
+        ], mainSize: "min", cross: "stretch")
+    }
+}
+
+class ReorderList extends View {
+    func init(items, itemBuilder, onReorder = null, key = null) {
+        super.init(key: key)
+        this.items = items
+        this.itemBuilder = itemBuilder
+        this.onReorder = onReorder
+    }
+    func move(pair) { if (this.onReorder != null) { this.onReorder(pair[0], pair[1]) } }
+    func build(ctx) {
+        rows = []
+        n = len(this.items)
+        i = 0
+        while (i < n) {
+            up = i > 0 ? IconButton(x_call2(this.moveFn(), [i, i - 1]), icon: Icon(Icons.arrow_upward, size: 20)) : Space(width: 48)
+            down = i < n - 1 ? IconButton(x_call2(this.moveFn(), [i, i + 1]), icon: Icon(Icons.arrow_downward, size: 20)) : Space(width: 48)
+            rows.push(Row([Grow(this.itemBuilder(this.items[i], i)), up, down], gap: 0))
+            i = i + 1
+        }
+        return Col(rows, mainSize: "min", cross: "stretch")
+    }
+    func moveFn() {
+        me = this
+        return func(pair) { me.move(pair) }
+    }
+}
+
+class Banner extends View {
+    func init(message, icon = null, actions = null, color = null, key = null) {
+        super.init(key: key)
+        this.message = message
+        this.icon = icon
+        this.actions = actions == null ? [] : actions
+        this.color = color
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        kids = []
+        if (this.icon != null) { kids.push(Icon(this.icon, size: 24, color: cs.onSecondaryContainer)) }
+        kids.push(Grow(Text(this.message, size: 14, color: cs.onSecondaryContainer)))
+        for a in this.actions { kids.push(a) }
+        return Box(padding: Insets.symmetric(horizontal: 16, vertical: 8), color: this.color ?? cs.secondaryContainer,
+            child: Row(kids, gap: 12))
+    }
+}
+
+class Rating extends View {
+    func init(value, onChange = null, max = 5, size = 28, color = null, key = null) {
+        super.init(key: key)
+        this.value = value
+        this.onChange = onChange
+        this.max = max
+        this.size = size
+        this.color = color
+    }
+    func pick(v) { if (this.onChange != null) { this.onChange(v) } }
+    func build(ctx) {
+        c = this.color ?? Colors.amber
+        stars = []
+        i = 1
+        while (i <= this.max) {
+            name = Icons.star_border
+            if (this.value >= i) { name = Icons.star }
+            else if (this.value >= i - 0.5) { name = Icons.star_half }
+            star = Icon(name, size: this.size, color: c)
+            stars.push(this.onChange == null ? star : Tap(onTap: x_call(this, i), child: star))
+            i = i + 1
+        }
+        return Row(stars, mainSize: "min")
+    }
+}
+
+class EmptyState extends View {
+    func init(title, icon = null, message = null, action = null, key = null) {
+        super.init(key: key)
+        this.title = title
+        this.icon = icon
+        this.message = message
+        this.action = action
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        kids = []
+        if (this.icon != null) { kids.push(Icon(this.icon, size: 56, color: cs.outline)); kids.push(Space(height: 12)) }
+        kids.push(Text(this.title, size: 18, bold: True, color: cs.onSurface, align: "center"))
+        if (this.message != null) {
+            kids.push(Space(height: 6))
+            kids.push(Text(this.message, size: 14, color: cs.onSurfaceVariant, align: "center"))
+        }
+        if (this.action != null) { kids.push(Space(height: 16)); kids.push(this.action) }
+        return Pad(32, child: Col(kids, main: "center", mainSize: "min")).centered()
+    }
+}
+
+class Calendar extends LiveView {
+    func init(selected = null, onPick = null, firstWeekday = 1, key = null) {
+        super.init(key: key)
+        this.selected = selected
+        this.onPick = onPick
+        this.firstWeekday = firstWeekday
+    }
+    func createState() { return CalendarState() }
+}
+class CalendarState extends Live {
+    func onInit() {
+        base = this.widget.selected == null ? DateTime.now() : this.widget.selected
+        this.year = base.year
+        this.month = base.month
+    }
+    func shift(n) {
+        m = this.month + n
+        y = this.year
+        if (m < 1) {
+            m = 12
+            y = y - 1
+        }
+        if (m > 12) {
+            m = 1
+            y = y + 1
+        }
+        me = this
+        this.update(func() {
+            me.year = y
+            me.month = m
+        })
+    }
+    func pick(d) {
+        if (this.widget.onPick != null) { this.widget.onPick(d) }
+        this.update()
+    }
+    func shifter(n) {
+        me = this
+        return func() { me.shift(n) }
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        w = this.widget
+        names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        first = DateTime(this.year, this.month, 1)
+        lead = (first.weekday() - w.firstWeekday + 7) % 7
+        total = first.daysInMonth()
+        head = []
+        k = 0
+        while (k < 7) {
+            head.push(Grow(Text(names[(w.firstWeekday - 1 + k) % 7], size: 12, color: cs.onSurfaceVariant, align: "center")))
+            k = k + 1
+        }
+        rows = [Row(head)]
+        day = 1 - lead
+        while (day <= total) {
+            cells = []
+            c = 0
+            while (c < 7) {
+                if (day < 1 or day > total) {
+                    cells.push(Grow(Space(height: 40)))
+                } else {
+                    d = DateTime(this.year, this.month, day)
+                    on = d.isSameDay(w.selected)
+                    cells.push(Grow(Tap(onTap: x_call(this, d), child: Box(height: 40, alignment: Alignment.center,
+                        decoration: Look(color: on ? cs.primary : null, shape: "circle"),
+                        child: Text(str(day), size: 14, color: on ? cs.onPrimary : cs.onSurface)))))
+                }
+                day = day + 1
+                c = c + 1
+            }
+            rows.push(Row(cells))
+        }
+        return Col([
+            Row([
+                IconButton(this.shifter(-1), icon: Icon(Icons.chevron_left)),
+                Grow(Text(months[this.month - 1] + " " + str(this.year), size: 16, bold: True, align: "center")),
+                IconButton(this.shifter(1), icon: Icon(Icons.chevron_right))
+            ]),
+            Col(rows, cross: "stretch", mainSize: "min", gap: 2)
+        ], mainSize: "min", cross: "stretch")
+    }
+}
+
+// ---------------------------------------------------------------- skeleton placeholders
+class Skeleton extends View {
+    func init(width = 200, height = 16, radius = 8, circle = False, key = null) {
+        super.init(key: key)
+        this.width = width
+        this.height = height
+        this.radius = radius
+        this.circle = circle
+    }
+    func build(ctx) {
+        var cs = Theme.of(ctx).colorScheme
+        return AnimFade(0.45, 800, pulse: True, child: Box(width: this.width, height: this.height,
+            decoration: Look(color: cs.surfaceVariant, borderRadius: this.circle ? null : this.radius,
+                             shape: this.circle ? "circle" : "rectangle")))
+    }
+}
+
+// placeholder rows for a list that is still loading
+class SkeletonList extends View {
+    // width is that of the longer line; by default the screen's width less the margins and avatar
+    func init(count = 5, avatar = True, width = null, key = null) {
+        super.init(key: key)
+        this.width = width
+        this.count = count
+        this.avatar = avatar
+    }
+    func build(ctx) {
+        var rows = []
+        var wide = this.width
+        if (wide == null) { wide = RT.media.width - 32 - (this.avatar ? 56 : 0) }
+        var i = 0
+        while (i < this.count) {
+            var cells = []
+            if (this.avatar) { cells.push(Skeleton(width: 44, height: 44, circle: True)) }
+            cells.push(Col([Skeleton(width: wide, height: 14), Skeleton(width: wide * 0.6, height: 12)],
+                           gap: 8, cross: "start", mainSize: "min"))
+            rows.push(Row(cells, gap: 12))
+            i = i + 1
+        }
+        return Col(rows, gap: 18, mainSize: "min", cross: "start")
+    }
+}
+
+// ---------------------------------------------------------------- one-time code and PIN entry
+func x_digits(text) {
+    var out = ""
+    for ch in text.split("") {
+        if (ch != "" and "0123456789".contains(ch)) { out = out + ch }
+    }
+    return out
+}
+
+// one field for a code from SMS or an authenticator app
+class OtpInput extends LiveView {
+    func init(length = 6, onChange = null, onComplete = null, obscure = False, autofocus = False, key = null) {
+        super.init(key: key)
+        this.length = length
+        this.onChange = onChange
+        this.onComplete = onComplete
+        this.obscure = obscure
+        this.autofocus = autofocus
+    }
+    func createState() { return OtpState() }
+}
+class OtpState extends Live {
+    func onInit() {
+        this.ctrl = TextController(text: "")
+        this.last = ""
+    }
+    func typed(v) {
+        var code = x_digits(v)
+        var w = this.widget
+        if (len(code) > w.length) { code = code.substring(0, w.length) }
+        this.ctrl.text = code
+        this.update()
+        if (code == this.last) { return }
+        this.last = code
+        if (w.onChange != null) { w.onChange(code) }
+        if (len(code) == w.length and w.onComplete != null) { w.onComplete(code) }
+    }
+    func build(ctx) {
+        var w = this.widget
+        var me = this
+        var hint = ""
+        while (len(hint) < w.length) { hint = hint + "-" }
+        return Input(controller: this.ctrl, keyboardType: "number", maxLength: w.length, obscureText: w.obscure,
+            autofocus: w.autofocus, textAlign: "center", hint: hint,
+            style: Font(fontSize: 26, letterSpacing: 10),
+            onChange: func(v) { me.typed(v) })
+    }
+}
+
+// dots and an on-screen keypad, for unlocking with a PIN
+class PinPad extends LiveView {
+    func init(length = 4, onComplete = null, title = null, error = null, key = null) {
+        super.init(key: key)
+        this.length = length
+        this.onComplete = onComplete
+        this.title = title
+        this.error = error
+    }
+    func createState() { return PinPadState() }
+}
+func x_pin_key(state, k) { return func() { state.press(k) } }
+class PinPadState extends Live {
+    func onInit() { this.pin = "" }
+    func press(k) {
+        var w = this.widget
+        var next = this.pin
+        if (k == "back") {
+            if (len(next) > 0) { next = next.substring(0, len(next) - 1) }
+        } elif (len(next) < w.length) {
+            next = next + k
+        }
+        var done = len(next) == w.length
+        this.pin = done ? "" : next
+        this.update()
+        if (done and w.onComplete != null) { w.onComplete(next) }
+    }
+    func build(ctx) {
+        var w = this.widget
+        var cs = Theme.of(ctx).colorScheme
+        var dots = []
+        var i = 0
+        while (i < w.length) {
+            var filled = i < len(this.pin)
+            dots.push(Box(width: 14, height: 14, decoration: Look(color: filled ? cs.primary : cs.surfaceVariant, shape: "circle")))
+            i = i + 1
+        }
+        var rows = []
+        if (w.title != null) { rows.push(Text(w.title, size: 18, align: "center")) }
+        rows.push(Row(dots, main: "center", gap: 16))
+        if (w.error != null) { rows.push(Text(w.error, size: 13, color: cs.error, align: "center")) }
+        for line in [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["", "0", "back"]] {
+            var cells = []
+            for k in line {
+                if (k == "") {
+                    cells.push(Space(width: 72, height: 64))
+                } else {
+                    var face = k == "back" ? Icon(Icons.backspace, size: 24, color: cs.onSurface) : Text(k, size: 26, color: cs.onSurface)
+                    cells.push(Tap(onTap: x_pin_key(this, k), child: Box(width: 72, height: 64, alignment: Alignment.center, child: face)))
+                }
+            }
+            rows.push(Row(cells, main: "center", gap: 12))
+        }
+        return Col(rows, gap: 12, cross: "stretch", mainSize: "min")
+    }
+}
+
+// ---------------------------------------------------------------- color picker
+class ColorPicker extends LiveView {
+    func init(color = null, onChange = null, key = null) {
+        super.init(key: key)
+        this.color = color == null ? Colors.blue : color
+        this.onChange = onChange
+    }
+    func createState() { return ColorPickerState() }
+}
+func x_pick_preset(state, c) { return func() { state.choose(c) } }
+func x_pick_part(state, part) { return func(v) { state.slide(part, v) } }
+class ColorPickerState extends Live {
+    func onInit() { this.load(this.widget.color) }
+    func load(c) {
+        var hsl = u_to_hsl(c)
+        this.h = hsl[0]
+        this.s = hsl[1]
+        this.l = hsl[2]
+        this.value = c.value
+        this.seen = c.value
+    }
+    // follow the color passed in only when the owner changes it, so the sliders do not drift
+    func onWidgetChange(oldWidget) {
+        var given = this.widget.color.value
+        if (given != this.seen and given != this.value) { this.load(this.widget.color) }
+        this.seen = given
+    }
+    func emit() {
+        this.update()
+        if (this.widget.onChange != null) { this.widget.onChange(Color(this.value)) }
+    }
+    func choose(c) {
+        var given = this.seen
+        this.load(c)
+        this.seen = given
+        this.emit()
+    }
+    func slide(part, v) {
+        if (part == "h") { this.h = v }
+        elif (part == "s") { this.s = v }
+        else { this.l = v }
+        this.value = u_hsl(this.h, this.s, this.l).value
+        this.emit()
+    }
+    func build(ctx) {
+        var cs = Theme.of(ctx).colorScheme
+        var now = Color(this.value)
+        var rows = []
+        var hex = "#" + u_hex2(now.r) + u_hex2(now.g) + u_hex2(now.b)
+        rows.push(Row([
+            Box(width: 56, height: 56, decoration: Look(color: now, borderRadius: 12)),
+            Text(hex, size: 18, bold: True, color: cs.onSurface)
+        ], gap: 16))
+        var presets = [Colors.red, Colors.pink, Colors.purple, Colors.indigo, Colors.blue, Colors.cyan,
+                       Colors.teal, Colors.green, Colors.amber, Colors.orange, Colors.brown, Colors.blueGrey]
+        var line = []
+        for c in presets {
+            line.push(Tap(onTap: x_pick_preset(this, c), child: Box(width: 40, height: 40,
+                decoration: Look(color: c, shape: "circle"))))
+            if (len(line) == 6) {
+                rows.push(Row(line, main: "spaceBetween"))
+                line = []
+            }
+        }
+        for part in [["h", "Hue", this.h, 360], ["s", "Saturation", this.s, 1], ["l", "Lightness", this.l, 1]] {
+            rows.push(Col([
+                Text(part[1], size: 12, color: cs.onSurfaceVariant),
+                Slider(part[2], x_pick_part(this, part[0]), min: 0, max: part[3])
+            ], cross: "stretch", mainSize: "min"))
+        }
+        return Col(rows, gap: 12, cross: "stretch", mainSize: "min")
+    }
+}
+
+// ---------------------------------------------------------------- tree view
+class TreeNode {
+    func init(label, children = null, icon = null, value = null, expanded = False) {
+        this.label = label
+        this.children = children == null ? [] : children
+        this.icon = icon
+        this.value = value == null ? label : value
+        this.expanded = expanded
+    }
+}
+
+class TreeView extends LiveView {
+    func init(nodes, onSelect = null, selected = null, key = null) {
+        super.init(key: key)
+        this.nodes = nodes
+        this.onSelect = onSelect
+        this.selected = selected
+    }
+    func createState() { return TreeViewState() }
+}
+func x_tree_tap(state, node, path, open) { return func() { state.tapped(node, path, open) } }
+class TreeViewState extends Live {
+    func onInit() { this.open = {} }
+    func tapped(node, path, open) {
+        if (len(node.children) > 0) { this.open[path] = not open }
+        this.update()
+        if (this.widget.onSelect != null) { this.widget.onSelect(node.value) }
+    }
+    func add(rows, nodes, prefix, depth, cs) {
+        var i = 0
+        for node in nodes {
+            var path = prefix + "/" + str(i)
+            var open = this.open[path]
+            if (open == null) { open = node.expanded }
+            var branch = len(node.children) > 0
+            var on = this.widget.selected != null and this.widget.selected == node.value
+            var cells = [Space(width: depth * 20)]
+            cells.push(branch ? Icon(open ? Icons.expand_more : Icons.chevron_right, size: 20, color: cs.onSurfaceVariant) : Space(width: 20))
+            if (node.icon != null) { cells.push(Icon(node.icon, size: 18, color: cs.primary)) }
+            cells.push(Grow(Text(node.label, size: 15, color: on ? cs.onSecondaryContainer : cs.onSurface)))
+            rows.push(Tap(onTap: x_tree_tap(this, node, path, open), child: Box(height: 40,
+                color: on ? cs.secondaryContainer : null, alignment: Alignment.centerLeft, child: Row(cells, gap: 6))))
+            if (branch and open) { this.add(rows, node.children, path, depth + 1, cs) }
+            i = i + 1
+        }
+    }
+    func build(ctx) {
+        var rows = []
+        this.add(rows, this.widget.nodes, "", 0, Theme.of(ctx).colorScheme)
+        return Col(rows, cross: "stretch", mainSize: "min")
+    }
+}
+
+// ---------------------------------------------------------------- Markdown viewer
+// Headings, paragraphs, bold, italic, inline code, links, lists, quotes, rules and fenced code blocks.
+func x_md_find(text, what, from) {
+    var n = len(text)
+    var m = len(what)
+    var i = from
+    while (i + m <= n) {
+        if (text.substring(i, i + m) == what) { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+// splits one line of text into styled spans and collects its links
+func x_md_inline(text, cs, links) {
+    var spans = []
+    var plain = ""
+    var i = 0
+    var n = len(text)
+    while (i < n) {
+        var ch = text[i]
+        var found = null
+        var next = i
+        if (ch == "`") {
+            var end = x_md_find(text, "`", i + 1)
+            if (end > i + 1) {
+                found = Span(text.substring(i + 1, end), style: Font(fontFamily: "monospace", backgroundColor: cs.surfaceVariant))
+                next = end + 1
+            }
+        } elif (ch == "*" and i + 1 < n and text[i + 1] == "*") {
+            var end2 = x_md_find(text, "**", i + 2)
+            if (end2 > i + 2) {
+                found = Span(text.substring(i + 2, end2), style: Font(fontWeight: 700))
+                next = end2 + 2
+            }
+        } elif (ch == "*" and i + 1 < n and text[i + 1] != " " and (i == 0 or " ([{\"'".contains(text[i - 1]))) {
+            var end3 = x_md_find(text, "*", i + 1)
+            if (end3 > i + 1 and text[end3 - 1] != " ") {
+                found = Span(text.substring(i + 1, end3), style: Font(fontStyle: "italic"))
+                next = end3 + 1
+            }
+        } elif (ch == "[") {
+            var mid = x_md_find(text, "](", i + 1)
+            var close = mid < 0 ? -1 : x_md_find(text, ")", mid + 2)
+            if (close > 0) {
+                var label = text.substring(i + 1, mid)
+                links.push([label, text.substring(mid + 2, close)])
+                found = Span(label, style: Font(color: cs.primary, decoration: "underline"))
+                next = close + 1
+            }
+        }
+        if (found == null) {
+            plain = plain + ch
+            i = i + 1
+        } else {
+            if (plain != "") { spans.push(Span(plain)) }
+            plain = ""
+            spans.push(found)
+            i = next
+        }
+    }
+    if (plain != "") { spans.push(Span(plain)) }
+    return spans
+}
+
+func x_md_link(fn, url) { return func() { fn(url) } }
+
+class Markdown extends View {
+    func init(text, onLink = null, key = null) {
+        super.init(key: key)
+        this.text = text
+        this.onLink = onLink
+    }
+    func flow(text, size, weight, cs) {
+        var links = []
+        var spans = x_md_inline(text, cs, links)
+        var body = RichText(Span(children: spans), style: Font(fontSize: size, fontWeight: weight, color: cs.onSurface))
+        if (this.onLink == null or len(links) == 0) { return body }
+        // text runs cannot be tapped on every platform, so each link also gets a button
+        var parts = [body]
+        for link in links { parts.push(FlatButton(x_md_link(this.onLink, link[1]), child: Text(link[0]))) }
+        return Col(parts, cross: "start", mainSize: "min")
+    }
+    func build(ctx) {
+        var cs = Theme.of(ctx).colorScheme
+        var out = []
+        var para = ""
+        var code = null
+        for raw in this.text.split("\n") {
+            var line = raw.ends_with("\r") ? raw.substring(0, len(raw) - 1) : raw
+            var t = line.trim()
+            if (code != null) {
+                if (t.starts_with("```")) {
+                    out.push(Box(padding: Insets.all(12), decoration: Look(color: cs.surfaceVariant, borderRadius: 8),
+                        child: Text(code.join("\n"), style: Font(fontFamily: "monospace", fontSize: 13, color: cs.onSurfaceVariant))))
+                    code = null
+                } else { code.push(line) }
+                continue
+            }
+            var level = 0
+            while (level < len(t) and level < 6 and t[level] == "#") { level = level + 1 }
+            var heading = level > 0 and level < len(t) and t[level] == " "
+            var bullet = t.starts_with("- ") or t.starts_with("* ") or t.starts_with("+ ")
+            var digits = 0
+            while (digits < len(t) and "0123456789".contains(t[digits])) { digits = digits + 1 }
+            var numbered = digits > 0 and digits + 1 < len(t) and t[digits] == "." and t[digits + 1] == " "
+            var quote = t.starts_with(">")
+            var rule = t == "---" or t == "***" or t == "___"
+            var fence = t.starts_with("```")
+            var block = t == "" or heading or bullet or numbered or quote or rule or fence
+            if (block and para != "") {
+                out.push(this.flow(para, 15, 400, cs))
+                para = ""
+            }
+            if (fence) { code = [] }
+            elif (heading) {
+                var sizes = [28, 23, 20, 18, 16, 15]
+                out.push(this.flow(t.substring(level + 1, len(t)), sizes[level - 1], 700, cs))
+            } elif (rule) {
+                out.push(Rule())
+            } elif (bullet) {
+                out.push(Row([Text("\u2022", size: 15, color: cs.onSurface), Grow(this.flow(t.substring(2, len(t)), 15, 400, cs))], gap: 8, cross: "start"))
+            } elif (numbered) {
+                out.push(Row([Text(t.substring(0, digits + 1), size: 15, color: cs.onSurface),
+                    Grow(this.flow(t.substring(digits + 2, len(t)), 15, 400, cs))], gap: 8, cross: "start"))
+            } elif (quote) {
+                out.push(Box(padding: Insets.symmetric(horizontal: 12, vertical: 8), color: cs.surfaceVariant,
+                    child: this.flow(t.substring(1, len(t)).trim(), 15, 400, cs)))
+            } elif (t != "") {
+                para = para == "" ? t : para + " " + t
+            }
+        }
+        if (para != "") { out.push(this.flow(para, 15, 400, cs)) }
+        if (code != null) {
+            out.push(Box(padding: Insets.all(12), decoration: Look(color: cs.surfaceVariant, borderRadius: 8),
+                child: Text(code.join("\n"), style: Font(fontFamily: "monospace", fontSize: 13, color: cs.onSurfaceVariant))))
+        }
+        return Col(out, gap: 10, cross: "start", mainSize: "min")
+    }
+}
+
+// ---------------------------------------------------------------- charts
+func x_chart_colors(given) {
+    if (given != null) { return given }
+    return [Colors.blue, Colors.orange, Colors.green, Colors.red, Colors.purple, Colors.teal, Colors.amber, Colors.brown]
+}
+func x_short(v) {
+    var r = round_int(v * 100) / 100
+    if (r == floor_int(r)) { return str(floor_int(r)) }
+    return str(r)
+}
+// lowest and highest value shown; zero is always included so bar lengths stay honest
+func x_range(series) {
+    var low = 0
+    var high = 0
+    for one in series {
+        for v in one {
+            if (v < low) { low = v }
+            if (v > high) { high = v }
+        }
+    }
+    if (high == low) { high = low + 1 }
+    return [low, high]
+}
+
+class BarChart extends View {
+    func init(values, labels = null, width = null, height = 200, color = null, showValues = True, key = null) {
+        super.init(key: key)
+        this.values = values
+        this.labels = labels
+        this.width = width
+        this.height = height
+        this.color = color
+        this.showValues = showValues
+    }
+    func build(ctx) {
+        var cs = Theme.of(ctx).colorScheme
+        var me = this
+        var wide = this.width == null ? RT.media.width - 32 : this.width
+        var paint = func(canvas, size) {
+            var n = len(me.values)
+            if (n == 0) { return }
+            var span = x_range([me.values])
+            var top = 18
+            var bottom = me.labels == null ? 4 : 20
+            var tall = size.height - top - bottom
+            var zero = top + tall * span[1] / (span[1] - span[0])
+            var slot = size.width / n
+            var fill = Paint(color: me.color == null ? cs.primary : me.color)
+            var i = 0
+            for v in me.values {
+                var h = tall * u_abs(v) / (span[1] - span[0])
+                var y = v >= 0 ? zero - h : zero
+                canvas.drawRRect(i * slot + slot * 0.15, y, slot * 0.7, h, 4, fill)
+                if (me.showValues) {
+                    var ty = v >= 0 ? y - 16 : y + h - 16
+                    canvas.drawText(x_short(v), i * slot + slot / 2, ty, style: Font(fontSize: 11, color: cs.onSurface), align: "center")
+                }
+                if (me.labels != null and i < len(me.labels)) {
+                    canvas.drawText(str(me.labels[i]), i * slot + slot / 2, size.height - 16, style: Font(fontSize: 11, color: cs.onSurfaceVariant), align: "center")
+                }
+                i = i + 1
+            }
+            canvas.drawLine(Offset(0, zero), Offset(size.width, zero), Paint(color: cs.outline, style: "stroke", strokeWidth: 1))
+        }
+        return Drawing(painter: paint, size: Size(wide, this.height))
+    }
+}
+
+// values is one list of numbers, or a list of such lists for several lines
+class LineChart extends View {
+    func init(values, labels = null, width = null, height = 200, colors = null, dots = True, key = null) {
+        super.init(key: key)
+        this.values = values
+        this.labels = labels
+        this.width = width
+        this.height = height
+        this.colors = colors
+        this.dots = dots
+    }
+    func build(ctx) {
+        var cs = Theme.of(ctx).colorScheme
+        var me = this
+        var wide = this.width == null ? RT.media.width - 32 : this.width
+        var series = []
+        if (len(this.values) > 0) {
+            series = typeof(this.values[0]) == "list" ? this.values : [this.values]
+        }
+        var paint = func(canvas, size) {
+            var count = 0
+            for one in series { count = max(count, len(one)) }
+            if (count == 0) { return }
+            var span = x_range(series)
+            var left = 34
+            var top = 8
+            var bottom = me.labels == null ? 8 : 22
+            var tall = size.height - top - bottom
+            var step = count > 1 ? (size.width - left - 8) / (count - 1) : 0
+            var grid = Paint(color: cs.outlineVariant, style: "stroke", strokeWidth: 1)
+            var k = 0
+            while (k <= 4) {
+                var y = top + tall * k / 4
+                canvas.drawLine(Offset(left, y), Offset(size.width, y), grid)
+                canvas.drawText(x_short(span[1] - (span[1] - span[0]) * k / 4), left - 4, y - 7, style: Font(fontSize: 10, color: cs.onSurfaceVariant), align: "right")
+                k = k + 1
+            }
+            var palette = x_chart_colors(me.colors)
+            var s = 0
+            for one in series {
+                var color = palette[s % len(palette)]
+                var path = Path()
+                var i = 0
+                for v in one {
+                    var x = left + i * step
+                    var y2 = top + tall * (span[1] - v) / (span[1] - span[0])
+                    if (i == 0) { path.moveTo(x, y2) } else { path.lineTo(x, y2) }
+                    if (me.dots) { canvas.drawCircle(Offset(x, y2), 3, Paint(color: color)) }
+                    i = i + 1
+                }
+                if (len(one) > 1) { canvas.drawPath(path, Paint(color: color, style: "stroke", strokeWidth: 2)) }
+                s = s + 1
+            }
+            if (me.labels != null) {
+                var j = 0
+                for label in me.labels {
+                    canvas.drawText(str(label), left + j * step, size.height - 16, style: Font(fontSize: 11, color: cs.onSurfaceVariant), align: "center")
+                    j = j + 1
+                }
+            }
+        }
+        return Drawing(painter: paint, size: Size(wide, this.height))
+    }
+}
+
+class PieChart extends View {
+    func init(values, labels = null, colors = null, size = 200, donut = False, key = null) {
+        super.init(key: key)
+        this.values = values
+        this.labels = labels
+        this.colors = colors
+        this.size = size
+        this.donut = donut
+    }
+    func build(ctx) {
+        var cs = Theme.of(ctx).colorScheme
+        var me = this
+        var palette = x_chart_colors(this.colors)
+        var total = 0
+        for v in this.values {
+            if (v > 0) { total = total + v }
+        }
+        var paint = func(canvas, size) {
+            if (total <= 0) { return }
+            var angle = -1.5707963267948966
+            var i = 0
+            for v in me.values {
+                if (v > 0) {
+                    var sweep = 6.283185307179586 * v / total
+                    canvas.drawArc(0, 0, size.width, size.height, angle, sweep, True, Paint(color: palette[i % len(palette)]))
+                    angle = angle + sweep
+                }
+                i = i + 1
+            }
+            if (me.donut) { canvas.drawCircle(Offset(size.width / 2, size.height / 2), size.width * 0.3, Paint(color: cs.surface)) }
+        }
+        var parts = [Drawing(painter: paint, size: Size(this.size, this.size))]
+        if (this.labels != null and total > 0) {
+            var i = 0
+            for label in this.labels {
+                if (i < len(this.values)) {
+                    var share = max(this.values[i], 0) * 100 / total
+                    parts.push(Row([
+                        Box(width: 12, height: 12, decoration: Look(color: palette[i % len(palette)], borderRadius: 3)),
+                        Text(str(label) + "  " + str(round_int(share)) + "%", size: 13, color: cs.onSurface)
+                    ], gap: 8, mainSize: "min"))
+                }
+                i = i + 1
+            }
+        }
+        return Col(parts, gap: 8, mainSize: "min")
+    }
+}
+
+// ---------------------------------------------------------------- translations and right-to-left layout
+I18N_TEXTS = {}
+I18N_CHOSEN = null
+
+func x_language(code) {
+    var text = code.split("-").join("_")
+    return text.split("_")[0]
+}
+
+class I18n {
+    // texts for one language, e.g. I18n.load("hi", {hello: "..."})
+    func load(code, texts) { I18N_TEXTS[code] = texts }
+    // null follows the device language; also sets the layout direction
+    func setLocale(code = null) {
+        I18N_CHOSEN = code
+        RT.direction = I18n.isRtl() ? "rtl" : "ltr"
+        RT.dirty = True
+    }
+    func locale() { return I18N_CHOSEN == null ? RT.media.locale : I18N_CHOSEN }
+    func isRtl() { return ["ar", "he", "iw", "fa", "ur", "yi", "ps", "sd"].contains(x_language(I18n.locale())) }
+    // the text for key in the current language, else English, else the key itself; {name} is filled from args
+    func t(key, args = null) {
+        var code = I18n.locale()
+        var found = null
+        for c in [code, x_language(code), "en"] {
+            if (found == null and I18N_TEXTS[c] != null) { found = I18N_TEXTS[c][key] }
+        }
+        if (found == null) { found = key }
+        if (args != null) {
+            for name in args.keys() { found = found.replace("{" + name + "}", str(args[name])) }
+        }
+        return found
+    }
+    // picks key.zero, key.one, key.two, key.few, key.many or key.other and fills {n}
+    func plural(key, n) {
+        var form = "other"
+        var arabic = x_language(I18n.locale()) == "ar"
+        if (n == 0) { form = "zero" }
+        elif (n == 1) { form = "one" }
+        elif (arabic and n == 2) { form = "two" }
+        elif (arabic and n % 100 >= 3 and n % 100 <= 10) { form = "few" }
+        elif (arabic and n % 100 >= 11) { form = "many" }
+        var text = I18n.t(key + "." + form, {n: n})
+        if (text == key + "." + form) { text = I18n.t(key + ".other", {n: n}) }
+        return text
+    }
+}
+
+// ---------------------------------------------------------------- maps
+// A draggable map drawn from web map tiles (OpenStreetMap by default).
+// The public OpenStreetMap servers are for light use: `app` must name your app and a way to reach you,
+// for example "MyShop/1.0 (you@example.com)", and the attribution must stay visible. For heavy use,
+// pass `tiles` from a map provider you have an account with.
+class MapMarker {
+    func init(latitude, longitude, color = null, onTap = null) {
+        this.latitude = latitude
+        this.longitude = longitude
+        this.color = color
+        this.onTap = onTap
+    }
+}
+
+// position of a longitude or latitude on the world picture that is `size` points wide (Web Mercator)
+func map_x(longitude, size) { return (longitude + 180) / 360 * size }
+func map_y(latitude, size) {
+    var lat = latitude > 85.05 ? 85.05 : (latitude < -85.05 ? -85.05 : latitude)
+    var rad = lat * math.PI / 180
+    return (1 - math.log(math.tan(rad) + 1 / math.cos(rad)) / math.PI) / 2 * size
+}
+func map_longitude(x, size) {
+    var lon = x / size * 360 - 180
+    while (lon > 180) { lon = lon - 360 }
+    while (lon < -180) { lon = lon + 360 }
+    return lon
+}
+func map_latitude(y, size) {
+    var n = math.PI * (1 - 2 * y / size)
+    return math.atan((math.exp(n) - math.exp(-n)) / 2) * 180 / math.PI
+}
+func map_size(zoom) {
+    var size = 256
+    var i = 0
+    while (i < zoom) {
+        size = size * 2
+        i = i + 1
+    }
+    return size
+}
+
+// a fixed white button: the map is light in every theme, so theme colours would not show on it
+func map_button(icon, onTap) {
+    return Touch(onTap: onTap, child: Box(width: 44, height: 44, alignment: Alignment.center,
+        decoration: Look(color: Colors.white, borderRadius: 8),
+        child: Icon(icon, size: 26, color: Colors.black)))
+}
+
+class TileMap extends LiveView {
+    func init(app, latitude = 0, longitude = 0, zoom = 13, markers = null, onMove = null, width = null, height = 320,
+              tiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attribution = "© OpenStreetMap contributors", key = null) {
+        super.init(key: key)
+        this.app = app
+        this.latitude = latitude
+        this.longitude = longitude
+        this.zoom = zoom
+        this.markers = markers == null ? [] : markers
+        this.onMove = onMove
+        this.width = width
+        this.height = height
+        this.tiles = tiles
+        this.attribution = attribution
+    }
+    func createState() { return TileMapState() }
+}
+
+class TileMapState extends Live {
+    func onInit() {
+        this.latitude = this.widget.latitude
+        this.longitude = this.widget.longitude
+        this.zoom = this.widget.zoom
+        this.last = null
+    }
+    // moving the map from outside: build it again with another position
+    func onWidgetChange(oldWidget) {
+        var w = this.widget
+        if (w.latitude != oldWidget.latitude or w.longitude != oldWidget.longitude) {
+            this.latitude = w.latitude
+            this.longitude = w.longitude
+        }
+        if (w.zoom != oldWidget.zoom) { this.zoom = w.zoom }
+    }
+    func moved() {
+        if (this.widget.onMove != null) { this.widget.onMove(this.latitude, this.longitude, this.zoom) }
+    }
+    func drag(point) {
+        if (this.last == null) {
+            this.last = point
+            return
+        }
+        var size = map_size(this.zoom)
+        var x = map_x(this.longitude, size) - (point.dx - this.last.dx)
+        var y = map_y(this.latitude, size) - (point.dy - this.last.dy)
+        if (y < 0) { y = 0 }
+        if (y > size) { y = size }
+        this.last = point
+        var me = this
+        this.update(func() {
+            me.longitude = map_longitude(x, size)
+            me.latitude = map_latitude(y, size)
+        })
+    }
+    func zoomBy(step) {
+        var next = this.zoom + step
+        if (next < 2 or next > 19) { return }
+        var me = this
+        this.update(func() { me.zoom = next })
+        this.moved()
+    }
+    func build(ctx) {
+        var w = this.widget
+        var me = this
+        var wide = w.width == null ? RT.media.width - 32 : w.width
+        var high = w.height
+        var size = map_size(this.zoom)
+        var left = floor_int(map_x(this.longitude, size) - wide / 2)
+        var top = floor_int(map_y(this.latitude, size) - high / 2)
+        var count = floor_int(size / 256)
+        var layers = []
+        var ty = floor_int(top / 256)
+        while (ty * 256 < top + high) {
+            var tx = floor_int(left / 256)
+            while (tx * 256 < left + wide) {
+                if (ty >= 0 and ty < count) {
+                    var column = ((tx % count) + count) % count
+                    var url = w.tiles.replace("{z}", str(this.zoom)).replace("{x}", str(column)).replace("{y}", str(ty))
+                    layers.push(Pin(left: 0, top: 0, child: Transform(dx: tx * 256 - left, dy: ty * 256 - top,
+                        child: Picture.network(url, width: 256, height: 256, fit: "fill", userAgent: w.app))))
+                }
+                tx = tx + 1
+            }
+            ty = ty + 1
+        }
+        for marker in w.markers {
+            var mx = map_x(marker.longitude, size) - left
+            var my = map_y(marker.latitude, size) - top
+            if (mx > -20 and mx < wide + 20 and my > 0 and my < high + 36) {
+                layers.push(Pin(left: 0, top: 0, child: Transform(dx: floor_int(mx - 18), dy: floor_int(my - 36),
+                    child: Touch(onTap: marker.onTap, child: Icon("location_on", size: 36, color: marker.color == null ? Colors.red : marker.color)))))
+            }
+        }
+        layers.push(Pin(right: 8, top: 8, child: Col([
+            map_button(Icons.add, func() { me.zoomBy(1) }),
+            map_button(Icons.remove, func() { me.zoomBy(-1) })
+        ], gap: 8, mainSize: "min")))
+        layers.push(Pin(right: 4, bottom: 2, child: Text(w.attribution, size: 11, color: Colors.black)))
+        return Box(width: wide, height: high, color: Theme.of(ctx).colorScheme.surfaceVariant,
+            child: Touch(
+                onPanStart: func(point) { me.last = point },
+                onPanUpdate: func(point) { me.drag(point) },
+                onPanEnd: func() {
+                    me.last = null
+                    me.moved()
+                },
+                child: Cut(child: Layers(layers, fit: "expand"))))
+    }
+}
+
+// ---------------------------------------------------------------- measuring
+// Reports where a widget is and how large it is. Keep the text it sends and pass it back as `rect`,
+// so the host only reports a change.
+class Measure extends Touch {
+    func init(child = null, rect = null, onChange = null, key = null) {
+        super.init(child: child, onRect: onChange, rect: rect, key: key)
+    }
+}
+
+func x_rect(text) {
+    if (text == null) { return null }
+    p = text.split(",")
+    return {x: parse_float(p[0]), y: parse_float(p[1]), w: parse_float(p[2]), h: parse_float(p[3])}
+}
+
+// ---------------------------------------------------------------- collapsing header
+class CollapsingHeader extends LiveView {
+    func init(title, child = null, expandedHeight = 180, collapsedHeight = 56, background = null,
+              leading = null, actions = null, color = null, foregroundColor = null, key = null) {
+        super.init(key: key)
+        this.title = title
+        this.child = child
+        this.expandedHeight = expandedHeight
+        this.collapsedHeight = collapsedHeight
+        this.background = background
+        this.leading = leading
+        this.actions = actions == null ? [] : actions
+        this.color = color
+        this.foregroundColor = foregroundColor
+    }
+    func createState() { return CollapsingHeaderState() }
+}
+class CollapsingHeaderState extends Live {
+    func onInit() { this.offset = 0 }
+    func scrolled(value) {
+        me = this
+        this.update(func() { me.offset = value })
+    }
+    func build(ctx) {
+        w = this.widget
+        cs = Theme.of(ctx).colorScheme
+        range = w.expandedHeight - w.collapsedHeight
+        off = this.offset > range ? range : this.offset
+        height = w.expandedHeight - off
+        open = range <= 0 ? 0 : 1 - off / range          // 1 fully open, 0 collapsed
+        fg = w.foregroundColor ?? cs.onPrimaryContainer
+        me = this
+
+        layers = []
+        if (w.background != null) { layers.push(Pin.fill(Fade(open, child: w.background))) }
+        bar = []
+        if (w.leading != null) { bar.push(w.leading) }
+        bar.push(Space(width: w.leading == null ? 16 : 4))
+        bar.push(Grow(Space()))
+        for a in w.actions { bar.push(a) }
+        layers.push(Pin(left: 4, right: 4, top: 0, height: w.collapsedHeight,
+            child: Box(height: w.collapsedHeight, child: Row(bar, gap: 0))))
+        // the title slides from the bottom left corner into the bar while it shrinks
+        titleLeft = w.leading == null ? 16 : 16 + 40 * (1 - open)
+        layers.push(Pin(left: titleLeft, right: 16 + 48 * len(w.actions) * (1 - open), bottom: 0,
+            height: w.collapsedHeight, child: Box(height: w.collapsedHeight, alignment: Alignment.centerLeft,
+                child: Semantics(Text(w.title, size: 20 + 10 * open, bold: True, color: fg, maxLines: 1), role: "header"))))
+
+        body = Scroll(child: Col([Space(height: w.expandedHeight), w.child], mainSize: "min", cross: "stretch"),
+            onScroll: func(v) { me.scrolled(v) }, scrollLimit: range, scrolled: this.offset)
+        // Safe keeps the bar below the status bar; under an app bar it adds nothing
+        return Safe(bottom: False, child: Layers([
+            Pin.fill(body),
+            Pin(left: 0, top: 0, right: 0, height: height,
+                child: Box(height: height, color: w.color ?? cs.primaryContainer, child: Layers(layers, fit: "expand")))
+        ], fit: "expand"))
+    }
+}
+
+// ---------------------------------------------------------------- range slider
+class RangeSlider extends LiveView {
+    func init(low, high, onChange = null, min = 0, max = 100, step = null, width = null, labels = True,
+              format = null, activeColor = null, onChangeEnd = null, key = null) {
+        super.init(key: key)
+        this.low = low
+        this.high = high
+        this.onChange = onChange
+        this.onChangeEnd = onChangeEnd
+        this.min = min
+        this.max = max
+        this.step = step
+        this.width = width
+        this.labels = labels
+        this.format = format
+        this.activeColor = activeColor
+    }
+    func createState() { return RangeSliderState() }
+}
+class RangeSliderState extends Live {
+    func onInit() {
+        this.rect = null
+        this.thumb = null
+    }
+    func measured(text) {
+        me = this
+        this.update(func() { me.rect = text })
+    }
+    func trackWidth() {
+        if (this.widget.width != null) { return this.widget.width - 24 }
+        r = x_rect(this.rect)
+        return (r == null ? RT.media.width - 32 : r.w) - 24
+    }
+    func valueAt(x) {
+        w = this.widget
+        t = (x - 12) / this.trackWidth()
+        if (t < 0) { t = 0 }
+        if (t > 1) { t = 1 }
+        v = w.min + t * (w.max - w.min)
+        if (w.step != null) { v = w.min + floor_int((v - w.min) / w.step + 0.5) * w.step }
+        if (v > w.max) { v = w.max }
+        return v
+    }
+    func begin(x) {
+        w = this.widget
+        v = this.valueAt(x)
+        dl = v > w.low ? v - w.low : w.low - v
+        dh = v > w.high ? v - w.high : w.high - v
+        this.thumb = (dl < dh or (dl == dh and v < w.low)) ? "low" : "high"
+        this.move(x)
+    }
+    func move(x) {
+        if (this.thumb == null) { return }
+        w = this.widget
+        v = this.valueAt(x)
+        low = w.low
+        high = w.high
+        if (this.thumb == "low") { low = v > high ? high : v } else { high = v < low ? low : v }
+        if ((low != w.low or high != w.high) and w.onChange != null) {
+            // remember the new values straight away: more events can arrive before the parent rebuilds
+            w.low = low
+            w.high = high
+            w.onChange(low, high)
+        }
+        this.update()
+    }
+    func finish() {
+        this.thumb = null
+        w = this.widget
+        if (w.onChangeEnd != null) { w.onChangeEnd(w.low, w.high) }
+        this.update()
+    }
+    func text(v) {
+        if (this.widget.format != null) { return this.widget.format(v) }
+        whole = floor_int(v)
+        return v == whole ? str(whole) : str(v)
+    }
+    func build(ctx) {
+        w = this.widget
+        cs = Theme.of(ctx).colorScheme
+        active = w.activeColor ?? cs.primary
+        span = w.max - w.min
+        track = this.trackWidth()
+        a = span <= 0 ? 0 : (w.low - w.min) / span * track
+        b = span <= 0 ? 0 : (w.high - w.min) / span * track
+        me = this
+        bar = Layers([
+            Pin(left: 12, top: 18, width: track, height: 4, child: Box(decoration: Look(color: cs.surfaceVariant, borderRadius: 2))),
+            Pin(left: 12 + a, top: 18, width: b - a, height: 4, child: Box(color: active)),
+            Pin(left: a, top: 8, width: 24, height: 24, child: Box(decoration: Look(color: active, shape: "circle"))),
+            Pin(left: b, top: 8, width: 24, height: 24, child: Box(decoration: Look(color: active, shape: "circle")))
+        ], fit: "expand")      // every part is pinned, so the stack takes its size from the box around it
+        area = Touch(
+            onTapDown: func(p) { me.begin(p.dx) },
+            onPanStart: func(p) { me.begin(p.dx) },
+            onPanUpdate: func(p) { me.move(p.dx) },
+            onPanEnd: func() { me.finish() },
+            onRect: func(t) { me.measured(t) }, rect: this.rect,
+            child: Box(width: w.width, height: 40, child: bar))
+        parts = [area]
+        if (w.labels) {
+            parts.push(Box(padding: Insets.symmetric(horizontal: 4), child: Row([
+                Text(this.text(w.low), size: 12, color: cs.onSurfaceVariant),
+                Grow(Space()),
+                Text(this.text(w.high), size: 12, color: cs.onSurfaceVariant)])))
+        }
+        return Semantics(Col(parts, mainSize: "min", cross: "stretch"),
+            label: "Range " + this.text(w.low) + " to " + this.text(w.high))
+    }
+}
+
+// ---------------------------------------------------------------- date range
+func x_month_name(m) {
+    return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1]
+}
+func x_date_text(d) { return d == null ? "..." : str(d.day) + " " + x_month_name(d.month).substring(0, 3) + " " + str(d.year) }
+
+class DateRangeCalendar extends LiveView {
+    func init(start = null, end = null, onChange = null, firstDate = null, lastDate = null, firstWeekday = 1, key = null) {
+        super.init(key: key)
+        this.start = start
+        this.end = end
+        this.onChange = onChange
+        this.firstDate = firstDate
+        this.lastDate = lastDate
+        this.firstWeekday = firstWeekday
+    }
+    func createState() { return DateRangeCalendarState() }
+}
+class DateRangeCalendarState extends Live {
+    func onInit() {
+        this.start = this.widget.start
+        this.end = this.widget.end
+        base = this.start == null ? DateTime.now() : this.start
+        this.year = base.year
+        this.month = base.month
+    }
+    func pick(d) {
+        if (this.start == null or this.end != null or d.daysSinceEpoch() < this.start.daysSinceEpoch()) {
+            this.start = d
+            this.end = null
+        } else {
+            this.end = d
+        }
+        if (this.widget.onChange != null) { this.widget.onChange(this.start, this.end) }
+        this.update()
+    }
+    func shift(n) {
+        m = this.month + n
+        if (m < 1) {
+            m = 12
+            this.year = this.year - 1
+        }
+        if (m > 12) {
+            m = 1
+            this.year = this.year + 1
+        }
+        this.month = m
+        this.update()
+    }
+    func shifter(n) {
+        me = this
+        return func() { me.shift(n) }
+    }
+    func day(number, cs) {
+        d = DateTime(this.year, this.month, number)
+        k = d.daysSinceEpoch()
+        w = this.widget
+        allowed = (w.firstDate == null or k >= w.firstDate.daysSinceEpoch()) and (w.lastDate == null or k <= w.lastDate.daysSinceEpoch())
+        endpoint = d.isSameDay(this.start) or d.isSameDay(this.end)
+        inside = this.start != null and this.end != null and k > this.start.daysSinceEpoch() and k < this.end.daysSinceEpoch()
+        ink = endpoint ? cs.onPrimary : (allowed ? cs.onSurface : cs.onSurface.withOpacity(0.35))
+        cell = Box(height: 40, alignment: Alignment.center, color: inside ? cs.primaryContainer : null,
+            child: Box(width: 40, height: 40, alignment: Alignment.center,
+                decoration: Look(color: endpoint ? cs.primary : null, shape: "circle"),
+                child: Text(str(number), size: 14, color: ink)))
+        return allowed ? Tap(onTap: x_call(this, d), child: cell) : cell
+    }
+    func build(ctx) {
+        cs = Theme.of(ctx).colorScheme
+        w = this.widget
+        names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        first = DateTime(this.year, this.month, 1)
+        lead = (first.weekday() - w.firstWeekday + 7) % 7
+        total = first.daysInMonth()
+        head = []
+        k = 0
+        while (k < 7) {
+            head.push(Grow(Text(names[(w.firstWeekday - 1 + k) % 7], size: 12, color: cs.onSurfaceVariant, align: "center")))
+            k = k + 1
+        }
+        rows = [Row(head)]
+        number = 1 - lead
+        while (number <= total) {
+            cells = []
+            c = 0
+            while (c < 7) {
+                cells.push(Grow((number < 1 or number > total) ? Space(height: 40) : this.day(number, cs)))
+                number = number + 1
+                c = c + 1
+            }
+            rows.push(Row(cells, gap: 0))
+        }
+        return Col([
+            Text(x_date_text(this.start) + "  to  " + x_date_text(this.end), size: 16, bold: True, align: "center"),
+            Row([
+                IconButton(this.shifter(-1), icon: Icon(Icons.chevron_left), tooltip: "Previous month"),
+                Grow(Text(x_month_name(this.month) + " " + str(this.year), size: 14, align: "center")),
+                IconButton(this.shifter(1), icon: Icon(Icons.chevron_right), tooltip: "Next month")
+            ]),
+            Col(rows, cross: "stretch", mainSize: "min", gap: 2)
+        ], mainSize: "min", cross: "stretch", gap: 4)
+    }
+}
+
+// Dialog that asks for a first and last day. onPick(start, end) runs when OK is pressed with both chosen.
+func showDateRangePicker(onPick, start = null, end = null, firstDate = null, lastDate = null) {
+    picked = {start: start, end: end}
+    showDialog(builder: func(ctx) {
+        ready = picked.start != null and picked.end != null
+        return Dialog(child: Box(width: 320, padding: Insets.all(16), child: Col([
+            DateRangeCalendar(start: picked.start, end: picked.end, firstDate: firstDate, lastDate: lastDate,
+                onChange: func(a, b) {
+                    picked.start = a
+                    picked.end = b
+                }),
+            Row([
+                FlatButton("Cancel", onTap: func() { Nav.pop(ctx) }),
+                FlatButton("OK", onTap: ready ? func() {
+                    Nav.pop(ctx)
+                    onPick(picked.start, picked.end)
+                } : null)
+            ], main: "end")
+        ], mainSize: "min", cross: "stretch", gap: 8)))
+    })
+}
+
+// ---------------------------------------------------------------- zoom and pan
+class ZoomView extends LiveView {
+    func init(child, height = 300, minScale = 1, maxScale = 4, controls = True, key = null) {
+        super.init(key: key)
+        this.child = child
+        this.height = height
+        this.minScale = minScale
+        this.maxScale = maxScale
+        this.controls = controls
+    }
+    func createState() { return ZoomViewState() }
+}
+class ZoomViewState extends Live {
+    func onInit() {
+        this.scale = 1
+        this.dx = 0
+        this.dy = 0
+        this.rect = null
+        this.fingers = []
+        this.multi = False
+        this.last = null
+    }
+    func size() {
+        r = x_rect(this.rect)
+        return r == null ? {w: RT.media.width, h: this.widget.height} : {w: r.w, h: r.h}
+    }
+    // keep the content covering the view
+    func clamp() {
+        s = this.size()
+        mx = s.w * (this.scale - 1) / 2
+        my = s.h * (this.scale - 1) / 2
+        if (mx < 0) { mx = 0 }
+        if (my < 0) { my = 0 }
+        if (this.dx > mx) { this.dx = mx }
+        if (this.dx < -mx) { this.dx = -mx }
+        if (this.dy > my) { this.dy = my }
+        if (this.dy < -my) { this.dy = -my }
+    }
+    // change the scale while the point (px, py), measured from the centre, stays where it is
+    func zoomTo(value, px = 0, py = 0) {
+        w = this.widget
+        if (value < w.minScale) { value = w.minScale }
+        if (value > w.maxScale) { value = w.maxScale }
+        ratio = value / this.scale
+        this.dx = px - (px - this.dx) * ratio
+        this.dy = py - (py - this.dy) * ratio
+        this.scale = value
+        this.clamp()
+        this.update()
+    }
+    func toggleZoom() { this.zoomTo(this.scale > 1 ? 1 : 2) }
+    func reset() {
+        this.dx = 0
+        this.dy = 0
+        this.zoomTo(1)
+    }
+    func panStart(p) { this.last = {x: p.dx, y: p.dy} }
+    func panEnd() { this.last = null }
+    func pan(p) {
+        if (this.multi) { return }
+        // iOS can report the first movement without a start
+        if (this.last == null) { this.panStart(p) }
+        this.dx = this.dx + p.dx - this.last.x
+        this.dy = this.dy + p.dy - this.last.y
+        this.last = {x: p.dx, y: p.dy}
+        this.clamp()
+        this.update()
+    }
+    func spread() {
+        a = this.fingers[0]
+        b = this.fingers[1]
+        ex = a.x - b.x
+        ey = a.y - b.y
+        return {d: math.sqrt(ex * ex + ey * ey), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}
+    }
+    // "id,down|move|up,x,y" for every finger
+    func finger(event) {
+        this.multi = True
+        p = event.split(",")
+        id = p[0]
+        x = parse_float(p[2])
+        y = parse_float(p[3])
+        before = len(this.fingers) >= 2 ? this.spread() : null
+        old = null
+        keep = []
+        for f in this.fingers { if (f.id == id) { old = f } else { keep.push(f) } }
+        if (p[1] == "up") {
+            this.fingers = keep
+            return
+        }
+        if (old == null) {
+            this.fingers.push({id: id, x: x, y: y})
+            return
+        }
+        mx = x - old.x
+        my = y - old.y
+        old.x = x
+        old.y = y
+        if (before != null) {
+            after = this.spread()
+            s = this.size()
+            this.dx = this.dx + after.x - before.x
+            this.dy = this.dy + after.y - before.y
+            factor = before.d > 0 ? after.d / before.d : 1
+            this.zoomTo(this.scale * factor, after.x - s.w / 2, after.y - s.h / 2)
+        } elif (this.scale > 1) {
+            this.dx = this.dx + mx
+            this.dy = this.dy + my
+            this.clamp()
+            this.update()
+        }
+    }
+    func measured(text) {
+        me = this
+        this.update(func() { me.rect = text })
+    }
+    func build(ctx) {
+        w = this.widget
+        cs = Theme.of(ctx).colorScheme
+        me = this
+        content = Touch(
+            onDoubleTap: func() { me.toggleZoom() },
+            onPanStart: func(p) { me.panStart(p) },
+            onPanUpdate: func(p) { me.pan(p) },
+            onPanEnd: func() { me.panEnd() },
+            onMulti: func(e) { me.finger(e) },
+            onRect: func(t) { me.measured(t) }, rect: this.rect,
+            child: Cut(Box(height: w.height, alignment: Alignment.center,
+                child: Transform(w.child, scale: this.scale, dx: this.dx, dy: this.dy, alignment: Alignment.center))))
+        layers = [Pin.fill(content)]
+        if (w.controls) {
+            layers.push(Pin(right: 8, bottom: 8, child: Box(decoration: Look(color: cs.surface.withOpacity(0.85), borderRadius: 24),
+                child: Row([
+                    IconButton(func() { me.zoomTo(me.scale / 1.5) }, icon: Icon(Icons.zoom_out), tooltip: "Zoom out"),
+                    IconButton(func() { me.reset() }, icon: Icon(Icons.fullscreen_exit), tooltip: "Reset zoom"),
+                    IconButton(func() { me.zoomTo(me.scale * 1.5) }, icon: Icon(Icons.zoom_in), tooltip: "Zoom in")
+                ], mainSize: "min", gap: 0))))
+        }
+        // a fixed height and pinned content: the view takes the full width even when the content is narrow
+        return Col([Box(height: w.height, child: Layers(layers, fit: "expand"))], mainSize: "min", cross: "stretch")
+    }
+}
+
+// ---------------------------------------------------------------- data table with sorting and pages
+class DataColumn {
+    // field: key of a map row, or position in a list row (defaults to the column position)
+    func init(label, field = null, flex = 2, align = "left", sortable = True, value = null, cell = null) {
+        this.label = label
+        this.field = field
+        this.flex = flex
+        this.align = align
+        this.sortable = sortable
+        this.value = value          // value(row) -> what to show and sort by
+        this.cell = cell            // cell(row) -> a widget instead of text
+    }
+}
+
+func x_field(row, column, index) {
+    if (column.value != null) { return column.value(row) }
+    key = column.field ?? index
+    return row[key]
+}
+
+func x_less(a, b) {
+    if (a == null) { return b != null }
+    if (b == null) { return False }
+    if (typeof(a) == "string" or typeof(b) == "string") { return str(a).lower() < str(b).lower() }
+    return a < b
+}
+
+// stable merge sort: rows with equal values keep their order in both directions
+func x_sorted(rows, column, index, ascending) {
+    if (len(rows) < 2) { return rows }
+    half = floor_int(len(rows) / 2)
+    left = []
+    right = []
+    i = 0
+    for r in rows {
+        if (i < half) { left.push(r) } else { right.push(r) }
+        i = i + 1
+    }
+    left = x_sorted(left, column, index, ascending)
+    right = x_sorted(right, column, index, ascending)
+    out = []
+    a = 0
+    b = 0
+    while (a < len(left) and b < len(right)) {
+        x = x_field(left[a], column, index)
+        y = x_field(right[b], column, index)
+        later = ascending ? x_less(y, x) : x_less(x, y)
+        if (later) {
+            out.push(right[b])
+            b = b + 1
+        } else {
+            out.push(left[a])
+            a = a + 1
+        }
+    }
+    while (a < len(left)) {
+        out.push(left[a])
+        a = a + 1
+    }
+    while (b < len(right)) {
+        out.push(right[b])
+        b = b + 1
+    }
+    return out
+}
+
+// A row places the text, so right and centre alignment work on every platform.
+func x_aligned(label, align) {
+    if (align == "right" or align == "end") { return Row([label], main: "end") }
+    if (align == "center") { return Row([label], main: "center") }
+    return label
+}
+
+class DataTable extends LiveView {
+    func init(columns, rows, pageSize = 10, sortColumn = null, ascending = True, onRowTap = null,
+              striped = True, dense = False, key = null) {
+        super.init(key: key)
+        this.columns = columns
+        this.rows = rows
+        this.pageSize = pageSize
+        this.sortColumn = sortColumn
+        this.ascending = ascending
+        this.onRowTap = onRowTap
+        this.striped = striped
+        this.dense = dense
+    }
+    func createState() { return DataTableState() }
+}
+class DataTableState extends Live {
+    func onInit() {
+        this.sort = this.widget.sortColumn
+        this.ascending = this.widget.ascending
+        this.page = 0
+    }
+    func sortBy(i) {
+        if (this.sort == i) { this.ascending = not this.ascending }
+        else {
+            this.sort = i
+            this.ascending = True
+        }
+        this.page = 0
+        this.update()
+    }
+    func turn(n) {
+        this.page = this.page + n
+        this.update()
+    }
+    func sorter(i) {
+        me = this
+        return func() { me.sortBy(i) }
+    }
+    func opener(row) {
+        me = this
+        return func() { me.widget.onRowTap(row) }
+    }
+    func line(cells, bg) {
+        return Box(color: bg, padding: Insets.symmetric(horizontal: 12, vertical: this.widget.dense ? 6 : 12),
+            child: Row(cells, gap: 8))
+    }
+    func build(ctx) {
+        w = this.widget
+        cs = Theme.of(ctx).colorScheme
+        columns = []
+        for c in w.columns { columns.push(typeof(c) == "string" ? DataColumn(c) : c) }
+
+        head = []
+        i = 0
+        for c in columns {
+            mark = this.sort == i ? (this.ascending ? "  ▲" : "  ▼") : ""
+            label = Text(c.label + mark, size: 14, bold: True, textAlign: c.align, color: cs.onSurface)
+            placed = x_aligned(label, c.align)
+            head.push(Grow(c.sortable ? Tap(onTap: this.sorter(i), child: placed) : placed, flex: c.flex))
+            i = i + 1
+        }
+
+        rows = w.rows
+        if (this.sort != null) { rows = x_sorted(rows, columns[this.sort], this.sort, this.ascending) }
+        total = len(rows)
+        size = w.pageSize == null or w.pageSize <= 0 ? (total > 0 ? total : 1) : w.pageSize
+        pages = floor_int((total + size - 1) / size)
+        if (pages < 1) { pages = 1 }
+        if (this.page >= pages) { this.page = pages - 1 }
+        if (this.page < 0) { this.page = 0 }
+
+        kids = [this.line(head, cs.surfaceVariant)]
+        from = this.page * size
+        to = from + size > total ? total : from + size
+        n = from
+        while (n < to) {
+            row = rows[n]
+            cells = []
+            i = 0
+            for c in columns {
+                if (c.cell != null) { cells.push(Grow(c.cell(row), flex: c.flex)) }
+                else {
+                    v = x_field(row, c, i)
+                    cells.push(Grow(x_aligned(Text(v == null ? "" : str(v), size: 14, textAlign: c.align, color: cs.onSurface), c.align), flex: c.flex))
+                }
+                i = i + 1
+            }
+            bg = (w.striped and (n - from) % 2 == 1) ? cs.surfaceVariant.withOpacity(0.4) : null
+            drawn = this.line(cells, bg)
+            kids.push(w.onRowTap == null ? drawn : Tap(onTap: this.opener(row), child: drawn))
+            n = n + 1
+        }
+        if (total == 0) {
+            kids.push(Box(padding: Insets.all(24), alignment: Alignment.center, child: Text("No rows", color: cs.onSurfaceVariant)))
+        }
+        if (pages > 1) {
+            me = this
+            kids.push(Row([
+                Grow(Space()),
+                Text(str(from + 1) + "-" + str(to) + " of " + str(total), size: 12, color: cs.onSurfaceVariant),
+                IconButton(this.page > 0 ? func() { me.turn(-1) } : null, icon: Icon(Icons.chevron_left), tooltip: "Previous page"),
+                IconButton(this.page < pages - 1 ? func() { me.turn(1) } : null, icon: Icon(Icons.chevron_right), tooltip: "Next page")
+            ], gap: 4))
+        }
+        return Col(kids, cross: "stretch", mainSize: "min")
+    }
+}
+
+// ---------------------------------------------------------------- drag and drop between areas
+// DragArea(func(board) { ... }) with board.item(id, child, data) and board.zone(id, child, onDrop).
+// Ids must be different from each other; they keep measurements and the drag attached to the right widget.
+class DragArea extends LiveView {
+    func init(builder, key = null) {
+        super.init(key: key)
+        this.builder = builder
+    }
+    func createState() { return DragBoard() }
+}
+
+class DragBoard extends Live {
+    func onInit() {
+        this.rects = {}
+        this.zones = []
+        this.active = null
+        this.hover = null
+        this.px = 0
+        this.py = 0
+        this.grabX = 0
+        this.grabY = 0
+    }
+    func measured(name, text) {
+        if (this.rects[name] == text) { return }
+        this.rects[name] = text
+        this.update()
+    }
+    func watch(name) {
+        me = this
+        return func(t) { me.measured(name, t) }
+    }
+    func item(id, child, data = null) {
+        name = "item:" + str(id)
+        me = this
+        it = {id: str(id), data: data ?? id, child: child}
+        dragging = this.active != null and this.active.id == it.id
+        return Touch(
+            onPanStart: func(p) { me.begin(it, p) },
+            onPanUpdate: func(p) { me.move(it, p) },
+            onPanEnd: func() { me.drop() },
+            onRect: this.watch(name), rect: this.rects[name],
+            child: Fade(dragging ? 0.35 : 1, child: child))
+    }
+    func zone(id, child, onDrop, accepts = null, highlight = True) {
+        name = "zone:" + str(id)
+        this.zones.push({name: name, onDrop: onDrop, accepts: accepts})
+        over = this.hover == name
+        body = child
+        if (highlight) {
+            body = Box(decoration: Look(color: over ? this.accent.withOpacity(0.16) : null, borderRadius: 8), child: child)
+        }
+        return Measure(body, rect: this.rects[name], onChange: this.watch(name))
+    }
+    func zoneAt(x, y) {
+        found = null
+        for z in this.zones {
+            r = x_rect(this.rects[z.name])
+            if (r != null and x >= r.x and x <= r.x + r.w and y >= r.y and y <= r.y + r.h) {
+                if (z.accepts == null or z.accepts(this.active.data)) { found = z }   // the innermost zone is listed last
+            }
+        }
+        return found
+    }
+    func begin(it, p) {
+        r = x_rect(this.rects["item:" + it.id])
+        if (r == null) { return }
+        this.active = it
+        this.grabX = p.dx
+        this.grabY = p.dy
+        this.move(it, p)      // active is set, so this cannot come back here
+    }
+    func move(it, p) {
+        // iOS can report the first movement without a start
+        if (this.active == null) {
+            this.begin(it, p)
+            return
+        }
+        if (this.active.id != it.id) { return }
+        r = x_rect(this.rects["item:" + it.id])
+        this.px = r.x + p.dx
+        this.py = r.y + p.dy
+        z = this.zoneAt(this.px, this.py)
+        this.hover = z == null ? null : z.name
+        this.update()
+    }
+    func drop() {
+        if (this.active == null) { return }
+        z = this.zoneAt(this.px, this.py)
+        data = this.active.data
+        this.active = null
+        this.hover = null
+        if (z != null) { z.onDrop(data) }
+        this.update()
+    }
+    func build(ctx) {
+        this.accent = Theme.of(ctx).colorScheme.primary
+        this.zones = []
+        content = this.widget.builder(this)
+        layers = [Measure(content, rect: this.rects["area"], onChange: this.watch("area"))]
+        area = x_rect(this.rects["area"])
+        if (this.active != null and area != null) {
+            r = x_rect(this.rects["item:" + this.active.id])
+            layers.push(Pin(left: this.px - area.x - this.grabX, top: this.py - area.y - this.grabY, width: r.w,
+                child: IgnorePointer(child: Fade(0.9, child: this.active.child))))
+        }
+        return Layers(layers)
+    }
+}
+
+// ---------------------------------------------------------------- blur and frosted glass
+// Blurs its own child, for example a picture behind other content.
+class Blur extends RenderWidget {
+    func init(child, radius = 8, key = null) {
+        super.init(key: key)
+        this.child = child
+        this.radius = radius
+    }
+    func toNode(context) { return {type: "blur", radius: this.radius, child: context.build(this.child, 0)} }
+}
+
+class x_Backdrop extends RenderWidget {
+    func init(child, radius, corner, key = null) {
+        super.init(key: key)
+        this.child = child
+        this.radius = radius
+        this.corner = corner
+    }
+    func toNode(context) { return {type: "backdrop", radius: this.radius, corner: this.corner, child: context.build(this.child, 0)} }
+}
+
+// A see-through panel. What is behind it is blurred on iOS, the web preview and Linux;
+// Android and Windows show the tint alone.
+class Frosted extends View {
+    func init(child, radius = 16, tint = null, borderRadius = 16, padding = null, key = null) {
+        super.init(key: key)
+        this.child = child
+        this.radius = radius
+        this.tint = tint
+        this.borderRadius = borderRadius
+        this.padding = padding
+    }
+    func build(ctx) {
+        tint = this.tint ?? Theme.of(ctx).colorScheme.surface.withOpacity(0.6)
+        return x_Backdrop(Box(decoration: Look(color: tint, borderRadius: this.borderRadius), padding: this.padding,
+            child: this.child), this.radius, this.borderRadius)
+    }
+}
+
+// ---------------------------------------------------------------- screen readers
+// label: what is read out. role: "button", "header", "image" or "link". hidden: skip this and its children.
+class Semantics extends RenderWidget {
+    func init(child = null, label = null, hint = null, role = null, hidden = False, live = False, key = null) {
+        super.init(key: key)
+        this.child = child
+        this.label = label
+        this.hint = hint
+        this.role = role
+        this.hidden = hidden
+        this.live = live          // announce changes without moving focus
+    }
+    func toNode(context) {
+        return {type: "semantics", label: this.label, hint: this.hint, role: this.role,
+                hidden: this.hidden ? True : null, live: this.live ? True : null, child: context.build(this.child, 0)}
+    }
+}
+
+// Its child is drawn but does not receive touches.
+class IgnorePointer extends RenderWidget {
+    func init(child = null, ignoring = True, key = null) {
+        super.init(key: key)
+        this.child = child
+        this.ignoring = ignoring
+    }
+    func toNode(context) { return {type: "ignorePointer", ignoring: this.ignoring, child: context.build(this.child, 0)} }
+}

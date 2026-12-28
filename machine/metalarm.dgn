@@ -1,0 +1,120 @@
+// The board of an AArch64 machine without an operating system: QEMU "virt".
+// These functions replace what metal.dgn has for a PC, with metalany.dgn.
+func boardMemory() {return 0x40000000}
+func boardTree() {return 0x40000000}
+func boardSettings() {return 0x9020000}
+func boardPci() {return 0x4010000000}
+func boardPorts() {return 0x3eff0000}
+func boardPciMemory() {return 0x10000000}
+func boardRate() {return C_tscrate()}
+func boardPut(c) {
+    while (u32(0x9000018) & 32)!=0 {C_pause()}
+    store32(0x9000000,c)
+    return 0
+}
+func boardHas() {return (u32(0x9000018) & 16)==0}
+func boardGet() {return u32(0x9000000) & 255}
+func metalDate() {return u32(0x9010000)}
+func boardOff(code0) {
+    // QEMU ends; the number is only known to what listens to the serial line
+    C_off()
+}
+
+// Memory
+// 512 GiB in pieces of 1 GiB: memory where there is some, devices elsewhere.
+func metalMap() {
+    var t=metalPage() var i=0 var ram=(0x40000000+metalSize()+0x3fffffff)>>30
+    W_tables=t
+    while i<512 {
+        // bit 10 used, bits 8 and 9 shared, bits 2 to 4 the kind of memory
+        if i>0 and i<ram {store(t+i*8,(i<<30) | 0x705)} else {store(t+i*8,(i<<30) | 0x401 | (3<<53))}
+        i=i+1
+    }
+    C_mmu(t,0x44ff00,0x200803519)
+    return 0
+}
+// Takes 2 MiB out, so that running out of stack is noticed.
+func metalHole(p) {
+    var e=W_tables+(p>>30)*8 var was=load(e)
+    if (was & 2)==0 {
+        var t=(c_calloc(1,8192)+4095) & -4096 var i=0
+        while i<512 {store(t+i*8,was+(i<<21)) i=i+1}
+        store(e,t | 3)
+    }
+    store((load(e) & 0xfffffffff000)+(p>>21 & 511)*8,0)
+    C_flush()
+    return 0
+}
+func c_traps() {
+    metalMap()
+    var room=c_malloc(8192) var at=(room+2047) & -2048
+    C_memcpy(at,code("metal:vectors"),2496)
+    var i=2048
+    // the place for the handler is the only one that holds zero after the code
+    while load(at+i)!=0 {i=i+8}
+    store(at+i,code("r:metalTrap"))
+    C_vbar(at,c_malloc(16384)+16368)
+    metalHole(W_guard)
+}
+func metalFault(frame,where) {
+    var esr=load(frame+8) var kind0=esr>>26 & 63
+    W_out=0
+    if kind0==37 and where>=W_guard and where<W_guard+2097152 {
+        c_puts("Dragon error: stack overflow")
+        c_exit(1)
+    }
+    metalText("Dragon error: ")
+    if kind0==37 {
+        if (esr & 64)!=0 {metalText("cannot write address ")} else {metalText("cannot read address ")}
+        metalHex(where)
+    } elif kind0==0 {metalText("invalid instruction")}
+    else {metalText("processor exception ") metalHex(kind0)}
+    metalText(" (instruction ") metalHex(load(frame+16)) c_puts(")")
+    c_exit(1)
+}
+func metalTrap(frame,where) {
+    if load(frame)<32 {metalFault(frame,where) return 0}
+    var n=u32(0x801000c)
+    if (n & 1023)==27 {C_timer(W_perTick) metalTick()}
+    if (n & 1023)<1020 {store32(0x8010010,n)}
+    return 0
+}
+func metalTimer() {
+    if W_timer!=0 {return 0}
+    W_timer=1
+    // 250 times a second
+    W_perTick=C_tscrate()/250
+    store32(0x8000000,1) store32(0x8000100,1<<27) store32(0x8010004,255) store32(0x8010000,1)
+    C_timer(W_perTick)
+    C_sti()
+    return 0
+}
+
+// Tasks
+// The first registers a task is given lie where C_swap takes them from.
+func metalSpawn(f,arg,given,kib) {
+    metalTasks()
+    if kind(f)!=7 {return -1}
+    if W_taskCount>=256 {return -1}
+    metalReap()
+    if kib<256 {kib=256}
+    var size=kib*1024
+    var stack=c_malloc(size)
+    if stack==0 {return -1}
+    var t=c_calloc(1,96)
+    var top=stack+size-64
+    store(top,f) store(top+8,arg) store(top+16,given) store(top+24,0)
+    var sp=top-192
+    C_memset(sp,0,192)
+    store(sp+88,code("r:metalRun"))
+    W_taskLast=W_taskLast+1
+    store(t+8,sp) store(t+16,stack+size) store(t+32,W_taskLast) store(t+40,1) store(t+48,stack)
+    store(t+72,0)
+    var end=W_waiting
+    while load(end)!=0 {end=load(end)}
+    store(end,t)
+    W_taskCount=W_taskCount+1
+    metalTimer()
+    return W_taskLast
+}
+

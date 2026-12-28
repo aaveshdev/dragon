@@ -1,0 +1,891 @@
+import "json"
+import "file"
+import "dragon/core" as *
+import "dragon/runtime" as *
+import "dragon/widgets" as *
+
+func u_ease(name, t) {
+    x = u_clamp(t, 0.0, 1.0)
+    if (name == null or name == "linear") { return x }
+    if (name == "easeIn") { return x * x * x }
+    if (name == "easeOut") { inv = 1 - x
+        return 1 - inv * inv * inv }
+    if (name == "easeInOut" or name == "fastOutSlowIn") {
+        if (x < 0.5) { return 4 * x * x * x }
+        k = -2 * x + 2
+        return 1 - k * k * k / 2
+    }
+    if (name == "bounceOut") {
+        n1 = 7.5625
+        d1 = 2.75
+        if (x < 1 / d1) { return n1 * x * x }
+        if (x < 2 / d1) { y = x - 1.5 / d1
+            return n1 * y * y + 0.75 }
+        if (x < 2.5 / d1) { y = x - 2.25 / d1
+            return n1 * y * y + 0.9375 }
+        y = x - 2.625 / d1
+        return n1 * y * y + 0.984375
+    }
+    if (name == "bounceIn") { return 1 - u_ease("bounceOut", 1 - x) }
+    if (name == "elasticOut") {
+        if (x <= 0) { return 0.0 }
+        if (x >= 1) { return 1.0 }
+        c4 = 2.0943951023931953
+        return pow(2, -10 * x) * sin((x * 10 - 0.75) * c4) + 1
+    }
+    return x
+}
+
+func u_lerp(a, b, t) {
+    if (typeof(a) == "instance" and class_name(a) == "Color") {
+        return Color.fromARGB(
+            round_int(a.a + (b.a - a.a) * t), round_int(a.r + (b.r - a.r) * t),
+            round_int(a.g + (b.g - a.g) * t), round_int(a.b + (b.b - a.b) * t))
+    }
+    return a + (b - a) * t
+}
+
+class Tween {
+    func init(begin = 0.0, end = 1.0) {
+        this.begin = begin
+        this.end = end
+    }
+    func transform(t) { return u_lerp(this.begin, this.end, t) }
+    func evaluate(animation) { return u_lerp(this.begin, this.end, animation.value) }
+    func animate(animation) { return TweenAnimation(this, animation) }
+}
+class ColorTween extends Tween {
+    func init(begin = null, end = null) { super.init(begin: begin, end: end) }
+}
+class IntTween extends Tween {
+    func init(begin = 0, end = 1) { super.init(begin: begin, end: end) }
+    func transform(t) { return round_int(u_lerp(this.begin, this.end, t)) }
+}
+
+class TweenAnimation {
+    func init(tween, parent) {
+        this.tween = tween
+        this.parent = parent
+    }
+    func addListener(fn) { this.parent.addListener(fn) }
+    func removeListener(fn) { this.parent.removeListener(fn) }
+    func get_value() { return this.tween.transform(this.parent.value) }
+}
+
+class CurvedAnimation {
+    func init(parent, curve = null) {
+        this.parent = parent
+        this.curve = curve
+    }
+    func addListener(fn) { this.parent.addListener(fn) }
+    func removeListener(fn) { this.parent.removeListener(fn) }
+}
+
+func animationValue(a) {
+    cls = class_name(a)
+    if (cls == "TweenAnimation") { return a.tween.transform(animationValue(a.parent)) }
+    if (cls == "CurvedAnimation") { return u_ease(a.curve, animationValue(a.parent)) }
+    return a.value
+}
+
+class Animator extends Notifier {
+    func init(duration = null, vsync = null, lowerBound = 0.0, upperBound = 1.0, value = null) {
+        super.init()
+        this.duration = u_ms(duration == null ? Duration(milliseconds: 300) : duration)
+        this.lowerBound = lowerBound
+        this.upperBound = upperBound
+        this.value = value == null ? lowerBound : value
+        this.status = "dismissed"
+        this.dir = 0
+        this.looping = False
+        this.reverseLoop = False
+        this.last = 0
+        this.target = upperBound
+        this.onDone = null
+        this.attached = False
+    }
+    func attach() {
+        if (not this.attached) {
+            this.attached = True
+            RT.tickers.push(this)
+        }
+    }
+    func detach() {
+        this.attached = False
+        me = this
+        RT.tickers = RT.tickers.filter(func(t) { return not same(t, me) })
+    }
+    func forward(from = null) {
+        if (from != null) { this.value = from }
+        return this.animateTo(this.upperBound)
+    }
+    func reverse(from = null) {
+        if (from != null) { this.value = from }
+        return this.animateTo(this.lowerBound)
+    }
+    func animateTo(target, duration = null) {
+        this.target = target
+        this.looping = False
+        this.last = 0
+        span = this.upperBound - this.lowerBound
+        frac = span == 0 ? 1.0 : abs(target - this.value) / span
+        this.run_ms = u_ms(duration == null ? Duration(milliseconds: this.duration) : duration)
+        this.run_ms = max(1, floor_int(this.run_ms * frac))
+        this.from_v = this.value
+        this.elapsed = 0
+        this.dir = target >= this.value ? 1 : -1
+        this.status = this.dir > 0 ? "forward" : "reverse"
+        this.attach()
+        RT.dirty = True
+    }
+    func repeat(reverse = False, period = null) {
+        this.looping = True
+        this.reverseLoop = reverse
+        this.last = 0
+        this.run_ms = u_ms(period == null ? Duration(milliseconds: this.duration) : period)
+        this.from_v = this.lowerBound
+        this.target = this.upperBound
+        this.elapsed = 0
+        this.dir = 1
+        this.status = "forward"
+        this.attach()
+    }
+    func stop() {
+        this.detach()
+        this.looping = False
+    }
+    func reset() {
+        this.stop()
+        this.value = this.lowerBound
+        this.status = "dismissed"
+        this.notifyListeners()
+    }
+    func isAnimating() { return this.attached }
+    func isCompleted() { return this.status == "completed" }
+    func isDismissed() { return this.status == "dismissed" }
+    func tick(now) {
+        if (this.last == 0) { this.last = now }
+        this.elapsed = this.elapsed + (now - this.last)
+        this.last = now
+        p = u_clamp(this.elapsed / this.run_ms, 0.0, 1.0)
+        this.value = this.from_v + (this.target - this.from_v) * p
+        if (p >= 1.0) {
+            if (this.looping) {
+                if (this.reverseLoop) {
+                    tmp = this.from_v
+                    this.from_v = this.target
+                    this.target = tmp
+                } else {
+                    this.value = this.lowerBound
+                }
+                this.elapsed = 0
+            } else {
+                this.value = this.target
+                this.status = this.dir > 0 ? "completed" : "dismissed"
+                this.detach()
+            }
+        }
+        this.notifyListeners()
+    }
+    func onExit() {
+        this.detach()
+        this.listeners = []
+    }
+}
+
+class AnimBuilder extends View {
+    func init(animation, builder, child = null, key = null) {
+        super.init(key: key)
+        this.animation = animation
+        this.builder = builder
+        this.child = child
+    }
+    func build(context) { return this.builder(context, this.child) }
+}
+
+class TickerProviderStateMixin {
+}
+
+class HttpResponse {
+    func init(m) {
+        this.statusCode = m.status == null ? 0 : m.status
+        this.body = m.body == null ? "" : m.body
+        this.error = m.error
+        this.headers = m.headers == null ? {} : m.headers
+        this.ok = this.error == null and this.statusCode >= 200 and this.statusCode < 300
+    }
+    func json() { return json.decode(this.body) }
+}
+
+HTTP_OPTIONS = {insecure: False}
+
+func u_http(method, url, headers, body, timeoutMs, callback, parts = null) {
+    args = {method: method, url: url, headers: headers == null ? {} : headers, body: body, timeout: timeoutMs}
+    if (parts != null) { args.bodyParts = parts }
+    if (HTTP_OPTIONS.insecure) { args.insecure = True }
+    Platform.invoke("http", args,
+        func(res) {
+            if (res == null) { res = {error: "no response"} }
+            callback(HttpResponse(res))
+        })
+}
+
+class Http {
+    func allowInsecure(on) { HTTP_OPTIONS.insecure = on == True }
+    func get(url, callback, headers = null, timeout = 30000) { u_http("GET", url, headers, null, timeout, callback) }
+    func post(url, callback, body = null, headers = null, timeout = 30000) {
+        b = body
+        if (b != null and typeof(b) != "string") { b = json.encode(b) }
+        u_http("POST", url, headers, b, timeout, callback)
+    }
+    func put(url, callback, body = null, headers = null, timeout = 30000) {
+        b = body
+        if (b != null and typeof(b) != "string") { b = json.encode(b) }
+        u_http("PUT", url, headers, b, timeout, callback)
+    }
+    func delete(url, callback, headers = null, timeout = 30000) { u_http("DELETE", url, headers, null, timeout, callback) }
+    // a binary download: callback(base64), or null when it failed
+    func bytes(url, callback, timeout = 30000) {
+        args = {method: "GET", url: url, headers: {}, binary: True, timeout: timeout}
+        if (HTTP_OPTIONS.insecure) { args.insecure = True }
+        Platform.invoke("http", args, func(r) { callback(r == null or r.status != 200 or r.base64 != True ? null : r.body) })
+    }
+    // a POST of fields the way an HTML form sends them (application/x-www-form-urlencoded)
+    func form(url, callback, fields, headers = null, timeout = 30000) {
+        pairs = []
+        for k in fields.keys() {
+            v = fields[k]
+            pairs.push(Http.encode(k) + "=" + Http.encode(v == null ? "" : str(v)))
+        }
+        h = {}
+        if (headers != null) { for k in headers.keys() { h[k] = headers[k] } }
+        h["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+        u_http("POST", url, h, pairs.join("&"), timeout, callback)
+    }
+    // characters that would change the meaning of a form field
+    func encode(text) {
+        out = str(text).replace("%", "%25").replace("&", "%26").replace("=", "%3D").replace("+", "%2B")
+        return out.replace("#", "%23").replace("\r", "%0D").replace("\n", "%0A").replace(" ", "+")
+    }
+
+    func multipart(url, callback, fields, file, headers = null, timeout = 60000) {
+        boundary = "----DragonFormBoundary7MA4YWxkTrZu0gW"
+        parts = []
+        for k in fields.keys() {
+            parts.push({text: "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + str(fields[k]) + "\r\n"})
+        }
+        parts.push({text: "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + (file.field == null ? "file" : file.field) + "\"; filename=\"" + file.name + "\"\r\nContent-Type: " + (file.type == null ? "application/octet-stream" : file.type) + "\r\n\r\n"})
+        parts.push({base64: file.base64})
+        parts.push({text: "\r\n--" + boundary + "--\r\n"})
+        h = {}
+        if (headers != null) { for k in headers.keys() { h[k] = headers[k] } }
+        h["Content-Type"] = "multipart/form-data; boundary=" + boundary
+        u_http("POST", url, h, null, timeout, callback, parts)
+    }
+}
+
+class Prefs {
+    func path() { return RT.docs_dir + "/dragon_prefs.json" }
+    func load() {
+        if (RT.prefs_cache != null) { return RT.prefs_cache }
+        raw = file.read_all(Prefs.path())
+        data = {}
+        if (raw != null and raw != "") {
+            try { data = json.decode(raw) } catch (e) { data = {} }
+        }
+        if (data == null) { data = {} }
+        RT.prefs_cache = data
+        return data
+    }
+    func save() { file.write(Prefs.path(), json.encode(Prefs.load())) }
+    func get(key, fallback = null) {
+        v = Prefs.load()[key]
+        return v == null ? fallback : v
+    }
+    func set(key, value) {
+        Prefs.load()[key] = value
+        Prefs.save()
+    }
+    func remove(key) {
+        Prefs.load().remove(key)
+        Prefs.save()
+    }
+    func contains(key) { return Prefs.load()[key] != null }
+    func keys() { return Prefs.load().keys() }
+    func clear() {
+        RT.prefs_cache = {}
+        Prefs.save()
+    }
+}
+RT.prefs_cache = null
+
+class Clipboard {
+    func setText(text) { Platform.invoke("clipboard.set", {text: text}) }
+    func getText(callback) { Platform.invoke("clipboard.get", {}, func(r) { callback(r == null ? null : r.text) }) }
+}
+class Haptics {
+    func lightImpact() { Platform.invoke("haptic", {kind: "light"}) }
+    func mediumImpact() { Platform.invoke("haptic", {kind: "medium"}) }
+    func heavyImpact() { Platform.invoke("haptic", {kind: "heavy"}) }
+    func selectionClick() { Platform.invoke("haptic", {kind: "selection"}) }
+    func vibrate(ms = 50) { Platform.invoke("vibrate", {ms: ms}) }
+}
+// Short sound effects and one looping music track, from files in the app's assets/ folder (wav, mp3 or m4a work everywhere).
+// Sound.play("click.wav"), Sound.music("theme.wav", 0.5), Sound.stopMusic(). Games keep their own mute switch and simply do not call these.
+class Sound {
+    func preload(files) { Platform.invoke("sound.preload", {files: files}) }
+    func play(file, volume = 1.0) { Platform.invoke("sound.play", {file: file, volume: volume}) }
+    func music(file, volume = 0.5) { Platform.invoke("sound.music", {file: file, volume: volume}) }
+    func musicVolume(volume) { Platform.invoke("sound.musicVolume", {volume: volume}) }
+    func stopMusic() { Platform.invoke("sound.stopMusic", {}) }
+}
+class Toast {
+    func show(message, long = False) { Platform.invoke("toast", {message: message, long: long}) }
+}
+class Links {
+    func launch(url, callback = null) { Platform.invoke("openUrl", {url: url}, callback) }
+}
+class Share {
+    func text(text, subject = null) { Platform.invoke("share", {text: text, subject: subject}) }
+    // attaches files; with `to` set, mail apps fill in the address
+    func files(paths, subject = "", text = "", to = "", mime = "application/pdf", done = null) {
+        Platform.invoke("share.file", {paths: paths, subject: subject, text: text, to: to, mime: mime}, x_done(done))
+    }
+}
+class DeviceInfo {
+    func get(callback) { Platform.invoke("deviceInfo", {}, callback) }
+}
+class Permissions {
+    func request(name, callback) { Platform.invoke("permission.request", {name: name}, func(r) { callback(r != null and r.granted == True) }) }
+    func check(name, callback) { Platform.invoke("permission.check", {name: name}, func(r) { callback(r != null and r.granted == True) }) }
+}
+class Notifications {
+    func show(title, body = "", id = 1) { Platform.invoke("notify", {title: title, body: body, id: id}) }
+    // Shows the notification after `seconds`, even if the app is closed by then. The system may deliver
+    // it a little late to save power. Ask for the "notifications" permission first. done(ok) is optional.
+    func schedule(title, body, seconds, id = 1, done = null) {
+        Platform.invoke("notify.schedule", {title: title, body: body, seconds: seconds, id: id}, x_done(done))
+    }
+    func cancel(id) { Platform.invoke("notify.cancel", {id: id}) }
+}
+class Pickers {
+    func pickFile(callback, mime = "*/*") { Platform.invoke("pickFile", {mime: mime}, callback) }
+    func pickImage(callback, maxWidth = null, maxHeight = null, quality = 85) {
+        Platform.invoke("pickFile", x_picture({mime: "image/*"}, maxWidth, maxHeight, quality), callback)
+    }
+    // callback(files), a list of {name, path}; empty when nothing was chosen
+    func pickImages(callback, maxWidth = null, maxHeight = null, quality = 85) {
+        args = x_picture({mime: "image/*", multi: True}, maxWidth, maxHeight, quality)
+        Platform.invoke("pickFile", args, func(r) {
+            if (r == null) { callback([]) }
+            elif (r.files != null) { callback(r.files) }
+            elif (r.path != null) { callback([r]) }
+            else { callback([]) }
+        })
+    }
+    // the full picture, turned upright and shrunk to fit maxWidth x maxHeight
+    func takePhoto(callback, maxWidth = 1920, maxHeight = 1920, quality = 85) {
+        Platform.invoke("takePhoto", x_picture({}, maxWidth, maxHeight, quality), callback)
+    }
+}
+func x_picture(args, maxWidth, maxHeight, quality) {
+    if (maxWidth == null and maxHeight == null) { return args }
+    args.maxWidth = maxWidth == null ? maxHeight : maxWidth
+    args.maxHeight = maxHeight == null ? maxWidth : maxHeight
+    args.quality = quality
+    return args
+}
+// Files the app made or picked, by path.
+class Files {
+    // callback({data, size, width, height}) with data in base64, or null; width and height are 0 unless it is a picture
+    func base64(path, callback) { Platform.invoke("file.base64", {path: path}, callback) }
+    // parts is a list of {text: ...} (one byte per character) and {base64: ...}; callback({name, path}) or null
+    func write(name, parts, callback) { Platform.invoke("file.write", {name: name, parts: parts}, callback) }
+    // shows the file in whatever app the device has for it; done(ok) is optional
+    func open(path, mime = "application/pdf", done = null) { Platform.invoke("file.open", {path: path, mime: mime}, x_done(done)) }
+}
+class Location {
+    func current(callback) { Platform.invoke("location", {}, callback) }
+}
+class SystemBars {
+    func setStatusBarColor(color, darkIcons = False) { Platform.invoke("statusBar", {color: u_color(color), darkIcons: darkIcons}) }
+    func setPreferredOrientation(o) { Platform.invoke("orientation", {mode: o}) }
+    func exitApp() { Platform.invoke("exit", {}) }
+}
+
+class Time {
+    func init(hour, minute) {
+        this.hour = hour
+        this.minute = minute
+    }
+    func now() {
+        ms = now_ms() + u_tz_ms()
+        mins = floor_int(ms / 60000) % 1440
+        return Time(floor_int(mins / 60), mins % 60)
+    }
+    func format() {
+        h = str(this.hour)
+        m = str(this.minute)
+        if (len(h) < 2) { h = "0" + h }
+        if (len(m) < 2) { m = "0" + m }
+        return h + ":" + m
+    }
+}
+class DateTime {
+    func init(year, month = 1, day = 1, hour = 0, minute = 0, second = 0) {
+        this.year = year
+        this.month = month
+        this.day = day
+        this.hour = hour
+        this.minute = minute
+        this.second = second
+    }
+    // dates and times are local: the host reports how far the device is from UTC
+    func now() { return DateTime.fromMillis(now_ms()) }
+    func fromMillis(ms) { return DateTime.civil(ms + u_tz_ms()) }
+    func civil(ms) {
+        total = floor_int(ms / 1000)
+        days = floor_int(total / 86400)
+        rest = total - days * 86400
+        z = days + 719468
+        era = floor_int(z / 146097)
+        doe = z - era * 146097
+        yoe = floor_int((doe - floor_int(doe / 1460) + floor_int(doe / 36524) - floor_int(doe / 146096)) / 365)
+        y = yoe + era * 400
+        doy = doe - (365 * yoe + floor_int(yoe / 4) - floor_int(yoe / 100))
+        mp = floor_int((5 * doy + 2) / 153)
+        d = doy - floor_int((153 * mp + 2) / 5) + 1
+        m = mp < 10 ? mp + 3 : mp - 9
+        if (m <= 2) { y = y + 1 }
+        hh = floor_int(rest / 3600)
+        mm = floor_int((rest - hh * 3600) / 60)
+        return DateTime(y, m, d, hh, mm, rest - hh * 3600 - mm * 60)
+    }
+    func daysSinceEpoch() {
+        y = this.month <= 2 ? this.year - 1 : this.year
+        era = floor_int(y / 400)
+        yoe = y - era * 400
+        mi = this.month > 2 ? this.month - 3 : this.month + 9
+        doy = floor_int((153 * mi + 2) / 5) + this.day - 1
+        doe = yoe * 365 + floor_int(yoe / 4) - floor_int(yoe / 100) + doy
+        return era * 146097 + doe - 719468
+    }
+    func toMillis() {
+        return (this.daysSinceEpoch() * 86400 + this.hour * 3600 + this.minute * 60 + this.second) * 1000 - u_tz_ms()
+    }
+    func addDays(n) {
+        r = DateTime.civil((this.daysSinceEpoch() + n) * 86400000)
+        r.hour = this.hour
+        r.minute = this.minute
+        r.second = this.second
+        return r
+    }
+    func weekday() {
+        d = this.daysSinceEpoch()
+        w = (d + 3) % 7
+        if (w < 0) { w = w + 7 }
+        return w + 1
+    }
+    func isLeapYear() {
+        y = this.year
+        return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+    }
+    func daysInMonth() {
+        m = this.month
+        if (m == 2) { return this.isLeapYear() ? 29 : 28 }
+        if (m == 4 or m == 6 or m == 9 or m == 11) { return 30 }
+        return 31
+    }
+    func isSameDay(other) {
+        return other != null and this.year == other.year and this.month == other.month and this.day == other.day
+    }
+
+    func format(pattern = null) {
+        if (pattern == null) { pattern = "yyyy-MM-dd" }
+        months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        out = []
+        i = 0
+        n = len(pattern)
+        while (i < n) {
+            c = pattern.substring(i, i + 1)
+            j = i
+            while (j < n and pattern.substring(j, j + 1) == c) { j = j + 1 }
+            run = j - i
+            if (c == "y") {
+                y = str(this.year)
+                if (run == 2) { out.push(y.substring(len(y) - 2, len(y))) } else { out.push(y) }
+            } elif (c == "M") {
+                if (run >= 4) { out.push(months[this.month - 1]) }
+                elif (run == 3) { out.push(months[this.month - 1].substring(0, 3)) }
+                else { out.push(run == 2 ? u_pad2(this.month) : str(this.month)) }
+            } elif (c == "d") {
+                out.push(run >= 2 ? u_pad2(this.day) : str(this.day))
+            } elif (c == "H") {
+                out.push(run >= 2 ? u_pad2(this.hour) : str(this.hour))
+            } elif (c == "h") {
+                h12 = this.hour % 12
+                if (h12 == 0) { h12 = 12 }
+                out.push(run >= 2 ? u_pad2(h12) : str(h12))
+            } elif (c == "m") {
+                out.push(run >= 2 ? u_pad2(this.minute) : str(this.minute))
+            } elif (c == "s") {
+                out.push(run >= 2 ? u_pad2(this.second) : str(this.second))
+            } elif (c == "a") {
+                out.push(this.hour < 12 ? "AM" : "PM")
+            } else {
+                k = 0
+                while (k < run) {
+                    out.push(c)
+                    k = k + 1
+                }
+            }
+            i = j
+        }
+        return out.join("")
+    }
+}
+
+func u_tz_ms() { return RT.media.tzOffsetMinutes == null ? 0 : RT.media.tzOffsetMinutes * 60000 }
+func u_pad2(n) {
+    s = str(n)
+    if (len(s) < 2) { s = "0" + s }
+    return s
+}
+
+func showDatePicker(callback, initialDate = null, firstDate = null, lastDate = null) {
+    init = initialDate == null ? "" : initialDate.format()
+    Platform.invoke("datePicker", {initial: init}, func(r) {
+        if (r == null or r.date == null) { callback(null) } else {
+            p = r.date.split("-")
+            callback(DateTime(parse_int(p[0]), parse_int(p[1]), parse_int(p[2])))
+        }
+    })
+}
+func showTimePicker(callback, initialTime = null) {
+    init = initialTime == null ? "" : initialTime.format()
+    Platform.invoke("timePicker", {initial: init}, func(r) {
+        if (r == null or r.time == null) { callback(null) } else {
+            p = r.time.split(":")
+            callback(Time(parse_int(p[0]), parse_int(p[1])))
+        }
+    })
+}
+
+class AppEvents {
+    func addBackHandler(fn) { RT.back_handlers.push(fn) }
+    func removeBackHandler(fn) {
+        RT.back_handlers = RT.back_handlers.filter(func(f) { return not same(f, fn) })
+    }
+    func addObserver(fn) { RT.lifecycle_listeners.push(fn) }
+    func removeObserver(fn) {
+        RT.lifecycle_listeners = RT.lifecycle_listeners.filter(func(f) { return not same(f, fn) })
+    }
+}
+
+// ---------------------------------------------------------------- secure storage
+// Android Keystore, iOS Keychain or the Windows Credential Manager. Use it for tokens, not Prefs.
+func x_done(done) { return func(r) { if (done != null) { done(r != null and r.ok == True) } } }
+func x_value(callback) { return func(r) { callback(r == null ? null : r.value) } }
+class SecureStore {
+    // done(ok) is optional
+    func set(key, value, done = null) { Platform.invoke("secure.set", {key: key, value: value}, x_done(done)) }
+    // callback(value), with null when nothing is stored
+    func get(key, callback) { Platform.invoke("secure.get", {key: key}, x_value(callback)) }
+    func remove(key, done = null) { Platform.invoke("secure.remove", {key: key}, x_done(done)) }
+}
+
+// ---------------------------------------------------------------- connectivity
+CONNECTIVITY_TIMER = null
+CONNECTIVITY_LAST = null
+func x_status(callback) {
+    return func(r) {
+        if (r == null) { callback({online: True, type: "other"}) }
+        else { callback({online: r.online == True, type: r.type}) }
+    }
+}
+func x_changed(callback) {
+    return func(status) {
+        var text = str(status.online) + " " + status.type
+        if (text != CONNECTIVITY_LAST) {
+            CONNECTIVITY_LAST = text
+            callback(status)
+        }
+    }
+}
+class Connectivity {
+    // callback({online, type}); type is "wifi", "mobile", "ethernet", "other" or "none"
+    func check(callback) { Platform.invoke("network.status", {}, x_status(callback)) }
+    // calls back now and again whenever the connection changes
+    func watch(callback, seconds = 3) {
+        Connectivity.stop()
+        var seen = x_changed(callback)
+        CONNECTIVITY_TIMER = Timer.periodic(seconds * 1000, func() { Connectivity.check(seen) })
+        Connectivity.check(seen)
+    }
+    func stop() {
+        if (CONNECTIVITY_TIMER != null) { CONNECTIVITY_TIMER.cancel() }
+        CONNECTIVITY_TIMER = null
+        CONNECTIVITY_LAST = null
+    }
+}
+
+// ---------------------------------------------------------------- fingerprint and face unlock
+func x_available(callback) { return func(r) { callback(r != null and r.available == True) } }
+func x_unlocked(callback) {
+    return func(r) {
+        if (r == null) { callback(False, "not supported on this platform") }
+        else { callback(r.ok == True, r.error) }
+    }
+}
+class Biometrics {
+    // callback(True) when a fingerprint or face is set up on this device
+    func available(callback) { Platform.invoke("biometric.available", {}, x_available(callback)) }
+    // callback(ok, error). This checks who is holding the device; it does not replace signing in to a server.
+    func authenticate(reason, callback) { Platform.invoke("biometric.auth", {reason: reason}, x_unlocked(callback)) }
+}
+
+// ---------------------------------------------------------------- deep links
+// A link such as com.example.myapp://open/42 (the scheme is the app's package name) opens the app.
+// Treat the text as untrusted input: any app or web page can send one.
+DEEP_LINK = null
+LINK_WATCHING = False
+func x_link(r) {
+    if (r == null or r.url == null) { return }
+    // the answer to a sign-in goes to OAuth, everything else to the app
+    if (OAUTH_PENDING != null and r.url.starts_with(OAUTH_PENDING.options.redirectUri)) { x_oauth_return(r.url) }
+    elif (DEEP_LINK != null) { DEEP_LINK(r.url) }
+}
+func x_link_check(state) { if (state == "resumed" or state == "link") { Platform.invoke("link.take", {}, x_link) } }
+func x_link_watch() {
+    if (not LINK_WATCHING) {
+        LINK_WATCHING = True
+        AppEvents.addObserver(x_link_check)
+    }
+}
+class DeepLinks {
+    func listen(callback) {
+        DEEP_LINK = callback
+        x_link_watch()
+        x_link_check("link")
+    }
+}
+
+// ---------------------------------------------------------------- motion sensors
+// accel is in m/s^2 and includes gravity (about 9.8 on z when the phone lies face up); gyro is in rad/s.
+MOTION_TIMER = null
+MOTION_RUN = 0
+func x_motion_read(callback, run) {
+    return func() {
+        Platform.invoke("motion.read", {}, func(r) { if (r != null and run == MOTION_RUN) { callback(r) } })
+    }
+}
+func x_motion_started(callback, millis, run) {
+    return func(r) {
+        if (run != MOTION_RUN) { return }
+        if (r == null or r.ok != True) { callback(null) }
+        else { MOTION_TIMER = Timer.periodic(millis, x_motion_read(callback, run)) }
+    }
+}
+class Motion {
+    // callback({accel: {x, y, z}, gyro: {x, y, z}}) every `millis`, or callback(null) once when there are no sensors
+    func start(callback, millis = 100) {
+        Motion.stop()
+        Platform.invoke("motion.start", {}, x_motion_started(callback, millis, MOTION_RUN))
+    }
+    func stop() {
+        MOTION_RUN = MOTION_RUN + 1
+        if (MOTION_TIMER != null) {
+            MOTION_TIMER.cancel()
+            MOTION_TIMER = null
+            Platform.invoke("motion.stop", {})
+        }
+    }
+}
+
+// ---------------------------------------------------------------- logging and crash reports
+// Log lines are kept in a file in the app's data folder. Do not log passwords or tokens.
+LOG_LAST = null
+LOG_REPORT = null
+LOG_BUSY = False
+func x_two(n) { return n < 10 ? "0" + str(n) : str(n) }
+// UTC date and time, "2026-12-23 11:30:05"
+func x_stamp(ms) {
+    var secs = floor_int(ms / 1000)
+    var days = floor_int(secs / 86400)
+    var rest = secs - days * 86400
+    var z = days + 719468
+    var era = floor_int(z / 146097)
+    var doe = z - era * 146097
+    var yoe = floor_int((doe - floor_int(doe / 1460) + floor_int(doe / 36524) - floor_int(doe / 146096)) / 365)
+    var doy = doe - (365 * yoe + floor_int(yoe / 4) - floor_int(yoe / 100))
+    var mp = floor_int((5 * doy + 2) / 153)
+    var day = doy - floor_int((153 * mp + 2) / 5) + 1
+    var month = mp < 10 ? mp + 3 : mp - 9
+    var year = yoe + era * 400 + (month <= 2 ? 1 : 0)
+    return str(year) + "-" + x_two(month) + "-" + x_two(day) + " " + x_two(floor_int(rest / 3600)) + ":" + x_two(floor_int(rest / 60) % 60) + ":" + x_two(rest % 60)
+}
+func x_log_write(level, message) {
+    var line = x_stamp(now_ms()) + " " + level + " " + str(message)
+    var old = file.read_all(Log.path())
+    var text = (old == null ? "" : old) + line + "\n"
+    // keep the newest part once the file passes about 100 KB
+    if (len(text) > 100000) { text = text.substring(len(text) - 50000, len(text)) }
+    file.write(Log.path(), text)
+    return line
+}
+// receives the framework's own error messages
+func x_log_framework(message) {
+    // a widget that fails to build does so again on every frame: record it once
+    if (LOG_BUSY or message == LOG_LAST) { return }
+    LOG_LAST = message
+    Log.error(message)
+}
+class Log {
+    func path() { return RT.docs_dir + "/dragon_log.txt" }
+    func crashPath() { return RT.docs_dir + "/dragon_crash.txt" }
+    // Call once in main() or onInit. Errors raised in handlers, timers and builds are then recorded,
+    // and onError(line) is called for each error, for example to send it to your server.
+    func start(onError = null) {
+        LOG_REPORT = onError
+        RT.log_sink = x_log_framework
+    }
+    func debug(message) { x_log_write("DEBUG", message) }
+    func info(message) { x_log_write("INFO", message) }
+    func warn(message) { x_log_write("WARN", message) }
+    func error(message) {
+        var line = x_log_write("ERROR", message)
+        if (LOG_REPORT != null and not LOG_BUSY) {
+            LOG_BUSY = True      // an error inside the reporter must not report itself
+            try { LOG_REPORT(line) } catch (e) { x_log_write("WARN", "error reporter failed: " + str(e)) }
+            LOG_BUSY = False
+        }
+    }
+    func read() {
+        var text = file.read_all(Log.path())
+        return text == null ? "" : text
+    }
+    func clear() {
+        LOG_LAST = null
+        file.write(Log.path(), "")
+    }
+    // The stack trace of a native crash in an earlier run (Android), or null. Reading it removes it.
+    func lastCrash() {
+        var text = file.read_all(Log.crashPath())
+        if (text == null or text == "") { return null }
+        file.write(Log.crashPath(), "")
+        return text
+    }
+    // crashes the app on purpose (Android), to try lastCrash()
+    func testCrash() { Platform.invoke("crash.test", {}) }
+}
+
+// ---------------------------------------------------------------- sign-in with OAuth
+// The authorization code flow with PKCE, for public clients (no client secret in the app).
+OAUTH_PENDING = null
+func url_encode(text) {
+    var digits = "0123456789ABCDEF"
+    var out = ""
+    for b in bytes(str(text)) {
+        if ((b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45 or b == 46 or b == 95 or b == 126) { out = out + chr(b) }
+        else { out = out + "%" + digits[floor_int(b / 16)] + digits[b % 16] }
+    }
+    return out
+}
+func url_form(values) {
+    var parts = []
+    for name in values.keys() { parts.push(url_encode(name) + "=" + url_encode(values[name])) }
+    return parts.join("&")
+}
+func x_hex(ch) { return "0123456789abcdef".index_of(ch.lower()) }
+// enough for OAuth replies, which carry ASCII
+func url_decode(text) {
+    var out = ""
+    var i = 0
+    while (i < len(text)) {
+        var ch = text[i]
+        if (ch == "%" and i + 2 < len(text)) {
+            out = out + chr(x_hex(text[i + 1]) * 16 + x_hex(text[i + 2]))
+            i = i + 3
+        } else {
+            out = out + (ch == "+" ? " " : ch)
+            i = i + 1
+        }
+    }
+    return out
+}
+func url_query(url) {
+    var values = {}
+    var start = url.index_of("?")
+    if (start < 0) { return values }
+    var query = url.substring(start + 1, len(url))
+    var end = query.index_of("#")
+    if (end >= 0) { query = query.substring(0, end) }
+    for pair in query.split("&") {
+        var at = pair.index_of("=")
+        if (at > 0) { values[url_decode(pair.substring(0, at))] = url_decode(pair.substring(at + 1, len(pair))) }
+    }
+    return values
+}
+func x_oauth_end(result) {
+    var pending = OAUTH_PENDING
+    OAUTH_PENDING = null
+    if (pending != null) { pending.callback(result) }
+}
+func x_oauth_fail(message) { x_oauth_end({ok: False, error: message}) }
+func x_oauth_tokens(response) {
+    if (not response.ok) {
+        x_oauth_fail(response.error == null ? "the token request failed (" + str(response.statusCode) + ")" : response.error)
+        return
+    }
+    var data = json.decode(response.body)
+    x_oauth_end({ok: True, accessToken: data.get("access_token"), idToken: data.get("id_token"),
+                 refreshToken: data.get("refresh_token"), expiresIn: data.get("expires_in")})
+}
+func x_oauth_return(url) {
+    var pending = OAUTH_PENDING
+    var query = url_query(url)
+    // a reply that does not carry our state was not asked for by this sign-in
+    if (query.get("state") != pending.state) { return }
+    if (query.get("code") == null) {
+        x_oauth_fail(query.get("error") == null ? "no code was returned" : query.get("error"))
+        return
+    }
+    var options = pending.options
+    var body = url_form({grant_type: "authorization_code", code: query.get("code"), redirect_uri: options.redirectUri,
+                         client_id: options.clientId, code_verifier: pending.verifier})
+    Http.post(options.tokenUrl, x_oauth_tokens, body: body,
+              headers: {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+}
+func x_oauth_browser(r) {
+    if (r == null) { x_oauth_fail("sign-in is not supported on this platform") }
+    elif (r.get("url") != null) { x_oauth_return(r.get("url")) }
+    elif (r.get("error") != null) { x_oauth_fail(r.get("error")) }
+    // otherwise the browser is open and the answer arrives as a deep link
+}
+func x_oauth_start(secrets) {
+    if (OAUTH_PENDING == null) { return }
+    if (secrets == null) {
+        x_oauth_fail("sign-in is not supported on this platform")
+        return
+    }
+    OAUTH_PENDING.verifier = secrets.verifier
+    OAUTH_PENDING.state = secrets.state
+    var options = OAUTH_PENDING.options
+    var query = {response_type: "code", client_id: options.clientId, redirect_uri: options.redirectUri,
+                 scope: options.get("scope") == null ? "openid profile email" : options.get("scope"),
+                 state: secrets.state, code_challenge: secrets.challenge, code_challenge_method: "S256"}
+    if (options.get("extra") != null) { for name in options.get("extra").keys() { query[name] = options.get("extra")[name] } }
+    var joint = options.authorizeUrl.contains("?") ? "&" : "?"
+    var scheme = options.redirectUri.substring(0, options.redirectUri.index_of(":"))
+    Platform.invoke("auth.web", {url: options.authorizeUrl + joint + url_form(query), scheme: scheme}, x_oauth_browser)
+}
+class OAuth {
+    // options: {authorizeUrl, tokenUrl, clientId, redirectUri, scope, extra}
+    // callback gets {ok, accessToken, idToken, refreshToken, expiresIn} or {ok: False, error}
+    func signIn(options, callback) {
+        if (OAUTH_PENDING != null) { x_oauth_fail("cancelled") }
+        OAUTH_PENDING = {options: options, callback: callback, verifier: null, state: null}
+        x_link_watch()
+        Platform.invoke("auth.pkce", {}, x_oauth_start)
+    }
+}

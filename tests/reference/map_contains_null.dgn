@@ -1,0 +1,5 @@
+var m = {"a": null, "b": 1}
+m[5] = null
+showln(m.contains("a"), m.contains(5), m.contains("5"), m.contains(True), m.contains("z"))
+var l = [1, null]
+showln(l.contains(null), l.contains(1), l.contains(7))

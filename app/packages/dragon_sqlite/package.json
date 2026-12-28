@@ -1,0 +1,16 @@
+{
+  "name": "dragon_sqlite",
+  "version": "1.0.0",
+  "description": "SQLite for Dragon apps: queries with parameters, transactions, migrations and small helpers.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "ios",
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "main": "lib/dragon_sqlite.dgn"
+}

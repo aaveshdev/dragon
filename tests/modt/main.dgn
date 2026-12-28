@@ -1,0 +1,13 @@
+import helper
+import util
+import deep as dp
+var r = 0
+var i = 0
+while i < 5 {
+    r = r + helper.bump(i)
+    i = i + 1
+}
+showln(r)
+showln(helper.hyp(3, 4))
+showln(util.NAME + str(util.HALF))
+showln(dp.deep(1))

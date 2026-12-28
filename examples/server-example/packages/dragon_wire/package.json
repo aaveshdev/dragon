@@ -1,0 +1,15 @@
+{
+  "name": "dragon_wire",
+  "version": "0.1.0",
+  "description": "Sockets, TLS, hashes and RSA for Dragon network drivers, written in Dragon.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "main": "lib/dragon_wire.dgn"
+}

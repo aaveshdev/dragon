@@ -1,0 +1,9 @@
+var s = "Aé中🙂B"
+showln(s.reverse())
+showln(s.starts_with("中🙂", 2))
+showln(s.starts_with("中🙂", 3))
+showln(s.starts_with("B", 999))
+showln(["Aé", "🙂B"])
+showln("café".upper())
+showln("ÉTÉ".lower())
+showln("straße".upper())

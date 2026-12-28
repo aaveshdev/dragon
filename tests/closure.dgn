@@ -1,0 +1,9 @@
+func counter(n) { return func(){ n=n+1 return n } }
+var d=counter(10)
+showln(d())
+showln(d())
+try { raise "fail" } catch(e) { showln(e) } finally { showln("done") }
+class A { func init(v) {this.v=v} func f() {return this.v} }
+class B extends A { func f() {return super.f()+1} }
+var b=B(v:20)
+showln(b.f())

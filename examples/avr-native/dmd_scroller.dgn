@@ -1,0 +1,12 @@
+// Single 32x16 HUB12 1/4 scan panel. Dedicated SPI and Timer2.
+import "avr/native"
+import "DMD.h"
+var x = 31
+func setup() { DMD.begin(6,7,8,9,1,1) DMD.autoRefresh() }
+func loop() {
+    DMD.clear()
+    DMD.text(x,4,"DRAGON")
+    x--
+    if x < -36 { x = 31 }
+    delay(80)
+}

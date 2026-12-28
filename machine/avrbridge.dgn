@@ -1,0 +1,197 @@
+// Restricted statically typed Dragon embedded frontend: lower the Dragon AST
+// directly into our internal C/C++ parser, never spawn a system compiler.
+var AB_GLOBAL={}
+var AB_SCOPES=[]
+
+func ab_error(n,reason) {raise "AVR native header bridge: "+reason+" at line "+str(n[1])}
+func ab_has(ast) {
+    for s in ast[2] {if s[0]=="Import" and s[2]=="avr/native" {return True}}
+    return False
+}
+func ab_quote(s) {
+    return "\""+s.replace("\\","\\\\").replace("\"","\\\"").replace("\r","\\r").replace("\n","\\n").replace("\t","\\t")+"\""
+}
+func ab_type(t,n) {
+    var ty={ "int":"long", "i32":"long","u32":"unsigned long","i16":"short","u16":"unsigned short","i8":"signed char","u8":"unsigned char","bool":"bool","string":"const char *","void":"void" }
+    if t==null {return "long"}
+    if ty[t]==null {ab_error(n,"unsupported static type "+t)}
+    return ty[t]
+}
+func ab_lookup(n) {
+    var i=len(AB_SCOPES)-1
+    while i>=0 {if AB_SCOPES[i][n]!=null {return AB_SCOPES[i][n]} i=i-1}
+    return AB_GLOBAL[n]
+}
+func ab_expr(e) {
+    var k=e[0]
+    if k=="Int" {
+        if e[2]< -2147483648 or e[2]>4294967295 {ab_error(e,"integer outside target word range")}
+        if e[2]>=2147483648 {return str(e[2])+"UL"}
+        return str(e[2])+"L"
+    }
+    if k=="String" {return ab_quote(e[2])}
+    if k=="Bool" {return e[2]?"true":"false"}
+    if k=="Var" {return e[2]}
+    if k=="Null" {return "0"}
+    if k=="Binary" {
+        var op=e[2]
+        if op=="and" {op="&&"} elif op=="or" {op="||"}
+        if not ["+","-","*","/","%","<<",">>","&","|","^","==","!=","<",">","<=",">=","&&","||"].contains(op) {ab_error(e,"unsupported operator "+op)}
+        return "("+ab_expr(e[3])+op+ab_expr(e[4])+")"
+    }
+    if k=="Unary" {
+        var op=e[2]
+        if op=="not" {op="!"}
+        if not ["+","-","!","~"].contains(op) {ab_error(e,"unsupported unary "+op)}
+        return "("+op+ab_expr(e[3])+")"
+    }
+    if k=="Assign" {return "("+ab_expr(e[2])+"="+ab_expr(e[3])+")"}
+    if k=="Ternary" {return "("+ab_expr(e[2])+"?"+ab_expr(e[3])+":"+ab_expr(e[4])+")"}
+    if k=="Call" {
+        if e[2][0]!="Var" and e[2][0]!="GetAttr" {ab_error(e,"call requires function or object method")}
+        var a=[] for arg in e[3] {a.push(ab_expr(arg))}
+        return ab_expr(e[2])+"("+a.join(",")+")"
+    }
+    if k=="GetAttr" {
+        if e[2][0]!="Var" {ab_error(e,"receiver must be named C++ object")}
+        return ab_expr(e[2])+"."+e[3]
+    }
+    if k=="Index" {return ab_expr(e[2])+"["+ab_expr(e[3])+"]"}
+    if k=="PostOp" or k=="PreOp" {
+        var op=e[2]
+        if op=="INC" {op="++"} elif op=="DEC" {op="--"}
+        if not ["++","--"].contains(op) {ab_error(e,"unsupported update")}
+        if k=="PostOp" {return "("+ab_expr(e[3])+op+")"}
+        return "("+op+ab_expr(e[3])+")"
+    }
+    ab_error(e,"unsupported expression "+k)
+}
+func ab_value_type(e) {
+    if e[0]=="String" {return "const char *"}
+    if e[0]=="Var" {
+        var t=ab_lookup(e[2])
+        if t!=null {return t}
+    }
+    if e[0]=="Call" {
+        if e[2][0]=="Var" {
+            if ["ESP_httpPath"].contains(e[2][2]) {return "const char *"}
+            var t=AB_GLOBAL["fn:"+e[2][2]]
+            if t!=null {return t}
+        }
+        if e[2][0]=="GetAttr" and e[2][3]=="httpPath" {return "const char *"}
+    }
+    return "long"
+}
+// a name declared in the function being translated, as opposed to a global
+func ab_local(n) {
+    for scope in AB_SCOPES { if scope[n]!=null {return scope[n]} }
+    return null
+}
+func ab_assign(e) {
+    if e[0]=="Assign" and e[2][0]=="Var" and (ab_lookup(e[2][2])==null or len(e)>4 and ab_local(e[2][2])==null) {
+        var n=e[2][2] var ty=ab_value_type(e[3])
+        if ty=="void" {ab_error(e,"void assignment")}
+        var val=ab_expr(e[3])
+        AB_SCOPES[len(AB_SCOPES)-1][n]=ty
+        return ty+" "+n+"="+val
+    }
+    return ab_expr(e)
+}
+func ab_block(s) {
+    AB_SCOPES.push({})
+    var out=[]
+    if s[0]=="Block" or s[0]=="Multi" {for st in s[2] {out.push(ab_stmt(st))}}
+    else {out.push(ab_stmt(s))}
+    AB_SCOPES.pop()
+    return "{\n"+out.join("\n")+"\n}"
+}
+func ab_stmt(s) {
+    var k=s[0]
+    if k=="Block" {return ab_block(s)}
+    if k=="Multi" {var out=[] for st in s[2] {out.push(ab_stmt(st))} return out.join("\n")}
+    if k=="Expr" {return ab_assign(s[2])+";"}
+    if k=="ConstDecl" {
+        var n=s[2]
+        var t=ab_value_type(s[3])
+        var val=ab_expr(s[3])
+        AB_SCOPES[len(AB_SCOPES)-1][n]=t
+        return (t=="const char *"?t+" const":"const "+t)+" "+n+"="+val+";"
+    }
+    if k=="Return" {return s[2]==null?"return;":"return "+ab_expr(s[2])+";"}
+    if k=="Break" {return "break;"}
+    if k=="Continue" {return "continue;"}
+    if k=="While" {return "while ("+ab_expr(s[2])+")"+ab_block(s[3])}
+    if k=="DoWhile" {return "do "+ab_block(s[2])+" while ("+ab_expr(s[3])+");"}
+    if k=="IfChain" {
+        var out=[]
+        for arm in s[2] {
+            var lead=len(out)==0?"if ":"else if "
+            if arm[0]==null {out.push("else "+ab_block(arm[1]))}
+            else {out.push(lead+"("+ab_expr(arm[0])+")"+ab_block(arm[1]))}
+        }
+        return out.join(" ")
+    }
+    if k=="CFor" {
+        AB_SCOPES.push({})
+        var ini=s[2]==null?"":ab_assign(s[2])
+        var test=s[3]==null?"":ab_expr(s[3])
+        var step=s[4]==null?"":ab_expr(s[4])
+        var body=ab_block(s[5])
+        AB_SCOPES.pop()
+        return "for ("+ini+";"+test+";"+step+")"+body
+    }
+    ab_error(s,"unsupported statement "+k)
+}
+func ab_rettype(s) {
+    if s[2]=="setup" or s[2]=="loop" {return "void"}
+    var body=s[5][2]
+    if len(body)>0 and body[0][0]=="Expr" and body[0][2][0]=="String" and body[0][2][2].starts_with("__dgn_ret:") {
+        return ab_type(body[0][2][2].substring(10),s)
+    }
+    ab_error(s,"function needs explicit return type, e.g. -> int or -> void")
+}
+func ab_signature(s) {
+    if s[6] or s[4]!=len(s[3]) {ab_error(s,"async and optional parameters unsupported")}
+    var args=[]
+    for p in s[3] {if p[1]==null or p[0].starts_with("...") {ab_error(s,"function parameters need static types")} args.push(ab_type(p[1],s)+" "+p[0])}
+    if ["setup","loop"].contains(s[2]) and len(args)!=0 {ab_error(s,"setup and loop take no parameters")}
+    return ab_rettype(s)+" "+s[2]+"("+(len(args)==0?"void":args.join(","))+")"
+}
+func ab_generate(ast,rv32=False) {
+    AB_GLOBAL={} AB_SCOPES=[]
+    var headers=rv32?["#include <stdint.h>"]:["#include <Arduino.h>"] var globals=[] var prototypes=[] var funcs=[]
+    for s in ast[2] {
+        if s[0]=="Import" {
+            if s[3]!=null {ab_error(s,"header imports cannot be aliased")}
+            var path=s[2]
+            if not rv32 and (path=="avr/native" or path=="Arduino.h") or rv32 and path=="rv32/native" {continue}
+            if not (path.ends_with(".h") or path.ends_with(".c") or path.ends_with(".cpp")) or path.contains("\n") or path.contains(">") or path.contains("<") or path.contains("\r") {ab_error(s,"expected C header or source path")}
+            headers.push("#include <"+path+">")
+        } elif s[0]=="FuncDef" {
+            AB_GLOBAL["fn:"+s[2]]=ab_rettype(s)
+            prototypes.push(ab_signature(s)+";") funcs.push(s)
+        } elif s[0]=="ConstDecl" or s[0]=="Expr" and s[2][0]=="Assign" and s[2][2][0]=="Var" {
+            var n=s[0]=="ConstDecl"?s[2]:s[2][2][2]
+            var expr=s[0]=="ConstDecl"?s[3]:s[2][3]
+            if AB_GLOBAL[n]!=null {ab_error(s,"duplicate global "+n)}
+            if not ["Int","Bool","String"].contains(expr[0]) {ab_error(s,"global initializer must be literal")}
+            var t=ab_value_type(expr)
+            AB_GLOBAL[n]=t
+            var decl=t
+            if s[0]=="ConstDecl" {decl=t=="const char *"?t+" const":"const "+t}
+            globals.push("static "+decl+" "+n+"="+ab_expr(expr)+";")
+        } else {ab_error(s,"top-level requires imports, globals and functions")}
+    }
+    if rv32 {if AB_GLOBAL["fn:main"]==null {raise "RV32 native header bridge requires func main()"}} elif AB_GLOBAL["fn:setup"]==null or AB_GLOBAL["fn:loop"]==null {raise "AVR native header bridge requires func setup() and func loop()"}
+    var bodies=[]
+    for s in funcs {
+        AB_SCOPES=[{}]
+        for p in s[3] {AB_SCOPES[0][p[0]]=ab_type(p[1],s)}
+        var body=s[5]
+        if len(body[2])>0 and body[2][0][0]=="Expr" and body[2][0][2][0]=="String" and body[2][0][2][2].starts_with("__dgn_ret:") {
+            body=["Block",body[1],body[2].slice(1,len(body[2]))]
+        }
+        bodies.push(ab_signature(s)+ab_block(body))
+    }
+    return headers.join("\n")+"\n"+prototypes.join("\n")+"\n"+globals.join("\n")+"\n"+bodies.join("\n")+"\n"
+}

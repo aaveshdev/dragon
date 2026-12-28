@@ -1,0 +1,14 @@
+showln("ab" * 3)
+showln("é中🙂" * 2)
+showln("a" * 0)
+showln("a" * -2)
+var max = 1
+var i = 0
+while i < 63 {
+    max = max * 2
+    i += 1
+}
+max = max - 1
+showln(max + 1)
+showln(max * 2)
+showln((max + 1) - 1)

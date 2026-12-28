@@ -1,0 +1,1115 @@
+// Dragon parser written in Dragon (stage 2 of self-hosting).  Needs lexer.dgn.
+// Later stages rely on this grammar and AST shape, quirks included.
+//
+// AST nodes are lists  [tag, line, ...payload]  (expressions and statements alike):
+//   Number v | Int v | String s | Bool b | Null | This | Var name | List [e] | Obj [[key, e]] | Unary op e | Binary op l r
+//   Ternary c a b | Assign l r | Call f [args] | GetAttr e name | OptionalGetAttr e name | Index e i | PreOp op e | PostOp op e
+//   FuncExpr [[name, type]] req body | New e [args] | Super method [args] | Await e
+//   Block [s] | Multi [s] | Expr e | Return e|null | Break | Continue | Raise e | IfChain [[cond|null, body]] | While c body
+//   DoWhile body c | For name valname|null iter body | CFor init cond step body | Switch e [[case, body]] default|null
+//   Try body var|null catch|null finally|null | FuncDef name params req body async | ClassDef name parent|null body
+//   Augment name [funcdefs] | Import path as|null | ConstDecl name e
+// A parse error is raised as a string.
+
+var P_T = []
+var P_N = 0
+var P_I = 0
+var P_DC = 0
+
+func p_peek(n) {
+    var k = P_I + n
+    if k < P_N { return P_T[k] }
+    return P_T[P_N - 1]
+}
+func p_cur() { return p_peek(0) }
+func p_is(n, s) {
+    var t = p_peek(n)
+    return t[0] != "String" and t[1] == s
+}
+func p_cur_is(s) { return p_is(0, s) }
+func p_adv() {
+    var t = p_peek(0)
+    if P_I < P_N { P_I = P_I + 1 }
+    return t
+}
+func p_match(s) {
+    var t = p_peek(0)
+    if t[0] != "String" and t[1] == s {
+        p_adv()
+        return True
+    }
+    return False
+}
+func p_fail_expected(s) {
+    var t = p_cur()
+    var want = s
+    if s == "NAME" { want = "identifier" }
+    raise "Parse Error: Expected '" + want + "', got '" + t[1] + "' at line " + str(t[2])
+}
+func p_expect(s) {
+    var t = p_cur()
+    if t[0] != "String" and t[1] == s { return p_adv() }
+    if s == "NAME" and t[0] == "Name" { return p_adv() }
+    p_fail_expected(s)
+}
+func p_end_stmt() { p_match(";") }
+
+func p_is_lambda_start() {
+    if not p_cur_is("(") { return False }
+    var i = 1
+    while True {
+        var t = p_peek(i)
+        if t[0] == "Eof" { return False }
+        if t[0] == "String" { i = i + 1 continue }
+        if t[1] == "{" { return False }
+        if t[1] == ")" { return p_is(i + 1, "=>") }
+        i = i + 1
+    }
+}
+func p_is_destruct() {
+    if not p_cur_is("[") and not p_cur_is("{") { return False }
+    var depth = 0
+    var i = 0
+    while True {
+        var t = p_peek(i)
+        if t[0] == "Eof" { return False }
+        if t[0] == "String" { i = i + 1 continue }
+        if t[1] == "[" or t[1] == "{" or t[1] == "(" { depth = depth + 1 }
+        elif t[1] == "]" or t[1] == "}" or t[1] == ")" {
+            depth = depth - 1
+            if depth == 0 { return p_is(i + 1, "=") }
+        }
+        i = i + 1
+        if i > 200 { return False }
+    }
+}
+func p_is_object_literal() {
+    var i = 1
+    var depth = 0
+    while True {
+        var t = p_peek(i)
+        if t[0] == "Eof" { return False }
+        if t[1] == "{" { depth = depth + 1 }
+        elif t[1] == "}" {
+            if depth == 0 { return False }
+            depth = depth - 1
+        }
+        elif t[1] == ":" and depth == 0 { return True }
+        i = i + 1
+        if i > 50 { return False }
+    }
+}
+
+// ---- small constructors ----
+func n_var(name, line) { return ["Var", line, name] }
+func n_assign(l, r, line) { return ["Assign", line, l, r] }
+func n_sexpr(e, line) { return ["Expr", line, e] }
+
+// ---- statements ----
+func p_parse(tokens) {
+    P_T = tokens
+    P_N = len(tokens)
+    P_I = 0
+    P_DC = 0
+    var stmts = []
+    var start_line = p_cur()[2]
+    while p_cur()[0] != "Eof" { stmts.push(p_stmt()) }
+    return ["Block", start_line, stmts]
+}
+
+func p_block() {
+    var line = p_cur()[2]
+    if p_match("{") {
+        var stmts = []
+        while not p_cur_is("}") and p_cur()[0] != "Eof" { stmts.push(p_stmt()) }
+        p_expect("}")
+        return ["Block", line, stmts]
+    }
+    var s = p_stmt()
+    return ["Block", line, [s]]
+}
+
+func p_stmt() {
+    if p_cur()[0] == "Eof" { return ["Block", 0, []] }
+    var line = p_cur()[2]
+    var cur = ""
+    if p_cur()[0] != "String" { cur = p_cur()[1] }
+    var is_var = cur == "var"
+    var is_destruct = p_is_destruct()
+
+    if is_var or is_destruct {
+        if is_var { p_adv() }
+        if p_cur_is("[") {
+            p_adv()
+            var names = []
+            var rest_name = null
+            while not p_cur_is("]") and p_cur()[0] != "Eof" {
+                if p_cur_is(",") { p_adv() continue }
+                if p_cur_is("...") {
+                    p_adv()
+                    rest_name = p_expect("NAME")[1]
+                    break
+                }
+                var nm = p_expect("NAME")[1]
+                if nm == "_" { names.push(null) } else { names.push(nm) }
+                if not p_match(",") { break }
+            }
+            p_expect("]")
+            p_expect("=")
+            var rhs = p_expr()
+            p_end_stmt()
+            P_DC = P_DC + 1
+            var tmp = "__destruct_" + str(P_DC) + "__"
+            var stmts = [n_sexpr(n_assign(n_var(tmp, line), rhs, line), line)]
+            var i = 0
+            while i < len(names) {
+                if names[i] != null {
+                    var idx = ["Index", line, n_var(tmp, line), ["Number", line, float(i)]]
+                    stmts.push(n_sexpr(n_assign(n_var(names[i], line), idx, line), line))
+                }
+                i = i + 1
+            }
+            if rest_name != null {
+                var call = ["Call", line, ["GetAttr", line, n_var(tmp, line), "slice"], [["Number", line, float(len(names))]]]
+                stmts.push(n_sexpr(n_assign(n_var(rest_name, line), call, line), line))
+            }
+            return ["Multi", line, stmts]
+        }
+        if p_cur_is("{") {
+            p_adv()
+            var bindings = []
+            while not p_cur_is("}") and p_cur()[0] != "Eof" {
+                if p_cur_is(",") { p_adv() continue }
+                var key = p_expect("NAME")[1]
+                var local = key
+                if p_match(":") { local = p_expect("NAME")[1] }
+                bindings.push([key, local])
+                if not p_match(",") { break }
+            }
+            p_expect("}")
+            p_expect("=")
+            var rhs2 = p_expr()
+            p_end_stmt()
+            P_DC = P_DC + 1
+            var tmp2 = "__destruct_" + str(P_DC) + "__"
+            var stmts2 = [n_sexpr(n_assign(n_var(tmp2, line), rhs2, line), line)]
+            for b in bindings {
+                var idx2 = ["Index", line, n_var(tmp2, line), ["String", line, b[0]]]
+                stmts2.push(n_sexpr(n_assign(n_var(b[1], line), idx2, line), line))
+            }
+            return ["Multi", line, stmts2]
+        }
+        if is_var {
+            var name = p_expect("NAME")[1]
+            p_expect("=")
+            var val = p_expr()
+            p_end_stmt()
+            return n_sexpr(n_assign(n_var(name, line), val, line), line)
+        }
+    }
+
+    if cur == "augment" {
+        p_adv()
+        var target = p_expect("NAME")[1]
+        p_expect("{")
+        var methods = []
+        while not p_cur_is("}") and p_cur()[0] != "Eof" { methods.push(p_func(False)) }
+        p_expect("}")
+        return ["Augment", line, target, methods]
+    }
+    if cur == "const" { return p_const() }
+    if cur == "async" {
+        p_adv()
+        return p_func(True)
+    }
+    if cur == "func" { return p_func(False) }
+    if cur == "class" { return p_class() }
+    if cur == "return" {
+        p_adv()
+        var rv = null
+        if not p_cur_is(";") and not p_cur_is("}") { rv = p_expr() }
+        p_end_stmt()
+        return ["Return", line, rv]
+    }
+    if cur == "if" { return p_if() }
+    if cur == "while" { return p_while() }
+    if cur == "for" { return p_for() }
+    if cur == "try" { return p_try() }
+    if cur == "switch" { return p_switch() }
+    if cur == "break" { p_adv() p_end_stmt() return ["Break", line] }
+    if cur == "continue" { p_adv() p_end_stmt() return ["Continue", line] }
+    if cur == "import" { return p_import() }
+    if cur == "do" { return p_dowhile() }
+    if cur == "raise" {
+        p_adv()
+        var re = p_expr()
+        p_end_stmt()
+        return ["Raise", line, re]
+    }
+    if cur == "{" {
+        if p_is_object_literal() {
+            var oe = p_expr()
+            p_end_stmt()
+            return n_sexpr(oe, line)
+        }
+        return p_block()
+    }
+
+    var expr = p_expr()
+    if p_cur_is("=") {
+        p_adv()
+        var rhs3 = p_expr()
+        p_end_stmt()
+        return n_sexpr(n_assign(expr, rhs3, line), line)
+    }
+    var cv = p_cur()[1]
+    if cv == "+=" or cv == "-=" or cv == "*=" or cv == "/=" or cv == "%=" {
+        var op = cv.substring(0, 1)
+        p_adv()
+        var rhs4 = p_expr()
+        p_end_stmt()
+        var bin = ["Binary", line, op, expr, rhs4]
+        return n_sexpr(n_assign(expr, bin, line), line)
+    }
+    p_end_stmt()
+    return n_sexpr(expr, line)
+}
+
+func p_const() {
+    var line = p_cur()[2]
+    p_expect("const")
+    var name = p_expect("NAME")[1]
+    p_expect("=")
+    var val = p_expr()
+    p_end_stmt()
+    return ["ConstDecl", line, name, val]
+}
+
+// parameter list after "(": returns [params, default_inits, req]; leaves ")" unconsumed
+func p_params(line) {
+    var params = []
+    var inits = []
+    var req = 0
+    if not p_cur_is(")") {
+        while True {
+            if p_cur_is("...") {
+                p_adv()
+                var rest = p_expect("NAME")[1]
+                params.push(["..." + rest, null])
+                p_match(",")
+                break
+            }
+            var pname = p_expect("NAME")[1]
+            var ptype = null
+            if p_match(":") { ptype = p_expect("NAME")[1] }
+            params.push([pname, ptype])
+            if p_match("=") {
+                var def = p_expr()
+                var pv = n_var(pname, line)
+                var co = ["Binary", line, "??", pv, def]
+                inits.push(n_sexpr(n_assign(pv, co, line), line))
+            } else {
+                if len(inits) > 0 {
+                    raise "Required parameter '" + pname + "' cannot follow optional parameters at line " + str(line)
+                }
+                req = req + 1
+            }
+            if not p_match(",") { break }
+        }
+    }
+    return [params, inits, req]
+}
+
+func p_func(is_async) {
+    var line = p_cur()[2]
+    p_expect("func")
+    var name = ""
+    if p_cur()[0] == "Name" { name = p_adv()[1] }
+    p_expect("(")
+    var pr = p_params(line)
+    p_expect(")")
+    var ret_ann = null
+    if p_cur_is("-") and p_is(1, ">") {
+        p_adv()
+        p_adv()
+        ret_ann = p_expect("NAME")[1]
+    }
+    var body = p_block()
+    var stmts = body[2]
+    if ret_ann != null {
+        stmts.insert(0, n_sexpr(["String", line, "__dgn_ret:" + ret_ann], line))
+    }
+    var inits = pr[1]
+    var k = 0
+    while k < len(inits) {
+        stmts.insert(k, inits[k])
+        k = k + 1
+    }
+    return ["FuncDef", line, name, pr[0], pr[2], body, is_async]
+}
+
+func p_class() {
+    var line = p_cur()[2]
+    p_expect("class")
+    var name = p_expect("NAME")[1]
+    var parent = null
+    if p_match("extends") { parent = p_expect("NAME")[1] }
+    var body = p_block()
+    return ["ClassDef", line, name, parent, body]
+}
+
+func p_cond_paren() {
+    // A leading "(" is just the start of an ordinary parenthesised expression:
+    // `if (a & 1) == 0 {`, `while (n) > 0 {`. Wrapping the whole condition in
+    // parentheses still works because (cond) is itself an expression.
+    return p_expr()
+}
+
+func p_if() {
+    var line = p_cur()[2]
+    p_expect("if")
+    var cond = p_cond_paren()
+    var body = p_block()
+    var chain = [[cond, body]]
+    while p_match("elif") {
+        var c = p_cond_paren()
+        var b = p_block()
+        chain.push([c, b])
+    }
+    if p_match("else") {
+        var eb = p_block()
+        chain.push([null, eb])
+    }
+    return ["IfChain", line, chain]
+}
+
+func p_while() {
+    var line = p_cur()[2]
+    p_expect("while")
+    var cond = p_cond_paren()
+    var body = p_block()
+    return ["While", line, cond, body]
+}
+
+func p_dowhile() {
+    var line = p_cur()[2]
+    p_expect("do")
+    var body = p_block()
+    p_expect("while")
+    var cond = p_cond_paren()
+    p_end_stmt()
+    return ["DoWhile", line, body, cond]
+}
+
+func p_for_clause(line) {
+    var ex = p_expr()
+    if p_cur_is("=") {
+        p_adv()
+        var rhs = p_expr()
+        return n_assign(ex, rhs, ex[1])
+    }
+    return ex
+}
+
+func p_for() {
+    var line = p_cur()[2]
+    p_expect("for")
+    if p_match("(") {
+        p_match("var")
+        if p_cur()[0] == "Name" and (p_is(1, "in") or p_is(1, ",")) {
+            var name = p_adv()[1]
+            var vv = null
+            if p_match(",") {
+                p_match("var")
+                vv = p_expect("NAME")[1]
+            }
+            p_expect("in")
+            var iter = p_expr()
+            p_expect(")")
+            var body = p_block()
+            return ["For", line, name, vv, iter, body]
+        }
+        var init = null
+        if not p_cur_is(";") { init = p_for_clause(line) }
+        p_expect(";")
+        var cond = null
+        if not p_cur_is(";") { cond = p_expr() }
+        p_expect(";")
+        var step = null
+        if not p_cur_is(")") { step = p_for_clause(line) }
+        p_expect(")")
+        var body2 = p_block()
+        return ["CFor", line, init, cond, step, body2]
+    }
+    p_match("var")
+    var name2 = p_expect("NAME")[1]
+    var vv2 = null
+    if p_match(",") {
+        p_match("var")
+        vv2 = p_expect("NAME")[1]
+    }
+    p_expect("in")
+    var iter2 = p_expr()
+    var body3 = p_block()
+    return ["For", line, name2, vv2, iter2, body3]
+}
+
+func p_import() {
+    var line = p_cur()[2]
+    p_expect("import")
+    var path = ""
+    if p_cur()[0] == "String" { path = p_adv()[1] } else { path = p_expect("NAME")[1] }
+    var as_name = null
+    if p_match("as") {
+        if p_cur_is("*") {
+            p_adv()
+            as_name = "*"
+        } else { as_name = p_expect("NAME")[1] }
+    }
+    p_end_stmt()
+    return ["Import", line, path, as_name]
+}
+
+func p_try() {
+    var line = p_cur()[2]
+    p_expect("try")
+    var tb = p_block()
+    var cvar = null
+    var cb = null
+    if p_match("catch") {
+        p_expect("(")
+        cvar = p_expect("NAME")[1]
+        p_expect(")")
+        cb = p_block()
+    }
+    var fb = null
+    if p_match("finally") { fb = p_block() }
+    return ["Try", line, tb, cvar, cb, fb]
+}
+
+func p_switch() {
+    var line = p_cur()[2]
+    p_expect("switch")
+    var val = p_cond_paren()
+    p_expect("{")
+    var cases = []
+    var dflt = null
+    while not p_cur_is("}") and p_cur()[0] != "Eof" {
+        if p_match("case") {
+            var v = p_expr()
+            p_expect(":")
+            var blk = p_block()
+            cases.push([v, blk])
+        } elif p_match("default") {
+            p_expect(":")
+            dflt = p_block()
+        } else {
+            raise "Unexpected token in switch at line " + str(p_cur()[2])
+        }
+    }
+    p_expect("}")
+    return ["Switch", line, val, cases, dflt]
+}
+
+// ---- expressions ----
+func p_expr() { return p_ternary() }
+
+func p_ternary() {
+    var node = p_null_coalesce()
+    if p_match("?") {
+        var t = p_expr()
+        p_expect(":")
+        var f = p_expr()
+        return ["Ternary", node[1], node, t, f]
+    }
+    return node
+}
+
+func p_null_coalesce() {
+    var node = p_or()
+    while p_match("??") {
+        var rhs = p_or()
+        node = ["Binary", node[1], "??", node, rhs]
+    }
+    return node
+}
+
+func p_or() {
+    var node = p_and()
+    while p_match("or") {
+        var rhs = p_and()
+        node = ["Binary", node[1], "or", node, rhs]
+    }
+    return node
+}
+
+func p_and() {
+    var node = p_not()
+    while p_match("and") {
+        var rhs = p_not()
+        node = ["Binary", node[1], "and", node, rhs]
+    }
+    return node
+}
+
+func p_not() {
+    var line = p_cur()[2]
+    if p_match("not") {
+        var e = p_not()
+        return ["Unary", line, "not", e]
+    }
+    if p_cur()[0] == "Op" and p_cur_is("!") {
+        p_adv()
+        var e2 = p_not()
+        return ["Unary", line, "not", e2]
+    }
+    return p_cmp()
+}
+
+func p_cmp() {
+    var node = p_add()
+    while True {
+        var t = p_cur()
+        if t[0] == "Op" {
+            var op = t[1]
+            if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=" or op == "in" {
+                p_adv()
+                var rhs = p_add()
+                node = ["Binary", node[1], op, node, rhs]
+                continue
+            }
+        }
+        break
+    }
+    return node
+}
+
+func p_add() {
+    var node = p_mul()
+    while True {
+        var t = p_cur()
+        if t[0] == "Op" {
+            var op = t[1]
+            if op == "+" or op == "-" or op == "<<" or op == ">>" or op == "&" or op == "|" or op == "^" {
+                p_adv()
+                var rhs = p_mul()
+                node = ["Binary", node[1], op, node, rhs]
+                continue
+            }
+        }
+        break
+    }
+    return node
+}
+
+func p_mul() {
+    var node = p_unary()
+    while True {
+        var t = p_cur()
+        if t[0] == "Op" {
+            var op = t[1]
+            if op == "*" or op == "/" or op == "%" {
+                p_adv()
+                var rhs = p_unary()
+                node = ["Binary", node[1], op, node, rhs]
+                continue
+            }
+        }
+        break
+    }
+    return node
+}
+
+var P_I64_MIN = -9223372036854775807 - 1
+
+func p_unary() {
+    if p_match("await") {
+        var line = p_cur()[2]
+        var e = p_unary()
+        return ["Await", line, e]
+    }
+    var t = p_cur()
+    if t[0] == "Op" and (t[1] == "+" or t[1] == "-") {
+        var op = p_adv()[1]
+        if op == "-" and p_cur()[0] == "Number" and p_cur()[1] == "9223372036854775808" {
+            var ln = p_adv()[2]
+            return ["Int", ln, P_I64_MIN]
+        }
+        var v = p_unary()
+        return ["Unary", 0, op, v]
+    }
+    if p_match("new") {
+        var cls = p_primary()
+        while p_match(".") {
+            var at = p_adv()
+            if at[0] != "Name" and at[0] != "Keyword" {
+                raise "Expected property name after '.', got '" + at[1] + "' at line " + str(at[2])
+            }
+            cls = ["GetAttr", cls[1], cls, at[1]]
+        }
+        var args = []
+        if p_match("(") { args = p_call_args() }
+        return ["New", 0, cls, args]
+    }
+    return p_postfix()
+}
+
+func p_call_args() {
+    var args = []
+    var named = []
+    var line = p_cur()[2]
+    while True {
+        if p_cur_is(")") { break }
+        var t = p_cur()
+        var is_name = t[0] == "Name" or t[0] == "Keyword"
+        if is_name and p_is(1, ":") and p_peek(1)[0] == "Op" {
+            var name = p_adv()[1]
+            p_adv()
+            var val = p_expr()
+            for nv in named {
+                if nv[0] == name { raise "Duplicate named argument '" + name + "' at line " + str(line) }
+            }
+            named.push([name, val])
+        } else {
+            if len(named) > 0 {
+                raise "Positional argument cannot follow named arguments at line " + str(p_cur()[2])
+            }
+            args.push(p_expr())
+        }
+        if not p_match(",") { break }
+    }
+    p_expect(")")
+    if len(named) > 0 {
+        var pairs = [["__named__", ["Bool", line, True]]]
+        for nv2 in named { pairs.push(nv2) }
+        args.push(["Obj", line, pairs])
+    }
+    return args
+}
+
+// A call's "(" must start on the line where its callee ends. A "(" at the
+// start of a new line begins a new statement: `(a + 1).show()`.
+func p_call_open() {
+    if not p_cur_is("(") { return False }
+    if P_I == 0 { return True }
+    return P_T[P_I - 1][2] == P_T[P_I][2]
+}
+
+func p_postfix() {
+    var node = p_primary()
+    while True {
+        if p_call_open() {
+            p_adv()
+            var args = p_call_args()
+            node = ["Call", node[1], node, args]
+        } elif p_match("?.") {
+            var t = p_adv()
+            if t[0] != "Name" and t[0] != "Keyword" {
+                raise "Expected property name after '?.', got '" + t[1] + "' at line " + str(t[2])
+            }
+            node = ["OptionalGetAttr", node[1], node, t[1]]
+        } elif p_match(".") {
+            var t2 = p_adv()
+            if t2[0] != "Name" and t2[0] != "Keyword" {
+                raise "Expected property name after '.', got '" + t2[1] + "' at line " + str(t2[2])
+            }
+            node = ["GetAttr", node[1], node, t2[1]]
+        } elif p_match("[") {
+            var idx = p_expr()
+            p_expect("]")
+            node = ["Index", node[1], node, idx]
+        } elif p_cur()[0] == "Inc" or p_cur()[0] == "Dec" {
+            var op = p_adv()[1]
+            var tag = "DEC"
+            if op == "++" { tag = "INC" }
+            node = ["PostOp", node[1], tag, node]
+        } else { break }
+    }
+    return node
+}
+
+// integer literal text -> exact value, or raises when it does not fit a signed 64-bit integer
+func p_int_literal(text, line) {
+    var hex = text.substring(0, 2) == "0x"
+    var digits = text
+    if hex { digits = text.substring(2, len(text)) }
+    var ok = len(digits) > 0
+    if ok {
+        var z = 0
+        while z < len(digits) - 1 and digits[z] == "0" { z = z + 1 }
+        var sig = digits.substring(z, len(digits))
+        if hex {
+            if len(sig) > 16 or len(sig) == 16 and ord(sig[0]) > 55 { ok = False }
+        } else {
+            if len(sig) > 19 { ok = False }
+            elif len(sig) == 19 {
+                var lim = "9223372036854775807"
+                var q = 0
+                while q < 19 {
+                    var a = ord(sig[q])
+                    var b = ord(lim[q])
+                    if a < b { break }
+                    if a > b { ok = False break }
+                    q = q + 1
+                }
+            }
+        }
+        if ok {
+            var v = 0
+            var k = 0
+            while k < len(sig) {
+                var c = ord(sig[k])
+                var d = c - 48
+                if c >= 97 { d = c - 87 } elif c >= 65 { d = c - 55 }
+                if hex { v = v * 16 + d } else { v = v * 10 + d }
+                k = k + 1
+            }
+            return v
+        }
+    }
+    raise "Integer literal out of signed 64-bit range at line " + str(line) + ": " + text
+}
+
+func p_all_digits(s) {
+    var i = 0
+    while i < len(s) {
+        var c = ord(s[i])
+        if c < 48 or c > 57 { return False }
+        i = i + 1
+    }
+    return True
+}
+
+func p_lambda_or_func_tail(line) {
+    // after "(" of a lambda / "func(" of a function expression: params and ")" already read by the caller
+    return null
+}
+
+func p_primary() {
+    var t = p_cur()
+    var line = t[2]
+    var ty = t[0]
+    if ty == "Number" {
+        p_adv()
+        var text = t[1]
+        var is_hex = text.substring(0, 2) == "0x"
+        if is_hex or p_all_digits(text) { return ["Int", line, p_int_literal(text, line)] }
+        return ["Number", line, t[4]]
+    }
+    if ty == "String" {
+        p_adv()
+        if len(t[1]) > 0 and ord(t[1][0]) == 1 { return p_interp(t[1].substring(1, len(t[1])), t[2]) }
+        return ["String", line, t[1]]
+    }
+    if ty == "Keyword" {
+        var k = t[1]
+        if k == "True" { p_adv() return ["Bool", line, True] }
+        if k == "False" { p_adv() return ["Bool", line, False] }
+        if k == "null" { p_adv() return ["Null", line] }
+        if k == "this" { p_adv() return ["This", line] }
+        if k == "super" {
+            p_adv()
+            p_expect(".")
+            var method = p_expect("NAME")[1]
+            p_expect("(")
+            var sargs = p_call_args()
+            return ["Super", line, method, sargs]
+        }
+        if k == "func" {
+            p_adv()
+            p_expect("(")
+            var pr = p_params(line)
+            p_expect(")")
+            var body = p_block()
+            var stmts = body[2]
+            var inits = pr[1]
+            var i = 0
+            while i < len(inits) { stmts.insert(i, inits[i]) i = i + 1 }
+            return ["FuncExpr", line, pr[0], pr[2], body]
+        }
+        p_adv()
+        return ["Var", line, k]
+    }
+    if ty == "Name" {
+        p_adv()
+        return ["Var", line, t[1]]
+    }
+    if ty == "Op" {
+        var v = t[1]
+        if v == "(" {
+            if p_is_lambda_start() {
+                p_adv()
+                var pr2 = p_params(line)
+                p_expect(")")
+                p_expect("=>")
+                var body2 = null
+                if p_cur_is("{") { body2 = p_block() }
+                else {
+                    var ex = p_expr()
+                    body2 = ["Return", p_cur()[2], ex]
+                }
+                var inits2 = pr2[1]
+                if len(inits2) > 0 {
+                    if body2[0] != "Block" { body2 = ["Block", line, [body2]] }
+                    var stmts2 = body2[2]
+                    var j = 0
+                    while j < len(inits2) { stmts2.insert(j, inits2[j]) j = j + 1 }
+                }
+                return ["FuncExpr", line, pr2[0], pr2[2], body2]
+            }
+            p_adv()
+            var e = p_expr()
+            p_expect(")")
+            return e
+        }
+        if v == "[" {
+            p_adv()
+            var items = []
+            if not p_cur_is("]") {
+                while True {
+                    items.push(p_expr())
+                    if not p_match(",") { break }
+                }
+            }
+            p_expect("]")
+            return ["List", line, items]
+        }
+        if v == "{" {
+            p_adv()
+            var pairs = []
+            if not p_cur_is("}") {
+                while True {
+                    var key = ""
+                    if p_cur()[0] == "String" { key = p_adv()[1] } else { key = p_expect("NAME")[1] }
+                    p_expect(":")
+                    var val = p_expr()
+                    pairs.push([key, val])
+                    if not p_match(",") { break }
+                }
+            }
+            p_expect("}")
+            return ["Obj", line, pairs]
+        }
+        raise "Unexpected token " + v + " at line " + str(line)
+    }
+    raise "Unexpected token at line " + str(line)
+}
+
+// "text ${expr} text" -> a chain of "+" over String pieces and str(expr) calls
+func p_interp(raw, line) {
+    var parts = []
+    var cur = ""
+    var i = 0
+    var n = len(raw)
+    while i < n {
+        var c = raw[i]
+        if c == "$" and i + 1 < n and raw[i + 1] == "{" {
+            i = i + 2
+            if len(cur) > 0 {
+                parts.push(["String", line, cur])
+                cur = ""
+            }
+            var depth = 1
+            var src = ""
+            while i < n {
+                var ec = raw[i]
+                i = i + 1
+                if ec == "{" { depth = depth + 1 src = src + ec }
+                elif ec == "}" {
+                    depth = depth - 1
+                    if depth == 0 { break }
+                    src = src + ec
+                } else { src = src + ec }
+            }
+            var toks = lex(src)
+            if toks[0][0] == "ERROR" { raise toks[0][1] }
+            var sv_t = P_T
+            var sv_n = P_N
+            var sv_i = P_I
+            var sv_dc = P_DC
+            P_T = toks
+            P_N = len(toks)
+            P_I = 0
+            P_DC = 0
+            var inner = p_expr()
+            P_T = sv_t
+            P_N = sv_n
+            P_I = sv_i
+            P_DC = sv_dc
+            parts.push(["Call", line, ["Var", line, "str"], [inner]])
+            continue
+        }
+        cur = cur + c
+        i = i + 1
+    }
+    if len(cur) > 0 { parts.push(["String", line, cur]) }
+    if len(parts) == 0 { return ["String", line, ""] }
+    var result = parts[0]
+    var k = 1
+    while k < len(parts) {
+        result = ["Binary", line, "+", result, parts[k]]
+        k = k + 1
+    }
+    return result
+}
+
+// ---- AST dump (same text as `dragon dump-ast`) ----
+var D_OUT = []
+
+func d_esc(s) {
+    var out = ""
+    var i = 0
+    var m = len(s)
+    while i < m {
+        var c = ord(s[i])
+        if c == 92 { out = out + "\\\\" }
+        elif c == 10 { out = out + "\\n" }
+        elif c == 9 { out = out + "\\t" }
+        elif c == 13 { out = out + "\\r" }
+        elif c == 34 { out = out + "\\\"" }
+        elif c < 32 {
+            var h = "0123456789abcdef"
+            out = out + "\\x" + h[c >> 4] + h[c & 15]
+        }
+        else { out = out + s[i] }
+        i = i + 1
+    }
+    return out
+}
+func d_params(ps) {
+    var v = []
+    for p in ps {
+        if p[1] != null { v.push(p[0] + ":" + p[1]) } else { v.push(p[0]) }
+    }
+    D_OUT.push("[" + v.join(" ") + "]")
+}
+func d_opt(e) {
+    if e == null { D_OUT.push("-") } else { d_node(e) }
+}
+func d_dash(s) {
+    if s == null { return "-" }
+    return s
+}
+func d_list(es) {
+    for e in es {
+        D_OUT.push(" ")
+        d_node(e)
+    }
+}
+func d_node(e) {
+    var tag = e[0]
+    var l = e[1]
+    var at = "@" + str(l)
+    if tag == "Number" { D_OUT.push("(Num" + at + " " + str(e[2]) + ")") }
+    elif tag == "Int" { D_OUT.push("(Int" + at + " " + str(e[2]) + ")") }
+    elif tag == "String" { D_OUT.push("(Str" + at + " \"" + d_esc(e[2]) + "\")") }
+    elif tag == "Bool" {
+        if e[2] { D_OUT.push("(Bool" + at + " 1)") } else { D_OUT.push("(Bool" + at + " 0)") }
+    }
+    elif tag == "Null" { D_OUT.push("(Null" + at + ")") }
+    elif tag == "This" { D_OUT.push("(This" + at + ")") }
+    elif tag == "Var" { D_OUT.push("(Var" + at + " " + e[2] + ")") }
+    elif tag == "List" { D_OUT.push("(List" + at) d_list(e[2]) D_OUT.push(")") }
+    elif tag == "Obj" {
+        D_OUT.push("(Obj" + at)
+        for kv in e[2] {
+            D_OUT.push(" <\"" + d_esc(kv[0]) + "\" ")
+            d_node(kv[1])
+            D_OUT.push(">")
+        }
+        D_OUT.push(")")
+    }
+    elif tag == "Unary" { D_OUT.push("(Unary" + at + " " + e[2] + " ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "Binary" { D_OUT.push("(Binary" + at + " " + e[2] + " ") d_node(e[3]) D_OUT.push(" ") d_node(e[4]) D_OUT.push(")") }
+    elif tag == "Ternary" { D_OUT.push("(Ternary" + at + " ") d_node(e[2]) D_OUT.push(" ") d_node(e[3]) D_OUT.push(" ") d_node(e[4]) D_OUT.push(")") }
+    elif tag == "Assign" { D_OUT.push("(Assign" + at + " ") d_node(e[2]) D_OUT.push(" ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "Call" { D_OUT.push("(Call" + at + " ") d_node(e[2]) d_list(e[3]) D_OUT.push(")") }
+    elif tag == "GetAttr" { D_OUT.push("(Get" + at + " ") d_node(e[2]) D_OUT.push(" " + e[3] + ")") }
+    elif tag == "OptionalGetAttr" { D_OUT.push("(OGet" + at + " ") d_node(e[2]) D_OUT.push(" " + e[3] + ")") }
+    elif tag == "Index" { D_OUT.push("(Index" + at + " ") d_node(e[2]) D_OUT.push(" ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "PreOp" { D_OUT.push("(Pre" + at + " " + e[2] + " ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "PostOp" { D_OUT.push("(Post" + at + " " + e[2] + " ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "FuncExpr" {
+        D_OUT.push("(FuncExpr" + at + " ")
+        d_params(e[2])
+        D_OUT.push(" " + str(e[3]) + " ")
+        d_node(e[4])
+        D_OUT.push(")")
+    }
+    elif tag == "New" { D_OUT.push("(New" + at + " ") d_node(e[2]) d_list(e[3]) D_OUT.push(")") }
+    elif tag == "Super" { D_OUT.push("(Super" + at + " " + e[2]) d_list(e[3]) D_OUT.push(")") }
+    elif tag == "Await" { D_OUT.push("(Await" + at + " ") d_node(e[2]) D_OUT.push(")") }
+    elif tag == "Block" { D_OUT.push("(Block" + at) d_list(e[2]) D_OUT.push(")") }
+    elif tag == "Multi" { D_OUT.push("(Multi" + at) d_list(e[2]) D_OUT.push(")") }
+    elif tag == "Expr" { D_OUT.push("(ExprS" + at + " ") d_node(e[2]) D_OUT.push(")") }
+    elif tag == "Return" { D_OUT.push("(Return" + at + " ") d_opt(e[2]) D_OUT.push(")") }
+    elif tag == "Break" { D_OUT.push("(Break" + at + ")") }
+    elif tag == "Continue" { D_OUT.push("(Continue" + at + ")") }
+    elif tag == "Raise" { D_OUT.push("(Raise" + at + " ") d_node(e[2]) D_OUT.push(")") }
+    elif tag == "IfChain" {
+        D_OUT.push("(If" + at)
+        for br in e[2] {
+            D_OUT.push(" (br ")
+            d_opt(br[0])
+            D_OUT.push(" ")
+            d_node(br[1])
+            D_OUT.push(")")
+        }
+        D_OUT.push(")")
+    }
+    elif tag == "While" { D_OUT.push("(While" + at + " ") d_node(e[2]) D_OUT.push(" ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "DoWhile" { D_OUT.push("(DoWhile" + at + " ") d_node(e[2]) D_OUT.push(" ") d_node(e[3]) D_OUT.push(")") }
+    elif tag == "For" {
+        D_OUT.push("(For" + at + " " + e[2] + " " + d_dash(e[3]) + " ")
+        d_node(e[4])
+        D_OUT.push(" ")
+        d_node(e[5])
+        D_OUT.push(")")
+    }
+    elif tag == "CFor" {
+        D_OUT.push("(CFor" + at + " ")
+        d_opt(e[2]) D_OUT.push(" ") d_opt(e[3]) D_OUT.push(" ") d_opt(e[4]) D_OUT.push(" ")
+        d_node(e[5])
+        D_OUT.push(")")
+    }
+    elif tag == "Switch" {
+        D_OUT.push("(Switch" + at + " ")
+        d_node(e[2])
+        for c in e[3] {
+            D_OUT.push(" (case ")
+            d_node(c[0])
+            D_OUT.push(" ")
+            d_node(c[1])
+            D_OUT.push(")")
+        }
+        D_OUT.push(" (default ")
+        d_opt(e[4])
+        D_OUT.push("))")
+    }
+    elif tag == "Try" {
+        D_OUT.push("(Try" + at + " ")
+        d_node(e[2])
+        D_OUT.push(" " + d_dash(e[3]) + " ")
+        d_opt(e[4]) D_OUT.push(" ") d_opt(e[5])
+        D_OUT.push(")")
+    }
+    elif tag == "FuncDef" {
+        var asy = "0"
+        if e[6] { asy = "1" }
+        D_OUT.push("(Func" + at + " " + e[2] + " ")
+        d_params(e[3])
+        D_OUT.push(" " + str(e[4]) + " " + asy + " ")
+        d_node(e[5])
+        D_OUT.push(")")
+    }
+    elif tag == "ClassDef" { D_OUT.push("(Class" + at + " " + e[2] + " " + d_dash(e[3]) + " ") d_node(e[4]) D_OUT.push(")") }
+    elif tag == "Augment" { D_OUT.push("(Augment " + e[2] + at) d_list(e[3]) D_OUT.push(")") }
+    elif tag == "Import" { D_OUT.push("(Import" + at + " \"" + d_esc(e[2]) + "\" " + d_dash(e[3]) + ")") }
+    elif tag == "ConstDecl" { D_OUT.push("(Const" + at + " " + e[2] + " ") d_node(e[3]) D_OUT.push(")") }
+    else { raise "d_node: unknown node " + tag }
+}
+func p_dump(ast) {
+    D_OUT = []
+    d_node(ast)
+    return D_OUT.join("")
+}

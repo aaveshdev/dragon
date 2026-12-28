@@ -1,0 +1,15 @@
+{
+  "name": "dragon_net",
+  "version": "1.0.0",
+  "description": "HTTPS requests with JSON, WebSocket clients and MessagePack for Dragon.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "linux",
+    "windows",
+    "macos"
+  ],
+  "main": "lib/dragon_net.dgn"
+}

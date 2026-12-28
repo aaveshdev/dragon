@@ -1,0 +1,6 @@
+W: Unused function 'p_dump'
+W: Unused function 'p_lambda_or_func_tail'
+W: Unused function 'p_parse'
+W: Unused variable 'line'
+W: Unused variable 'line'
+E: Undefined function 'lex' at line 924

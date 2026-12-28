@@ -1,0 +1,261 @@
+// FT_Long is 32 bits on Win64 and 64 bits on LP64 hosts.
+func ftUnits(f) {if nativeWindows() {return f+104} return f+136}
+func ftFamily(f) {if nativeWindows() {return load(f+24)} return load(f+40)}
+func fontOpen(data) {
+    if kind(data)!=5 {return 0}
+    var lib=0 var face=0
+    if C_FT_Init_FreeType(address(lib))!=0 {return 0}
+    var bytes0=byteData(data,length(data))
+    if C_FT_New_Memory_Face(lib,bytes0,length(data),0,address(face))!=0 {
+        C_FT_Done_FreeType(lib) return 0
+    }
+    var h=alloc(24) store(h,lib) store(h+8,face) store(h+16,bytes0) return h
+}
+func fontClose(h) {C_FT_Done_Face(load(h+8)) C_FT_Done_FreeType(load(h))}
+func shortMetric(p) {return (u32(p)<<48)>>48}
+func makeFont(data,family) {
+    var h=fontOpen(data)
+    if h==0 {fail("Invalid font data")}
+    var f=load(h+8) var m=map() var upem=u32(ftUnits(f)) & 65535
+    var asc=shortMetric(ftUnits(f)+2) var desc=shortMetric(ftUnits(f)+4)
+    if ftFamily(f)!=0 {family=fromC(ftFamily(f))}
+    if family==0 {family=string("Unknown")}
+    set(m,string("__font_data"),data) set(m,string("family"),family)
+    set(m,string("units_per_em"),number(i2d(upem)))
+    set(m,string("ascender"),number(i2d(asc))) set(m,string("descender"),number(i2d(desc)))
+    set(m,string("line_gap"),number(i2d(shortMetric(ftUnits(f)+6)-asc+desc)))
+    fontClose(h)
+    if upem==0 {fail("Scalable font required")}
+    return m
+}
+func m_font_load(a,n) {
+    if kind(param(a,n,0))!=4 {fail("Font file path required")}
+    return makeFont(m_file_read_bytes(a,n),0)
+}
+func m_font_load_bytes(a,n) {return makeFont(param(a,n,1),param(a,n,0))}
+func orDouble(v,d) {if kind(v)==2 or kind(v)==3 {return dbl(v)} return d}
+func fontMeasure(a,n,one) {
+    var fh=param(a,n,0)
+    if kind(fh)!=6 {fail("Font handle required")}
+    var h=fontOpen(lookup(fh,string("__font_data")))
+    if h==0 {fail("Invalid font handle")}
+    var f=load(h+8) var unit=u32(ftUnits(f)) & 65535
+    var scale=ddiv(orDouble(param(a,n,2),12.0),i2d(unit))
+    var text=string("")
+    if n>=2 {text=toStr(load(a+8))}
+    if one and octet(text+8)==0 {text=string(" ")}
+    var p=text+8 var total=0 var advance=0
+    while octet(p)!=0 {
+        var cp=octet(p) p=p+1
+        if cp>=192 {
+            if cp<224 {cp=cp & 31} elif cp<240 {cp=cp & 15} else {cp=cp & 7}
+            while not ascii(p) {cp=cp*64+(octet(p) & 63) p=p+1}
+        }
+        var glyph=C_FT_Get_Char_Index(f,cp)
+        if glyph==0 or C_FT_Get_Advance(f,glyph,1,address(advance))!=0 {
+            total=dadd(total,dmul(0.5,i2d(unit)))
+        } else {total=dadd(total,i2d(advance))}
+        if one {break}
+    }
+    fontClose(h) return number(dmul(total,scale))
+}
+func m_font_measure(a,n) {return fontMeasure(a,n,0)}
+func m_font_char_width(a,n) {return fontMeasure(a,n,1)}
+func m_font_line_height(a,n) {
+    var f=param(a,n,0)
+    if kind(f)!=6 {fail("Font handle required")}
+    var height=dsub(dbl(lookup(f,string("ascender"))),dbl(lookup(f,string("descender"))))
+    height=dadd(height,dbl(lookup(f,string("line_gap"))))
+    return number(dmul(height,ddiv(orDouble(param(a,n,1),12.0),dbl(lookup(f,string("units_per_em"))))))
+}
+
+// Cairo stream callbacks keep the generated PDF in memory.
+func pdfWrite(b,p,n) {
+    if streamWrite(p,n,1,b)!=n {return 11}
+    return 0
+}
+func pngRead(b,p,n) {
+    if n>load(b+8) {return 10}
+    C_memcpy(p,load(b),n) store(b,load(b)+n) store(b+8,load(b+8)-n) return 0
+}
+func m_pdf_create(a,n) {
+    var doc=map()
+    set(doc,string("__type"),string("pdf_doc")) set(doc,string("pages"),list(4))
+    set(doc,string("fonts"),map()) set(doc,string("images"),list(4)) return doc
+}
+func m_pdf_add_page(a,n) {
+    var pages=index(param(a,n,0),string("pages"))
+    if kind(pages)!=5 {fail("Doc handle required")}
+    var pg=map()
+    set(pg,string("width"),number(orDouble(param(a,n,1),612.0)))
+    set(pg,string("height"),number(orDouble(param(a,n,2),792.0)))
+    set(pg,string("ops"),list(8)) set(pg,string("current_font"),0)
+    set(pg,string("current_size"),number(12.0))
+    push(pages,pg) return pg
+}
+func m_pdf_register_font(a,n) {
+    var fonts=index(param(a,n,0),string("fonts")) var f=param(a,n,1)
+    if kind(fonts)!=6 or kind(f)!=6 or kind(lookup(f,string("__font_data")))!=5 {fail("Font handle required")}
+    var key=string("regular")
+    if n>2 {key=toStr(load(a+16))}
+    var info=map() set(info,string("data"),lookup(f,string("__font_data")))
+    set(info,string("family"),lookup(f,string("family")))
+    set(info,string("units_per_em"),lookup(f,string("units_per_em")))
+    set(info,string("ascender"),lookup(f,string("ascender")))
+    set(info,string("descender"),lookup(f,string("descender")))
+    set(fonts,key,info) return 0
+}
+func pdfOp(a,n,t) {
+    var ops=index(param(a,n,0),string("ops"))
+    if kind(ops)!=5 {fail("Page required")}
+    var op=map() set(op,string("type"),t) push(ops,op) return op
+}
+func m_pdf_draw_text(a,n) {
+    var op=pdfOp(a,n,string("text")) var opt=param(a,n,4)
+    var text=string("")
+    if n>1 {text=toStr(load(a+8))}
+    set(op,string("text"),text)
+    set(op,string("x"),number(orDouble(param(a,n,2),0)))
+    set(op,string("y"),number(orDouble(param(a,n,3),0)))
+    var size=orDouble(opt,12.0)
+    if kind(opt)!=6 {opt=map()}
+    set(op,string("size"),number(orDouble(lookup(opt,string("size")),size)))
+    set(op,string("r"),number(dbl(lookup(opt,string("r")))))
+    set(op,string("g"),number(dbl(lookup(opt,string("g")))))
+    set(op,string("b"),number(dbl(lookup(opt,string("b")))))
+    set(op,string("bold"),tf(truth(lookup(opt,string("bold")))))
+    set(op,string("italic"),tf(truth(lookup(opt,string("italic")))))
+    var font=lookup(opt,string("font")) var url=lookup(opt,string("url"))
+    if font!=0 {set(op,string("font_name"),toStr(font))}
+    if url!=0 {set(op,string("url"),toStr(url))}
+    return 0
+}
+func m_pdf_draw_line(a,n) {
+    var op=pdfOp(a,n,string("line"))
+    set(op,string("x1"),number(orDouble(param(a,n,1),0.0)))
+    set(op,string("y1"),number(orDouble(param(a,n,2),0.0)))
+    set(op,string("x2"),number(orDouble(param(a,n,3),0.0)))
+    set(op,string("y2"),number(orDouble(param(a,n,4),0.0)))
+    set(op,string("w"),number(orDouble(param(a,n,5),1.0)))
+    set(op,string("r"),number(orDouble(param(a,n,6),0.0)))
+    set(op,string("g"),number(orDouble(param(a,n,7),0.0)))
+    set(op,string("b"),number(orDouble(param(a,n,8),0.0)))
+    return 0
+}
+func m_pdf_draw_rect(a,n) {
+    var op=pdfOp(a,n,string("rect"))
+    set(op,string("x"),number(orDouble(param(a,n,1),0.0)))
+    set(op,string("y"),number(orDouble(param(a,n,2),0.0)))
+    set(op,string("w"),number(orDouble(param(a,n,3),0.0)))
+    set(op,string("h"),number(orDouble(param(a,n,4),0.0)))
+    set(op,string("r"),number(orDouble(param(a,n,5),1.0)))
+    set(op,string("g"),number(orDouble(param(a,n,6),1.0)))
+    set(op,string("b"),number(orDouble(param(a,n,7),1.0)))
+    set(op,string("filled"),tf(n<9 or truth(load(a+64))))
+    return 0
+}
+func m_pdf_draw_image(a,n) {
+    var op=pdfOp(a,n,string("image"))
+    set(op,string("data"),param(a,n,1))
+    set(op,string("x"),number(orDouble(param(a,n,2),0.0)))
+    set(op,string("y"),number(orDouble(param(a,n,3),0.0)))
+    set(op,string("w"),number(orDouble(param(a,n,4),50.0)))
+    set(op,string("h"),number(orDouble(param(a,n,5),50.0)))
+    return 0
+}
+func pd(op,key) {return dbl(lookup(op,key))}
+func pdfPaint(ctx,op,height,fonts) {
+    if kind(op)!=6 {return 0}
+    var t=lookup(op,string("type"))
+    var x=pd(op,string("x")) var y=dsub(height,pd(op,string("y")))
+    var w=pd(op,string("w")) var h=pd(op,string("h"))
+    P_cairo_set_source_rgb(ctx,pd(op,string("r")),pd(op,string("g")),pd(op,string("b")))
+    if equal(t,string("line")) {
+        P_cairo_set_line_width(ctx,w)
+        P_cairo_move_to(ctx,pd(op,string("x1")),dsub(height,pd(op,string("y1"))))
+        P_cairo_line_to(ctx,pd(op,string("x2")),dsub(height,pd(op,string("y2"))))
+        C_cairo_stroke(ctx)
+    } elif equal(t,string("rect")) {
+        P_cairo_rectangle(ctx,x,dsub(y,h),w,h)
+        if truth(lookup(op,string("filled"))) {C_cairo_fill(ctx)} else {C_cairo_stroke(ctx)}
+    } elif equal(t,string("text")) {
+        var key=lookup(op,string("font_name"))
+        if key==0 {key=string("regular") if truth(lookup(op,string("bold"))) {key=string("bold")}}
+        var face=index(fonts,key)
+        if face!=0 {C_cairo_set_font_face(ctx,un(face))}
+        else {C_cairo_select_font_face(ctx,"Sans",truth(lookup(op,string("italic"))),truth(lookup(op,string("bold"))))}
+        P_cairo_set_font_size(ctx,pd(op,string("size")))
+        P_cairo_move_to(ctx,x,y)
+        var url=lookup(op,string("url")) var link=0
+        if kind(url)==4 and C_strpbrk(url+8,"'\\\r\n")==0 and (C_strncmp(url+8,"https://",8)==0 or C_strncmp(url+8,"http://",7)==0) {
+            var attr=add(add(string("uri='"),url),string("'"))
+            C_cairo_tag_begin(ctx,"Link",attr+8) link=1
+        }
+        C_cairo_show_text(ctx,cstr(lookup(op,string("text"))))
+        if link {C_cairo_tag_end(ctx,"Link")}
+    } elif equal(t,string("image")) {
+        var data=lookup(op,string("data"))
+        if kind(data)!=5 {return 0}
+        var stream=alloc(16) store(stream,byteData(data,length(data))) store(stream+8,length(data))
+        var image=C_cairo_image_surface_create_from_png_stream(code("r:pngRead"),stream)
+        if C_cairo_surface_status(image)!=0 {C_cairo_surface_destroy(image) return 0}
+        P_cairo_translate(ctx,x,dsub(y,h))
+        P_cairo_scale(ctx,ddiv(w,i2d(C_cairo_image_surface_get_width(image))),ddiv(h,i2d(C_cairo_image_surface_get_height(image))))
+        P_cairo_set_source_surface(ctx,image,0,0) C_cairo_paint(ctx) C_cairo_surface_destroy(image)
+    }
+    return 1
+}
+// Cairo may retain a cached FT_Face. Give the face its own native data
+// and tie release to the last Cairo reference, independent of Dragon GC.
+func pdfDropFont(h) {
+    fontClose(h) C_free(load(h+16)) C_free(h) return 0
+}
+func pdfFace(data) {
+    if kind(data)!=5 {return 0}
+    var h=raw(24) var size=length(data) var p=raw(size)
+    C_memcpy(p,byteData(data,size),size) store(h+16,p)
+    if C_FT_Init_FreeType(h)!=0 {C_free(p) C_free(h) return 0}
+    if C_FT_New_Memory_Face(load(h),p,size,0,h+8)!=0 {C_FT_Done_FreeType(load(h)) C_free(p) C_free(h) return 0}
+    var face=C_cairo_ft_font_face_create_for_ft_face(load(h+8),0)
+    if C_cairo_font_face_set_user_data(face,h,h,code("r:pdfDropFont"))!=0 {
+        C_cairo_font_face_destroy(face) pdfDropFont(h) return 0
+    }
+    return face
+}
+func m_pdf_save(a,n) {
+    var doc=param(a,n,0) var pages=index(doc,string("pages")) var fonts=index(doc,string("fonts"))
+    if kind(pages)!=5 or kind(fonts)!=6 {fail("Doc handle required")}
+    var buf=alloc(24)
+    var surface=P_cairo_pdf_surface_create_for_stream(code("r:pdfWrite"),buf,612.0,792.0)
+    C_cairo_pdf_surface_restrict_to_version(surface,0)
+    var ctx=C_cairo_create(surface) var i=0 var faces=map() var ok=1
+    while i<length(fonts) {
+        var key=iter(fonts,i)
+        if key!=0 {
+            var info=itervalue(fonts,i) var face=pdfFace(index(info,string("data")))
+            if face!=0 {set(faces,key,integer(face))} else {ok=0}
+        }
+        i=i+1
+    }
+    i=0
+    while i<length(pages) and ok {
+        var page=iter(pages,i) var ops=index(page,string("ops"))
+        if kind(ops)!=5 {ok=0 break}
+        var height=pd(page,string("height"))
+        P_cairo_pdf_surface_set_size(surface,pd(page,string("width")),height)
+        var j=0
+        while j<length(ops) and ok {
+            C_cairo_save(ctx) ok=pdfPaint(ctx,iter(ops,j),height,faces) C_cairo_restore(ctx)
+            j=j+1
+        }
+        C_cairo_show_page(ctx) i=i+1
+    }
+    if C_cairo_status(ctx)!=0 {ok=0}
+    C_cairo_destroy(ctx) C_cairo_surface_finish(surface)
+    if C_cairo_surface_status(surface)!=0 {ok=0}
+    C_cairo_surface_destroy(surface)
+    i=0
+    while i<length(faces) {C_cairo_font_face_destroy(un(itervalue(faces,i))) i=i+1}
+    if not ok {C_free(load(buf)) fail("PDF rendering failed")}
+    var out=byteList(load(buf),load(buf+8)) C_free(load(buf)) return out
+}

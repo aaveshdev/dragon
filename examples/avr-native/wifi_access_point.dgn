@@ -1,0 +1,10 @@
+import "avr/native"
+import "ESP8266_AT.h"
+func setup() {
+    if WiFi.begin(9600) and WiFi.accessPoint("DragonBoard","change-me",6) {
+        WiFi.httpBegin(80)
+    }
+}
+func loop() {
+    if WiFi.httpPoll() == 1 { WiFi.httpReply(200,"<h1>Dragon Board</h1>") }
+}

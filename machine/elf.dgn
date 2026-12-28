@@ -1,0 +1,437 @@
+// Little-endian ELF64 builder. All addresses are relative to the image base.
+import "net"
+var X_B = []
+var X_PC = 0
+var X_BIAS = 0
+var X_SYM = {}
+var X_FIX = []
+var X_STR = {}
+var X_EXP = []
+var X_RW = 0
+var X_HEX = {}
+var X_ID = 0
+
+func x32(n) {
+    X_B.push(n & 255)
+    X_B.push((n >> 8) & 255)
+    X_B.push((n >> 16) & 255)
+    X_B.push((n >> 24) & 255)
+}
+func x64(n) { x32(n) x32(n >> 32) }
+func xdouble(n) {
+    var v = net.f64_bytes(n)
+    if ARM {
+        var val=0
+        for b in v {val=(val<<8) | b}
+        aim(9,val) return null
+    }
+    x("48b8")
+    var i = 7
+    while i >= 0 { X_B.push(v[i]) i = i - 1 }
+}
+func xp(at, n) {
+    X_B[at] = n & 255
+    X_B[at + 1] = (n >> 8) & 255
+    X_B[at + 2] = (n >> 16) & 255
+    X_B[at + 3] = (n >> 24) & 255
+}
+func xr(i) { return X_B[i] + X_B[i+1]*256 + X_B[i+2]*65536 + X_B[i+3]*16777216 }
+func xs(i) { return X_B[i] + X_B[i+1]*256 }
+func xpad(n) { while len(X_B) % n != 0 { X_B.push(0) } }
+func xbytes(a) { for v in a { X_B.push(v) } }
+func xz(s) { xbytes(bytes(s)) X_B.push(0) }
+func x(h) {
+    if RV {raise "bare-metal riscv64 builds only the closed integer subset; no RISC-V instruction selection for "+h}
+    if ARM {raise "missing ARM instruction selection "+h}
+    var buf = X_HEX[h]
+    if buf == null {
+        buf = []
+        var i = 0
+        while i < len(h) {
+            var a = ord(h[i])
+            var b = ord(h[i+1])
+            if not lx_ishex(a) or not lx_ishex(b) { raise "bad x86 encoding " + h }
+            buf.push(lx_hexval(a)*16 + lx_hexval(b))
+            i = i + 2
+        }
+        X_HEX[h] = buf
+    }
+    for b0 in buf { X_B.push(b0) }
+}
+func xlabel() { X_ID = X_ID + 1 return "@" + str(X_ID) }
+func xmark(s) {
+    if X_SYM[s] != null { raise "duplicate symbol " + s }
+    X_SYM[s] = len(X_B) + X_BIAS
+}
+func xrel(s) {
+    if ARM {aptr(9,s) return null}
+    var v = X_SYM[s]
+    if v == null { X_FIX.push([len(X_B),s]) x32(0) }
+    else { x32(v - len(X_B) - X_BIAS - 4) }
+}
+func xcall(s) { if RV {rvjump(s,True) amov(9,0) return null} if ARM {abranch(0x94000000,s) amov(9,0) return null} X_B.push(232) xrel(s) }
+func xjmp(s) { if RV {rvjump(s,False) return null} if ARM {abranch(0x14000000,s) return null} X_B.push(233) xrel(s) }
+func xj(cc,s) { if ARM {acond({"132":0,"133":1,"141":10,"140":11,"131":2}[str(cc)],s) return null} X_B.push(15) X_B.push(cc) xrel(s) }
+func xstr(s) {
+    var key = "$" + s
+    X_STR[key] = 1
+    xrel(key)
+}
+var X_EXT = {}
+var X_LIBS = []
+var SONAME=""
+var X_SECS = []
+var X_DEBUG = []
+var X_SHARED = False
+func xgot(name) {
+    X_EXT["!"+name] = 1
+    xrel("!"+name)
+}
+func xsys(name) {
+    if METAL {metalCall(name) return null}
+    if APPLE {darwinCall(name) return null}
+    if WIN {if ARM {wsysA(name)} else {wsys(name)} return null}
+    if ANDROID and name=="__errno_location" {name="__errno"}
+    if ARM {asystem(name)} else {x("ff15") xgot(name)}
+}
+func xexport(name,lab) {
+    for pair in X_EXP { if pair[0]==name {raise "duplicate export "+name} }
+    X_EXP.push([name,lab])
+}
+func xbegin(shared) {
+    X_B = bytes(1024)
+    if BARE and not ARM {X_B=bytes(DXE?0:16384)}
+    if WIN or EFI {X_B=bytes(4096) W_DLL={}}
+    X_PC = len(X_B)
+    X_ID = 0
+    X_SYM = {}
+    X_STR = {}
+    X_FIX = []
+    X_EXP = []
+    X_EXT = {}
+    X_LIBS = ["libc.so.6"]
+    if ANDROID {X_LIBS=["libc.so"]}
+    X_SECS = []
+    X_DEBUG = []
+    X_SHARED = shared
+    X_RW = 0
+}
+func xdep(name) { if WIN {return null}
+    // NDK shared objects use unversioned SONAMEs. Do not link against
+    // private Android system libraries. Third-party .so files ship in the app.
+    if ANDROID {
+        if name=="libz.so.1" {name="libz.so"}
+        elif name.contains(".so.") {name=name.substring(0,name.index_of(".so.")+3)}
+    }
+    if not X_LIBS.contains(name) {X_LIBS.push(name)}
+}
+func xph(i,t,f,off,n,align) {
+    var p=64+i*56
+    xp(p,t) xp(p+4,f) xp(p+8,off) xp(p+16,off) xp(p+24,off)
+    xp(p+32,n) xp(p+40,n) xp(p+48,align)
+}
+func xsection(name,typ,flags,start,link,info,align,ent) {
+    X_SECS.push([name,typ,flags,start,len(X_B)-start,link,info,align,ent])
+}
+func xtag(t,v) { x64(t) x64(v) }
+func xfinish() {
+    if APPLE {machfinish() return null}
+    if WIN {wfinish() return null}
+    if A32 {xfinish32() return null}
+    var codeend=len(X_B)
+    xsection(".text",1,6,X_PC,0,0,16,0)
+    xpad(PAGE)
+    var ro=len(X_B)
+    if X_CASE {xcasetable("upper") xcasetable("lower")}
+    for k in g_set_keys_sorted(X_STR) {
+        xpad(8)
+        xmark(k)
+        if k[0]=="$" { x64(4) }
+        xz(k.substring(1,len(k)))
+    }
+    xsection(".rodata",1,2,ro,0,0,8,0)
+    var imports=g_set_keys_sorted(X_EXT)
+    var st=len(X_B)
+    var offsets=[]
+    var libs=[]
+    X_B.push(0)
+    for lib in X_LIBS { libs.push(len(X_B)-st) xz(lib) }
+    for key in imports { offsets.push(len(X_B)-st) xz(key.substring(1,len(key))) }
+    for ep in X_EXP { offsets.push(len(X_B)-st) xz(ep[0]) }
+    var sonameAt=len(X_B)-st
+    if ANDROID and X_SHARED {xz(SONAME)}
+    var nstr=len(X_B)-st
+    xsection(".dynstr",3,2,st,0,0,1,0)
+    xpad(8)
+    var sy=len(X_B)
+    x64(0) x64(0) x64(0)
+    var i=0
+    for nm in offsets {
+        x32(nm)
+        if i<len(imports) { x32(18) x64(0) }
+        else { x32(65554) x64(X_SYM[X_EXP[i-len(imports)][1]]) }
+        x64(0)
+        i=i+1
+    }
+    xsection(".dynsym",11,2,sy,3,1,8,24)
+    // SysV hash with one chain. The dynamic loader resolves the GOT once.
+    var hash=len(X_B)
+    x32(1) x32(i+1)
+    if i==0 { x32(0) } else { x32(1) }
+    x32(0)
+    var j=1
+    while j<i { x32(j+1) j=j+1 }
+    if i>0 { x32(0) }
+    xsection(".hash",5,2,hash,4,0,4,4)
+    xpad(8)
+    var rela=len(X_B)
+    var got=(rela+len(imports)*24+PAGE-1) & -PAGE
+    var idx=0
+    for im in imports {
+        x64(got+idx*8) if ARM {x32(1025)} else {x32(6)} x32(idx+1) x64(0)
+        idx=idx+1
+    }
+    xsection(".rela.dyn",4,2,rela,4,0,8,24)
+    xpad(PAGE)
+    for s in imports { xmark(s) x64(0) }
+    xsection(".got",1,3,got,0,0,8,8)
+    var dy=len(X_B)
+    for l in libs { xtag(1,l) }
+    if ANDROID and X_SHARED {xtag(14,sonameAt)}
+    xtag(4,hash) xtag(5,st) xtag(6,sy) xtag(10,nstr) xtag(11,24)
+    xtag(7,rela) xtag(8,len(imports)*24) xtag(9,24)
+    xtag(30,8)
+    if X_SYM["r:release"]!=null {xtag(13,X_SYM["r:release"])}
+    if not X_SHARED { xtag(1879048187,134217729) }
+    xtag(0,0)
+    var dynsize=len(X_B)-dy
+    xsection(".dynamic",6,3,dy,3,0,8,16)
+    xpad(PAGE)
+    var rw=len(X_B)
+    xmark("globals")
+    var r=0
+    while r<X_RW { xmark("g"+str(r)) x64(0) r=r+8 }
+    xmark("endglobals")
+    xsection(".data",1,3,rw,0,0,8,0)
+    if len(X_B)>2000000000 { raise "program exceeds x86-64 relative address range" }
+    for f in X_FIX {
+        var addr=X_SYM[f[1]]
+        if addr==null { raise "unresolved machine symbol "+f[1] }
+        if ARM {afix(f,addr)} else {xp(f[0],addr-f[0]-4)}
+    }
+    // Program headers, RX text, read-only data, RW data with RELRO, NX stack.
+    var phn=8
+    if X_SHARED { phn=7 }
+    xph(0,6,4,64,phn*56,8)
+    var ph=1
+    if not X_SHARED {
+        var interp="/lib64/ld-linux-x86-64.so.2"
+        if ARM {interp="/lib/ld-linux-aarch64.so.1"}
+        if ANDROID {interp="/system/bin/linker64"}
+        var qi=0
+        while qi<len(interp) { X_B[576+qi]=ord(interp[qi]) qi=qi+1 }
+        xph(1,3,4,576,len(interp)+1,1)
+        ph=2
+        xp(24,X_SYM["entry"])
+    }
+    xph(ph,1,5,0,codeend,PAGE)
+    xph(ph+1,1,4,ro,got-ro,PAGE)
+    xph(ph+2,1,6,got,len(X_B)-got,PAGE)
+    xph(ph+3,2,6,dy,dynsize,8)
+    xph(ph+4,1685382482,4,got,rw-got,1)
+    xph(ph+5,1685382481,6,0,0,16)
+    // Local function names are ordinary ELF symbols, useful for perf/objdump.
+    var strtab=len(X_B)
+    var dbg=[]
+    X_B.push(0)
+    for deb in X_DEBUG { dbg.push(len(X_B)-strtab) xz(deb) }
+    xsection(".strtab",3,0,strtab,0,0,1,0)
+    xpad(8)
+    var symtab=len(X_B)
+    x64(0) x64(0) x64(0)
+    var z=0
+    for label in X_DEBUG {
+        x32(dbg[z]) x32(65538) x64(X_SYM[label]) x64(0)
+        z=z+1
+    }
+    xsection(".symtab",2,0,symtab,10,z+1,8,24)
+    var ns=len(X_B)
+    X_B.push(0)
+    for sec in X_SECS { xz(sec[0]) }
+    xz(".shstrtab")
+    xsection(".shstrtab",3,0,ns,0,0,1,0)
+    xpad(8)
+    var sh=len(X_B)
+    xbytes(bytes(64))
+    var k0=1
+    for sec2 in X_SECS {
+        x32(k0) x32(sec2[1]) x64(sec2[2])
+        if sec2[2]==0 { x64(0) } else { x64(sec2[3]) }
+        x64(sec2[3]) x64(sec2[4]) x32(sec2[5]) x32(sec2[6]) x64(sec2[7]) x64(sec2[8])
+        k0=k0+len(sec2[0])+1
+    }
+    xp(0,1179403647) xp(4,65794) xmachine() xp(20,1)
+    xp(32,64) xp(40,sh) xp(52,64+56*65536) xp(56,phn+64*65536)
+    xp(60,len(X_SECS)+1+len(X_SECS)*65536)
+}
+
+// The case maps are plain text, one code point and UTF-8 expansion per
+// line. Generate aligned fixed-size lookup records only if case is used.
+var X_CASE=False
+var X_HOME=""
+func xcasetable(dir) {
+    var data=mc_asset(X_HOME,"machine/"+dir+".txt")
+    xpad(16) xmark("case:"+dir)
+    var count=len(X_B) x64(0) x64(0)
+    var prev=0 var size=0
+    for line in data.split("\n") {
+        if line!="" {
+            var pair=line.split(" ")
+            var cp=parse_int(pair[0])
+            if len(pair)!=2 or cp==null or cp<=prev or len(bytes(pair[1]))>11 {raise "invalid case mapping "+line}
+            x32(cp) xz(pair[1]) xpad(16)
+            size=size+1 prev=cp
+        }
+    }
+    xp(count,size)
+}
+
+// ELF32 for ARM (EABI5, soft-float). Same layout as xfinish: addresses are offsets from the image base.
+func xph32(i,t,f,off,n,align) {
+    var p=52+i*32
+    xp(p,t) xp(p+4,off) xp(p+8,off) xp(p+12,off) xp(p+16,n) xp(p+20,n) xp(p+24,f) xp(p+28,align)
+}
+func xfinish32() {
+    if X_SYM["r:release"]!=null {A32_THUNKS["r:release"]=1}
+    a32thunks()
+    var codeend=len(X_B)
+    xsection(".text",1,6,X_PC,0,0,16,0)
+    xpad(PAGE)
+    var ro=len(X_B)
+    if X_CASE {xcasetable("upper") xcasetable("lower")}
+    for k in g_set_keys_sorted(X_STR) {
+        xpad(8)
+        xmark(k)
+        if k[0]=="$" { x64(4) }
+        xz(k.substring(1,len(k)))
+    }
+    xsection(".rodata",1,2,ro,0,0,8,0)
+    var imports=g_set_keys_sorted(X_EXT)
+    var st=len(X_B)
+    var offsets=[]
+    var libs=[]
+    X_B.push(0)
+    for lib in X_LIBS { libs.push(len(X_B)-st) xz(lib) }
+    for key in imports { offsets.push(len(X_B)-st) xz(key.substring(1,len(key))) }
+    for ep in X_EXP { offsets.push(len(X_B)-st) xz(ep[0]) }
+    var sonameAt=len(X_B)-st
+    if ANDROID and X_SHARED {xz(SONAME)}
+    var nstr=len(X_B)-st
+    xsection(".dynstr",3,2,st,0,0,1,0)
+    xpad(4)
+    var sy=len(X_B)
+    x32(0) x32(0) x32(0) x32(0)
+    var i=0
+    for nm in offsets {
+        x32(nm)
+        if i<len(imports) { x32(0) x32(0) x32(18) }
+        else { x32(X_SYM[X_EXP[i-len(imports)][1]]) x32(0) x32(65554) }
+        i=i+1
+    }
+    xsection(".dynsym",11,2,sy,3,1,4,16)
+    var hash=len(X_B)
+    x32(1) x32(i+1)
+    if i==0 { x32(0) } else { x32(1) }
+    x32(0)
+    var j=1
+    while j<i { x32(j+1) j=j+1 }
+    if i>0 { x32(0) }
+    xsection(".hash",5,2,hash,4,0,4,4)
+    xpad(4)
+    var rel=len(X_B)
+    var got=(rel+len(imports)*8+PAGE-1) & -PAGE
+    var idx=0
+    for im in imports {
+        x32(got+idx*4) x32((idx+1)*256+21)
+        idx=idx+1
+    }
+    xsection(".rel.dyn",9,2,rel,4,0,4,8)
+    xpad(PAGE)
+    for s in imports { xmark(s) x32(0) }
+    xsection(".got",1,3,got,0,0,4,4)
+    xpad(8)
+    var dy=len(X_B)
+    for l in libs { x32(1) x32(l) }
+    if ANDROID and X_SHARED {x32(14) x32(sonameAt)}
+    x32(4) x32(hash) x32(5) x32(st) x32(6) x32(sy) x32(10) x32(nstr) x32(11) x32(16)
+    x32(17) x32(rel) x32(18) x32(len(imports)*8) x32(19) x32(8)
+    x32(30) x32(8)
+    if X_SYM["r:release"]!=null {x32(13) x32(X_SYM["cb:r:release"])}
+    if not X_SHARED { x32(1879048187) x32(1) }
+    x32(0) x32(0)
+    var dynsize=len(X_B)-dy
+    xsection(".dynamic",6,3,dy,3,0,4,8)
+    xpad(PAGE)
+    var rw=len(X_B)
+    xmark("globals")
+    var r=0
+    while r<X_RW { xmark("g"+str(r)) x64(0) r=r+8 }
+    xmark("endglobals")
+    xsection(".data",1,3,rw,0,0,8,0)
+    for f in X_FIX {
+        var addr=X_SYM[f[1]]
+        if addr==null { raise "unresolved machine symbol "+f[1] }
+        afix(f,addr)
+    }
+    var phn=8
+    if X_SHARED { phn=7 }
+    xph32(0,6,4,52,phn*32,4)
+    var ph=1
+    if not X_SHARED {
+        var interp="/lib/ld-linux.so.3"
+        if ANDROID {interp="/system/bin/linker"}
+        var qi=0
+        while qi<len(interp) { X_B[576+qi]=ord(interp[qi]) qi=qi+1 }
+        xph32(1,3,4,576,len(interp)+1,1)
+        ph=2
+        xp(24,X_SYM["entry"])
+    }
+    xph32(ph,1,5,0,codeend,PAGE)
+    xph32(ph+1,1,4,ro,got-ro,PAGE)
+    xph32(ph+2,1,6,got,len(X_B)-got,PAGE)
+    xph32(ph+3,2,6,dy,dynsize,4)
+    xph32(ph+4,1685382482,4,got,rw-got,1)
+    xph32(ph+5,1685382481,6,0,0,16)
+    var strtab=len(X_B)
+    var dbg=[]
+    X_B.push(0)
+    for deb in X_DEBUG { dbg.push(len(X_B)-strtab) xz(deb) }
+    xsection(".strtab",3,0,strtab,0,0,1,0)
+    xpad(4)
+    var symtab=len(X_B)
+    x32(0) x32(0) x32(0) x32(0)
+    var z=0
+    for label in X_DEBUG {
+        x32(dbg[z]) x32(X_SYM[label]) x32(0) x32(65538)
+        z=z+1
+    }
+    xsection(".symtab",2,0,symtab,10,z+1,4,16)
+    var ns=len(X_B)
+    X_B.push(0)
+    for sec in X_SECS { xz(sec[0]) }
+    xz(".shstrtab")
+    xsection(".shstrtab",3,0,ns,0,0,1,0)
+    xpad(4)
+    var sh=len(X_B)
+    xbytes(bytes(40))
+    var k0=1
+    for sec2 in X_SECS {
+        x32(k0) x32(sec2[1]) x32(sec2[2])
+        if sec2[2]==0 { x32(0) } else { x32(sec2[3]) }
+        x32(sec2[3]) x32(sec2[4]) x32(sec2[5]) x32(sec2[6]) x32(sec2[7]) x32(sec2[8])
+        k0=k0+len(sec2[0])+1
+    }
+    xp(0,1179403647) xp(4,65793) xmachine() xp(20,1)
+    xp(28,52) xp(32,sh) xp(36,0x05000200) xp(40,52+32*65536) xp(44,phn+40*65536)
+    xp(48,len(X_SECS)+1+len(X_SECS)*65536)
+}

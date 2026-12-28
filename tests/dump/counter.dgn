@@ -1,0 +1,8 @@
+import "dragon/ui" as *
+var count=0
+class Counter extends View {
+    func build(context) {
+        return Col(children: [Text("Count "+str(count)), Button("Add", onTap: func(){count=count+1})])
+    }
+}
+func main() {runApp(App(home: Screen(body: Counter())))}

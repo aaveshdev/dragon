@@ -1,0 +1,5 @@
+import "rv32/native"
+import "rv32_bridge.h"
+func main() -> void {
+    mark(twice(33))
+}

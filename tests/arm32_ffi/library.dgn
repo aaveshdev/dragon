@@ -1,0 +1,7 @@
+import "thread"
+func multiply(a: int,b: int) -> int {return a*b}
+func run_isolate(a: int,b: int) -> int {
+    var task=thread.isolate(multiply,[a,b])
+    gc()
+    return await task
+}

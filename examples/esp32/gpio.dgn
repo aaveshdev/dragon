@@ -1,0 +1,8 @@
+import "arduino"
+pin_mode(18,OUTPUT)
+while True {
+ digital_write(18,HIGH)
+ delay_cycles(500000)
+ digital_write(18,LOW)
+ delay_cycles(500000)
+}

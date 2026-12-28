@@ -1,0 +1,17 @@
+import "avr/native"
+import "Sensors.h"
+import "OLED.h"
+func setup() {
+ Wire.begin()
+ Serial.begin(9600)
+ if OLED_begin(60) { OLED_print("DRAGON") }
+ BH1750_begin(35)
+ SHT31_begin(68)
+ MPU6050_begin(104)
+}
+func loop() {
+ Serial.printlnInt(BH1750_lux())
+ if SHT31_read() { Serial.printlnInt(SHT31_temperature()) }
+ if MPU6050_read() { Serial.printlnInt(MPU6050_axis(0)) }
+ delay(500)
+}

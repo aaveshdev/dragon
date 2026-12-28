@@ -1,0 +1,341 @@
+// HTTP and WebSocket on Windows through WinHTTP, which is part of the system.
+
+func netWide(p) {
+    var count=C_MultiByteToWideChar(65001,0,p,-1,0,0) & 4294967295
+    var out=C_calloc(count+1,2)
+    C_MultiByteToWideChar(65001,0,p,-1,out,count)
+    return out
+}
+// A state block is 0 session, 8 connection, 16 request, 24 error, 32 timeout, 40 upgrade.
+func winNetState(timeout,upgrade) {
+    var o=C_calloc(6,8)
+    if timeout>2147483647 {timeout=2147483647}
+    store(o+32,timeout) store(o+40,upgrade)
+    return o
+}
+func winNetDrop(o) {
+    if load(o+16)!=0 {C_WinHttpCloseHandle(load(o+16))}
+    if load(o+8)!=0 {C_WinHttpCloseHandle(load(o+8))}
+    if load(o)!=0 {C_WinHttpCloseHandle(load(o))}
+    C_free(o) return 0
+}
+func winNetWord(value) {
+    var cell=C_calloc(1,8) store32(cell,value) return cell
+}
+func winNetOption(handle,option,value) {
+    var cell=winNetWord(value)
+    C_WinHttpSetOption(handle,option,cell,4)
+    C_free(cell) return 0
+}
+// Splits scheme://host[:port]/path into 0 host, 8 port, 16 secure, 24 path.
+// Returns 0 for a URL this client cannot use.
+func winNetUrl(url) {
+    var secure=0 var rest=0
+    var lower=changeCase(fromC(url),0)+8
+    if C_strncmp(lower,"http://",7)==0 {rest=url+7}
+    elif C_strncmp(lower,"ws://",5)==0 {rest=url+5}
+    elif C_strncmp(lower,"https://",8)==0 {rest=url+8 secure=1}
+    elif C_strncmp(lower,"wss://",6)==0 {rest=url+6 secure=1}
+    elif C_strstr(url,"://")!=0 {return 0}
+    else {rest=url}
+    var size=C_strcspn(rest,"/?#")
+    var authority=C_calloc(1,size+1)
+    C_memcpy(authority,rest,size)
+    if C_strchr(authority,64)!=0 {C_free(authority) return 0}
+    var port=80
+    if secure {port=443}
+    var colon=C_strrchr(authority,58)
+    var bracket=C_strrchr(authority,93)
+    if colon!=0 and colon>bracket {
+        port=C_atoi(colon+1) & 4294967295
+        poke(colon,0)
+    }
+    if octet(authority)==0 or port<=0 or port>65535 {C_free(authority) return 0}
+    var tail=rest+size
+    var length0=C_strcspn(tail,"#")
+    var path=C_calloc(1,length0+2)
+    var lead=0
+    if length0==0 or octet(tail)!=47 {poke(path,47) lead=1}
+    C_memcpy(path+lead,tail,length0)
+    var parts=C_calloc(4,8)
+    store(parts,authority) store(parts+8,port) store(parts+16,secure) store(parts+24,path)
+    return parts
+}
+func winNetUrlFree(parts) {C_free(load(parts)) C_free(load(parts+24)) C_free(parts) return 0}
+// Opens the connection, sends the request and reads the status line and headers.
+// Returns 1 on success; otherwise the Windows error code is left in the state.
+func winNetSend(o,parts,verb,headers,body,size) {
+    var agent=netWide("Dragon")
+    var session=C_WinHttpOpen(agent,4,0,0,0)
+    if session==0 {session=C_WinHttpOpen(agent,0,0,0,0)}
+    C_free(agent) store(o,session)
+    if session==0 {store(o+24,C_GetLastError() & 4294967295) return 0}
+    var t=load(o+32)
+    C_WinHttpSetTimeouts(session,t,t,t,t)
+    var host=netWide(load(parts))
+    var connection=C_WinHttpConnect(session,host,load(parts+8),0)
+    C_free(host) store(o+8,connection)
+    if connection==0 {store(o+24,C_GetLastError() & 4294967295) return 0}
+    var method=netWide(verb) var path=netWide(load(parts+24))
+    var flags=0
+    if load(parts+16) {flags=8388608}
+    var request=C_WinHttpOpenRequest(connection,method,path,0,0,0,flags)
+    C_free(method) C_free(path) store(o+16,request)
+    if request==0 {store(o+24,C_GetLastError() & 4294967295) return 0}
+    // No cookie jar, and at most five redirects, as on the other targets.
+    winNetOption(request,63,1)
+    winNetOption(request,89,5)
+    if load(o+40) {C_WinHttpSetOption(request,114,0,0)}
+    var wide=netWide(headers)
+    var ok=C_WinHttpSendRequest(request,wide,4294967295,body,size,size,0) & 4294967295
+    if ok!=0 {ok=C_WinHttpReceiveResponse(request,0) & 4294967295}
+    if ok==0 {store(o+24,C_GetLastError() & 4294967295)}
+    C_free(wide)
+    return ok!=0
+}
+func winNetStatus(o) {
+    var out=winNetWord(0) var size=winNetWord(4)
+    C_WinHttpQueryHeaders(load(o+16),536870931,0,out,size,0)
+    var status=u32(out)
+    C_free(out) C_free(size)
+    return status
+}
+// The response headers as a UTF-8 block, or an empty string.
+func winNetHead(o) {
+    var size=winNetWord(0)
+    C_WinHttpQueryHeaders(load(o+16),22,0,0,size,0)
+    var bytes0=u32(size)
+    var wide=C_calloc(1,bytes0+4)
+    var out=0
+    if bytes0>0 and (C_WinHttpQueryHeaders(load(o+16),22,0,wide,size,0) & 4294967295)!=0 {
+        var need=C_WideCharToMultiByte(65001,0,wide,-1,0,0,0,0) & 4294967295
+        out=C_calloc(1,need+1)
+        C_WideCharToMultiByte(65001,0,wide,-1,out,need,0,0)
+    } else {out=C_calloc(1,1)}
+    C_free(wide) C_free(size)
+    return out
+}
+func winNetError(problem) {
+    var why="connection failed"
+    if problem==12002 {why="Timeout was reached"}
+    elif problem==12005 {why="invalid URL"}
+    elif problem==12007 {why="Couldn't resolve host name"}
+    elif problem==12029 {why="Couldn't connect to server"}
+    elif problem==12030 {why="Connection was closed by the server"}
+    elif problem==12175 or problem==12157 {why="SSL certificate or TLS handshake problem"}
+    var m=httpError(why)
+    if problem!=12002 and problem!=12005 and problem!=12007 and problem!=12029 and problem!=12030 and problem!=12175 and problem!=12157 {
+        set(m,string("error"),add(string("WinHTTP error "),toStr(integer(problem))))
+    }
+    return m
+}
+// Header map to CRLF lines. Adds the two headers libcurl would have sent.
+func winNetHeaders(m,hasBody) {
+    var text=string("") var i=0 var typed=0 var accepts=0
+    if kind(m)==6 {
+        while i<length(m) {
+            var k=iter(m,i) var v=itervalue(m,i) i=i+1
+            if k!=0 {
+                var line=add(add(k,string(": ")),toStr(v))
+                if C_strpbrk(line+8,"\r\n")!=0 {fail("Invalid HTTP header")}
+                var key=changeCase(k,0)
+                if equal(key,string("content-type")) {typed=1}
+                if equal(key,string("accept")) {accepts=1}
+                text=add(add(text,line),string("\r\n"))
+            }
+        }
+    }
+    if not accepts {text=add(text,string("Accept: */*\r\n"))}
+    if hasBody and not typed {text=add(text,string("Content-Type: application/x-www-form-urlencoded\r\n"))}
+    return text
+}
+func winRequest(a,n) {
+    var verb=param(a,n,0) var url=param(a,n,1)
+    if kind(verb)!=4 or kind(url)!=4 {return httpError("method and url required")}
+    verb=changeCase(verb,1)
+    if C_strspn(verb+8,"ABCDEFGHIJKLMNOPQRSTUVWXYZ-")!=C_strlen(verb+8) or octet(verb+8)==0 {return httpError("invalid HTTP method")}
+    var given=param(a,n,2) var body=param(a,n,3)
+    var timeout=optInt(a,n,4,60000) var binary=truth(param(a,n,5))
+    if timeout<=0 {timeout=60000}
+    var sends=validBytes(body) or equal(verb,string("POST"))
+    if sends and not validBytes(body) {body=string("")}
+    var headers=winNetHeaders(given,sends)
+    var size=0 var data=0
+    if sends {size=byteCount(body) data=byteData(body,size)}
+    var parts=winNetUrl(url+8)
+    if parts==0 {return httpError("unsupported URL")}
+    var o=winNetState(timeout,0)
+    var until=C_GetTickCount64()+timeout
+    var state=netBegin()
+    var ok=winNetSend(o,parts,verb+8,headers+8,data,size)
+    var reply=pxBuf()
+    if ok {
+        var chunk=C_calloc(1,16384) var got=winNetWord(0)
+        while 1 {
+            if (C_WinHttpReadData(load(o+16),chunk,16384,got) & 4294967295)==0 {
+                store(o+24,C_GetLastError() & 4294967295) ok=0 break
+            }
+            var count=u32(got)
+            if count==0 {break}
+            if load(reply+8)+count>100000000 {store(o+24,8) ok=0 break}
+            pxPutN(reply,chunk,count)
+            if C_GetTickCount64()>until {store(o+24,12002) ok=0 break}
+        }
+        C_free(chunk) C_free(got)
+    }
+    netEnd(state)
+    winNetUrlFree(parts)
+    var m=0
+    if ok {
+        var status=winNetStatus(o)
+        var holder=C_calloc(1,8) var block=winNetHead(o)
+        store(holder,block)
+        m=map()
+        set(m,string("ok"),tf(status>=200 and status<300))
+        set(m,string("status"),integer(status)) set(m,string("headers"),responseHeaders(holder))
+        if binary {set(m,string("body"),byteList(load(reply),load(reply+8)))}
+        else {set(m,string("body"),take(load(reply),load(reply+8)))}
+        set(m,string("error"),string(""))
+        C_free(block) C_free(holder)
+    } else {m=winNetError(load(o+24))}
+    pxBufFree(reply) winNetDrop(o)
+    return m
+}
+// A socket block is 0 socket, 8 session, 16 connection, 24 lock, 32 first and
+// 40 last waiting message, 48 reader finished, 56 reader thread, 64 closing,
+// 72 waiting bytes. A message is 0 next, 8 kind, 16 size, 24 data.
+// One thread receives, because a timed-out WinHTTP receive would drop the socket.
+func winWsReader(w) {
+    var chunk=C_calloc(1,16384) var got=winNetWord(0) var shape=winNetWord(0)
+    var message=pxBuf()
+    while 1 {
+        if (C_WinHttpWebSocketReceive(load(w),chunk,16384,got,shape) & 4294967295)!=0 {break}
+        var t=u32(shape)
+        if t>=4 {break}
+        var count=u32(got)
+        if load(message+8)+count>100000000 {break}
+        if count>0 {pxPutN(message,chunk,count)}
+        if t==0 or t==2 {
+            var node=C_calloc(4,8)
+            var sort=1
+            if t==0 {sort=2}
+            store(node+8,sort) store(node+16,load(message+8)) store(node+24,load(message))
+            store(message,0) store(message+8,0) store(message+16,0)
+            C_AcquireSRWLockExclusive(w+24)
+            if load(w+40)==0 {store(w+32,node)} else {store(load(w+40),node)}
+            store(w+40,node)
+            store(w+72,load(w+72)+load(node+16))
+            C_ReleaseSRWLockExclusive(w+24)
+            while load(w+72)>16777216 and load(w+64)==0 {C_Sleep(5)}
+        }
+    }
+    pxBufFree(message) C_free(chunk) C_free(got) C_free(shape)
+    store(w+48,1)
+    return 0
+}
+func winWsConnect(a,n) {
+    var url=param(a,n,0)
+    if kind(url)!=4 or C_strncmp(url+8,"ws://",5)!=0 and C_strncmp(url+8,"wss://",6)!=0 {return httpError("WebSocket URL required")}
+    var headers=winNetHeaders(param(a,n,1),0)
+    var timeout=optInt(a,n,2,60000)
+    if timeout<=0 {timeout=60000}
+    var parts=winNetUrl(url+8)
+    if parts==0 {return httpError("unsupported URL")}
+    var o=winNetState(timeout,1)
+    var state=netBegin()
+    var ok=winNetSend(o,parts,"GET",headers+8,0,0)
+    netEnd(state)
+    winNetUrlFree(parts)
+    if not ok {
+        var failure=winNetError(load(o+24))
+        winNetDrop(o) return failure
+    }
+    if winNetStatus(o)!=101 {
+        winNetDrop(o) return httpError("WebSocket upgrade refused")
+    }
+    var t=load(o+32)
+    // Waiting for a message has no time limit; net.ws_recv keeps its own.
+    C_WinHttpSetTimeouts(load(o+16),t,t,t,0)
+    var socket0=C_WinHttpWebSocketCompleteUpgrade(load(o+16),0)
+    if socket0==0 {
+        winNetDrop(o) return httpError("WebSocket upgrade failed")
+    }
+    C_WinHttpCloseHandle(load(o+16))
+    var w=C_calloc(10,8)
+    store(w,socket0) store(w+8,load(o)) store(w+16,load(o+8))
+    C_free(o)
+    var thread0=C_CreateThread(0,0,code("r:winWsReader"),w,0,0)
+    if thread0==0 {
+        winWsDrop(w) return httpError("cannot start the WebSocket reader")
+    }
+    store(w+56,thread0)
+    return netToken(w,1)
+}
+func winWsDrop(w) {
+    var node=load(w+32)
+    while node!=0 {
+        var next=load(node)
+        C_free(load(node+24)) C_free(node) node=next
+    }
+    C_WinHttpCloseHandle(load(w+16)) C_WinHttpCloseHandle(load(w+8))
+    C_free(w) return 0
+}
+func winWsSend(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 or n<2 {return 2}
+    var w=load(b+16)
+    if load(w+48)!=0 {return 2}
+    var v=load(a+8) var shape=2
+    if kind(v)==5 {shape=0} else {v=toStr(v)}
+    var size=byteCount(v) var data=byteData(v,size)
+    store(b+32,1) var state=netBegin()
+    var rc=C_WinHttpWebSocketSend(load(w),shape,data,size) & 4294967295
+    netEnd(state) store(b+32,0)
+    return tf(rc==0)
+}
+func winWsRecv(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return wsEvent(string("error"),string("not connected"))}
+    var w=load(b+16) var wait=optInt(a,n,1,0)
+    var until=C_GetTickCount64()+wait
+    var node=0 var ended=0
+    store(b+32,1) var state=netBegin()
+    while 1 {
+        ended=load(w+48)
+        C_AcquireSRWLockExclusive(w+24)
+        node=load(w+32)
+        if node!=0 {
+            store(w+32,load(node))
+            if load(node)==0 {store(w+40,0)}
+            store(w+72,load(w+72)-load(node+16))
+        }
+        C_ReleaseSRWLockExclusive(w+24)
+        if node!=0 or ended {break}
+        if wait>0 and C_GetTickCount64()>=until {break}
+        C_Sleep(2)
+    }
+    netEnd(state) store(b+32,0)
+    var out=0
+    if node!=0 {
+        out=wsResult(load(node+8),load(node+24),load(node+16))
+        C_free(load(node+24)) C_free(node)
+    } elif ended {out=wsEvent(string("close"),string(""))}
+    return out
+}
+func winWsClose(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return 2}
+    netBox(load(a),1,1)
+    var w=load(b+16)
+    store(w+64,1)
+    var state=netBegin()
+    C_WinHttpWebSocketShutdown(load(w),1000,0,0)
+    var until=C_GetTickCount64()+2000
+    while load(w+48)==0 and C_GetTickCount64()<until {C_Sleep(2)}
+    C_WinHttpCloseHandle(load(w))
+    var stopped=(C_WaitForSingleObject(load(w+56),5000) & 4294967295)==0
+    netEnd(state)
+    // A reader that has not stopped still owns the block, so it is left alone.
+    if stopped {C_CloseHandle(load(w+56)) winWsDrop(w)}
+    return 6
+}

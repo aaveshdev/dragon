@@ -1,0 +1,26 @@
+import "dragon/ui" as *
+import "dragon/extras" as *
+
+class Home extends Component {
+    func state() { return {info: "Drag the map, or tap a pin"} }
+
+    func build(ctx, s) {
+        var pins = [
+            MapMarker(28.6129, 77.2295, onTap: func() { ctx.set({info: "India Gate"}) }),
+            MapMarker(28.6562, 77.2410, color: Colors.indigo, onTap: func() { ctx.set({info: "Red Fort"}) })
+        ]
+        return Screen(
+            topBar: TopBar(title: Text("Map")),
+            body: Col([
+                // put your own app name and contact address here before you publish
+                TileMap("DragonMapExample/1.0", latitude: 28.63, longitude: 77.23, zoom: 13, height: 420, markers: pins,
+                    onMove: func(lat, lon, zoom) { ctx.set({info: "Centre " + str(floor_int(lat * 1000) / 1000) + ", " + str(floor_int(lon * 1000) / 1000) + ", zoom " + str(zoom)}) }),
+                Text(s.info)
+            ], gap: 16, cross: "start", mainSize: "min").pad(16)
+        )
+    }
+}
+
+func main() {
+    runApp(App(title: "Map", theme: ThemeSpec(colorScheme: Palette.fromSeed(Colors.green)), home: Home()))
+}

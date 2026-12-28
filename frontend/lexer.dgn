@@ -1,0 +1,314 @@
+// The lexer.
+// The parser and error messages rely on these token kinds and line/column positions, quirks included.
+// A token is [type, value, line, col, num]; num is null for non-numbers.  A lex error is ["ERROR", message, line, col, null].
+
+var LEX_KEYWORDS = {"func": 1, "class": 1, "if": 1, "elif": 1, "else": 1, "while": 1, "return": 1, "True": 1, "False": 1, "null": 1,
+    "and": 1, "or": 1, "not": 1, "for": 1, "in": 1, "switch": 1, "case": 1, "default": 1, "break": 1, "continue": 1,
+    "import": 1, "as": 1, "try": 1, "catch": 1, "finally": 1, "raise": 1, "do": 1, "new": 1, "extends": 1, "this": 1,
+    "super": 1, "const": 1, "var": 1, "async": 1, "await": 1}
+
+func lx_isdigit(c) { return c >= 48 and c <= 57 }
+func lx_ishex(c) { return c >= 48 and c <= 57 or c >= 97 and c <= 102 or c >= 65 and c <= 70 }
+func lx_isalpha(c) { return c >= 97 and c <= 122 or c >= 65 and c <= 90 }
+func lx_isalnum(c) { return lx_isalpha(c) or lx_isdigit(c) }
+func lx_hexval(c) {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 97 { return c - 87 }
+    return c - 55
+}
+// UTF-8 length in bytes of a code point (columns are counted in bytes)
+func lx_blen1(c) {
+    if c < 128 { return 1 }
+    if c < 2048 { return 2 }
+    if c < 65536 { return 3 }
+    return 4
+}
+func lx_blen(cs, a, b) {
+    var n = 0
+    var i = a
+    while i < b { n = n + lx_blen1(cs[i]) i = i + 1 }
+    return n
+}
+
+func lx_tok(typ, value, line, col, num) { return [typ, value, line, col, num] }
+
+func lex(src) {
+    var cs = []
+    var k = 0
+    var total = len(src)
+    while k < total { cs.push(ord(src[k])) k = k + 1 }
+    var toks = []
+    var n = len(cs)
+    var pos = 0
+    var line = 1
+    var col = 0
+    while pos < n {
+        var start = pos
+        var col_start = col + 1
+        var line_start = line
+        var b = cs[pos]
+
+        // raw string r"..." / r'...'
+        if b == 114 and pos + 1 < n and (cs[pos + 1] == 34 or cs[pos + 1] == 39) {
+            var quote = cs[pos + 1]
+            pos = pos + 2
+            var s = ""
+            while pos < n and cs[pos] != quote {
+                s = s + chr(cs[pos])
+                if cs[pos] == 10 { line = line + 1 col = 0 }
+                pos = pos + 1
+            }
+            if pos >= n { return [lx_tok("ERROR", "Unclosed raw string literal", line_start, col_start, null)] }
+            pos = pos + 1
+            var from = start
+            var k2 = start
+            while k2 < pos { if cs[k2] == 10 { from = k2 + 1 } k2 = k2 + 1 }
+            col = col + lx_blen(cs, from, pos)
+            toks.push(lx_tok("String", s, line, col_start, null))
+            continue
+        }
+
+        if b == 32 or b == 9 or b == 13 or b == 0 {
+            pos = pos + 1 col = col + 1
+            continue
+        }
+        if b == 10 {
+            line = line + 1 col = 0 pos = pos + 1
+            continue
+        }
+
+        if b == 47 and pos + 1 < n {
+            if cs[pos + 1] == 47 {
+                while pos < n and cs[pos] != 10 { pos = pos + 1 }
+                continue
+            }
+            if cs[pos + 1] == 42 {
+                pos = pos + 2
+                while pos + 1 < n and not (cs[pos] == 42 and cs[pos + 1] == 47) {
+                    if cs[pos] == 10 { line = line + 1 col = 0 }
+                    pos = pos + 1
+                }
+                pos = pos + 2
+                continue
+            }
+        }
+
+        // backtick string (interpolated; value is marked with a leading \x01) and ordinary strings share the escape reader
+        if b == 96 or b == 34 or b == 39 {
+            var delim = b
+            var isbt = b == 96
+            pos = pos + 1
+            var s = ""
+            while pos < n and cs[pos] != delim {
+                if cs[pos] == 92 and pos + 1 < n {
+                    pos = pos + 1
+                    var e = cs[pos]
+                    if e == 110 { s = s + "\n" }
+                    elif e == 116 { s = s + "\t" }
+                    elif e == 114 { s = s + "\r" }
+                    elif e == 48 { s = s + chr(0) }
+                    elif e == 102 { s = s + chr(12) }
+                    elif e == 92 { s = s + "\\" }
+                    elif e == delim { s = s + chr(e) }
+                    elif not isbt and (e == 34 or e == 39) { s = s + chr(e) }
+                    elif e == 117 {
+                        var code = 0
+                        var nh = 0
+                        var j = 0
+                        while j < 4 {
+                            pos = pos + 1
+                            if pos < n and lx_ishex(cs[pos]) { code = code * 16 + lx_hexval(cs[pos]) nh = nh + 1 }
+                            j = j + 1
+                        }
+                        if nh > 0 and code < 55296 { s = s + chr(code) }
+                        elif nh > 0 and code > 57343 { s = s + chr(code) }
+                    }
+                    else { s = s + "\\" + chr(e) }
+                } else {
+                    if isbt and cs[pos] == 10 { line = line + 1 col = 0 }
+                    s = s + chr(cs[pos])
+                }
+                pos = pos + 1
+            }
+            if pos >= n {
+                if isbt { return [lx_tok("ERROR", "Unclosed backtick string literal", line_start, col_start, null)] }
+                return [lx_tok("ERROR", "Unclosed string literal", line_start, col_start, null)]
+            }
+            pos = pos + 1
+            var from = start
+            var k2 = start
+            while k2 < pos { if cs[k2] == 10 { from = k2 + 1 } k2 = k2 + 1 }
+            col = col + lx_blen(cs, from, pos)
+            if isbt { s = chr(1) + s }
+            toks.push(lx_tok("String", s, line, col_start, null))
+            continue
+        }
+
+        if lx_isdigit(b) {
+            if b == 48 and pos + 1 < n and cs[pos + 1] == 120 {
+                pos = pos + 2
+                var val = 0.0
+                                while pos < n and lx_ishex(cs[pos]) {
+                    val = val * 16 + lx_hexval(cs[pos])
+                    pos = pos + 1
+                }
+                if val >= 18446744073709551616.0 { val = 0 }
+                col = col + (pos - start)
+                toks.push(lx_tok("Number", src.substring(start, pos), line, col_start, val))
+            } else {
+                while pos < n and lx_isdigit(cs[pos]) { pos = pos + 1 }
+                if pos < n and cs[pos] == 46 and pos + 1 < n and lx_isdigit(cs[pos + 1]) {
+                    pos = pos + 1
+                    while pos < n and lx_isdigit(cs[pos]) { pos = pos + 1 }
+                }
+                if pos < n and (cs[pos] == 101 or cs[pos] == 69) {
+                    var ep = pos + 1
+                    if ep < n and (cs[ep] == 43 or cs[ep] == 45) { ep = ep + 1 }
+                    if ep < n and lx_isdigit(cs[ep]) {
+                        pos = ep
+                        while pos < n and lx_isdigit(cs[pos]) { pos = pos + 1 }
+                    }
+                }
+                var text = src.substring(start, pos)
+                col = col + (pos - start)
+                toks.push(lx_tok("Number", text, line, col_start, parse_float(text)))
+            }
+            continue
+        }
+
+        if lx_isalpha(b) or b == 95 {
+            while pos < n and (lx_isalnum(cs[pos]) or cs[pos] == 95) { pos = pos + 1 }
+            var word = src.substring(start, pos)
+            col = col + (pos - start)
+            if LEX_KEYWORDS[word] != null { toks.push(lx_tok("Keyword", word, line, col_start, null)) }
+            else { toks.push(lx_tok("Name", word, line, col_start, null)) }
+            continue
+        }
+
+        if pos + 2 < n and b == 46 and cs[pos + 1] == 46 and cs[pos + 2] == 46 {
+            toks.push(lx_tok("Op", "...", line, col_start, null))
+            pos = pos + 3 col = col + 3
+            continue
+        }
+
+        if pos + 1 < n {
+            var c2 = cs[pos + 1]
+            var kind = null
+            if b == 43 and c2 == 43 { kind = "Inc" }
+            elif b == 45 and c2 == 45 { kind = "Dec" }
+            elif c2 == 61 and (b == 43 or b == 45 or b == 42 or b == 47 or b == 37 or b == 61 or b == 33 or b == 60 or b == 62) { kind = "Op" }
+            elif b == 61 and c2 == 62 { kind = "Op" }
+            elif b == 60 and c2 == 60 { kind = "Op" }
+            elif b == 62 and c2 == 62 { kind = "Op" }
+            elif b == 63 and (c2 == 63 or c2 == 46) { kind = "Op" }
+            if kind != null {
+                toks.push(lx_tok(kind, src.substring(pos, pos + 2), line, col_start, null))
+                pos = pos + 2 col = col + 2
+                continue
+            }
+        }
+
+        if "!+-*/%<>=?:;,&|^~(){}[].".find(chr(b)) >= 0 {
+            toks.push(lx_tok("Op", chr(b), line, col_start, null))
+            pos = pos + 1 col = col + 1
+            continue
+        }
+
+        return [lx_tok("ERROR", "Unexpected character '" + chr(b) + "' (Code: " + str(b) + ")", line, col_start, null)]
+    }
+    toks.push(lx_tok("Eof", "", line, col, null))
+    return toks
+}
+
+// Token dump (same format as `dragon dump-tokens`)
+func lx_escape(v) {
+    var out = ""
+    var i = 0
+    var m = len(v)
+    while i < m {
+        var c = ord(v[i])
+        if c == 92 { out = out + "\\\\" }
+        elif c == 10 { out = out + "\\n" }
+        elif c == 9 { out = out + "\\t" }
+        elif c == 13 { out = out + "\\r" }
+        elif c < 32 {
+            var h = "0123456789abcdef"
+            out = out + "\\x" + h[c >> 4] + h[c & 15]
+        }
+        else { out = out + v[i] }
+        i = i + 1
+    }
+    return out
+}
+func lx_zeros(k) {
+    var z = ""
+    var i = 0
+    while i < k { z = z + "0" i = i + 1 }
+    return z
+}
+func lx_bigint(n) {
+    var neg = n < 0
+    var a = n
+    if neg { a = 0 - n }
+    if a >= 9223372036854774784 { if neg { return "-9223372036854776000" } return "9223372036854776000" }
+    var p2 = 9007199254740992
+    while p2 <= a / 2 { p2 = p2 * 2 }
+    var ulp = p2 / 4503599627370496
+    var near = a
+    if a % ulp != 0 { var nx = a + ulp / 2 near = nx - nx % ulp }
+    var ds = str(near)
+    var nd = len(ds)
+    var out = ds
+    var p = 1
+    while p <= 17 {
+        if p >= nd { break }
+        var tailv = parse_int(ds.substring(p, nd))
+        var d = 1
+        var k = nd - p
+        while k > 0 { d = d * 10 k = k - 1 }
+        var pre = parse_int(ds.substring(0, p))
+        var diff = tailv
+        if tailv * 2 >= d { pre = pre + 1 diff = d - tailv }
+        if diff * 2 <= ulp {
+            var ps = str(pre)
+            out = ps + lx_zeros(nd - len(ps))
+            break
+        }
+        p = p + 1
+    }
+    if neg { return "-" + out }
+    return out
+}
+func lx_numstr(n) {
+    if (n >= 9007199254740992 and n <= 9223372036854775807) or (n <= -9007199254740992 and n >= -9223372036854775807) { return lx_bigint(n) }
+    var v = n
+    var s = str(v)
+    var ei = s.index_of("e")
+    if ei < 0 { return s }
+    var mant = s.substring(0, ei)
+    var ex = parse_int(s.substring(ei + 1, len(s)))
+    var neg = False
+    if mant.starts_with("-") { neg = True mant = mant.substring(1, len(mant)) }
+    var dot = mant.index_of(".")
+    var digits = mant
+    if dot >= 0 { digits = mant.substring(0, dot) + mant.substring(dot + 1, len(mant)) }
+    var pointPos = 1 + ex
+    var out = ""
+    if pointPos >= len(digits) { out = digits + lx_zeros(pointPos - len(digits)) }
+    elif pointPos > 0 { out = digits.substring(0, pointPos) + "." + digits.substring(pointPos, len(digits)) }
+    else { out = "0." + lx_zeros(0 - pointPos) + digits }
+    if neg { out = "-" + out }
+    return out
+}
+func lx_dump(toks) {
+    var lines = []
+    for t in toks {
+        if t[0] == "ERROR" { lines.push("ERROR\t" + t[1] + "\t" + str(t[2])) }
+        else {
+            var nv = "-"
+            if t[4] != null { nv = lx_numstr(t[4]) }
+            lines.push(t[0] + "\t" + lx_escape(t[1]) + "\t" + str(t[2]) + "\t" + str(t[3]) + "\t" + nv)
+        }
+    }
+    return lines
+}

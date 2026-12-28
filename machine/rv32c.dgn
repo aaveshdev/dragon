@@ -1,0 +1,327 @@
+// Native freestanding RV32IM / ILP32 C subset, using the existing typed frontend.
+// a0 result, s0 frame base, caller-saved scratch registers. All calls maintain
+// 16-byte SP alignment. Separate executable and writable load segments.
+var RC_L={}
+var RC_F=[]
+var RC_AF=[]
+var RC_WORK=[]
+var RC_SEEN={}
+var RC_N=0
+var RC_RET=""
+var RC_FN=""
+var RC_DATA=[]
+var RC_DB=0
+var RC_DS=[]
+func rc_new() {RC_N=RC_N+1 return "rv:"+str(RC_N)}
+func rc_bind(l) {if RC_L[l]!=null {raise "duplicate RV32 C label "+l} RC_L[l]=len(X_B)}
+func rc_j(l,rd=0) {RC_F.push([len(X_B),l,rd]) e32w(0)}
+func rc_userlabel(n) {return RC_FN+":label:"+str(n)}
+func rc_addi(d,a,v) {
+    if v>= -2048 and v<2048 {e32w(rv_i(19,0,d,a,v))}
+    else {var tmp=6 if d==6 or a==6 {tmp=7} e32li(tmp,v) e32w(rv_r(0,0,d,a,tmp))}
+}
+func rc_mov(d,a) {e32w(rv_i(19,0,d,a,0))}
+func rc_push(r=10) {e32w(rv_i(19,0,2,2,-16)) e32w(rv_s(35,2,2,r,0))}
+func rc_pop(r) {e32w(rv_i(3,2,r,2,0)) e32w(rv_i(19,0,2,2,16))}
+func rc_use(name) {
+    if RC_SEEN[name]!=null {return null}
+    if CC_FUNCS[name]==null {raise "undefined RV32 C function "+name}
+    RC_SEEN[name]=True RC_WORK.push(name)
+}
+func rc_faddr(name) {
+    rc_use(name) RC_AF.push([len(X_B),name]) e32w(0) e32w(0)
+}
+func rc_slot(off,reg=10) {rc_addi(reg,8,off)}
+func rc_scalar(ty) {
+    if not cc_isscalar(ty) or not [1,2,4].contains(ty["sz"]) {raise "RV32 C requires 8/16/32-bit scalar or pointer"}
+}
+func rc_load(ty,addr=10,out=10) {
+    rc_scalar(ty)
+    var size=ty["sz"]
+    var f=size==4?2:size==2?(ty["u"]?5:1):(ty["u"]?4:0)
+    e32w(rv_i(3,f,out,addr,0))
+}
+func rc_store(ty,addr=5,value=10) {
+    rc_scalar(ty) var sz=ty["sz"]
+    e32w(rv_s(35,sz==4?2:sz==2?1:0,addr,value,0))
+}
+func rc_norm(ty) {
+    if ty["k"]=="void" {return null}
+    rc_scalar(ty)
+    if ty["sz"]==4 {return null}
+    var n=32-ty["sz"]*8
+    e32w(rv_i(19,1,10,10,n))
+    e32w(rv_i(19,5,10,10,(ty["u"]?0:1024)|n))
+}
+func rc_addr(e) {
+    var op=e["op"]
+    if op=="var" {
+        var sym=e["sym"]
+        if sym["k"]=="func" {rc_faddr(sym["name"]) return null}
+        if sym["g"] {
+            if sym["addr"]==null {raise "undefined RV32 C global "+sym["name"]}
+            e32li(10,sym["addr"])
+        } else {rc_slot(sym["off"])}
+        return null
+    }
+    if op=="deref" {rc_expr(e["e"]) return null}
+    if op=="member" {rc_addr(e["e"]) rc_addi(10,10,e["off"]) return null}
+    raise "RV32 C invalid lvalue "+op
+}
+func rc_jump(e,label,when) {
+    rc_expr(e)
+    e32w(rv_b(when?0:1,10,0,8))
+    rc_j(label)
+}
+func rc_bool() {e32w(rv_r(0,3,10,0,10))}
+func rc_copy(size) {
+    // a0 destination, t0 source. Preserve a0 for the assignment expression.
+    rc_mov(6,10) e32li(7,size)
+    var top=rc_new() var end=rc_new() rc_bind(top)
+    e32w(rv_b(1,7,0,8)) rc_j(end)
+    e32w(rv_i(3,4,28,5,0)) e32w(rv_s(35,0,6,28,0))
+    rc_addi(5,5,1) rc_addi(6,6,1) rc_addi(7,7,-1) rc_j(top) rc_bind(end)
+}
+func rc_expr(e) {
+    var op=e["op"] var ty=e["ty"]
+    if op=="num" {rc_scalar(ty) e32li(10,e["val"]) return null}
+    if op=="var" or op=="member" or op=="deref" {
+        rc_addr(e)
+        if ty["k"]=="arr" or ty["k"]=="func" {return null}
+        rc_load(ty) return null
+    }
+    if op=="decay" or op=="addr" {rc_addr(e["e"]) return null}
+    if op=="cast" {rc_expr(e["e"]) rc_norm(ty) return null}
+    if op=="tobool" {rc_expr(e["e"]) rc_bool() return null}
+    if op=="not" {rc_expr(e["e"]) e32w(rv_i(19,3,10,10,1)) return null}
+    if op=="neg" or op=="com" {
+        rc_expr(e["e"])
+        if op=="neg" {e32w(rv_r(32,0,10,0,10))} else {e32w(rv_i(19,4,10,10,-1))}
+        rc_norm(ty) return null
+    }
+    if op=="andand" or op=="oror" {
+        var end=rc_new()
+        rc_expr(e["l"]) rc_bool()
+        e32w(rv_b(op=="andand"?1:0,10,0,8)) rc_j(end)
+        rc_expr(e["r"]) rc_bool() rc_bind(end) return null
+    }
+    if op=="comma" {rc_expr(e["l"]) rc_expr(e["r"]) return null}
+    if op=="cond" {
+        var els=rc_new() var end=rc_new()
+        rc_jump(e["c"],els,False) rc_expr(e["a"]) rc_j(end)
+        rc_bind(els) rc_expr(e["b"]) rc_bind(end) return null
+    }
+    if op=="bin" or op=="cmp" {
+        rc_expr(e["l"]) rc_push() rc_expr(e["r"]) rc_pop(5)
+        var bop=e["bop"] var t=op=="cmp"?e["cty"]:ty
+        var u=t["u"]==True or t["k"]=="ptr"
+        if op=="cmp" {
+            if bop=="==" or bop=="!=" {
+                e32w(rv_r(0,4,10,5,10))
+                if bop=="==" {e32w(rv_i(19,3,10,10,1))} else {rc_bool()}
+            } else {
+                var rev=bop==">" or bop=="<="
+                e32w(rv_r(0,u?3:2,10,rev?10:5,rev?5:10))
+                if bop=="<=" or bop==">=" {e32w(rv_i(19,4,10,10,1))}
+            }
+            return null
+        }
+        var f={"+":0,"-":0,"*":0,"/":u?5:4,"%":u?7:6,"&":7,"|":6,"^":4,"<<":1,">>":5}[bop]
+        if f==null {raise "unsupported RV32 C binary "+bop}
+        var kind=bop=="-" or (bop==">>" and not u)?32:0
+        if ["*","/","%"].contains(bop) {kind=1}
+        e32w(rv_r(kind,f,10,5,10)) rc_norm(ty) return null
+    }
+    if op=="assign" {
+        if ty["k"]=="struct" {
+            rc_addr(e["r"]) rc_push() rc_addr(e["l"]) rc_pop(5) rc_copy(cc_sizeof(ty)) return null
+        }
+        rc_addr(e["l"]) rc_push() rc_expr(e["r"]) rc_pop(5) rc_store(ty) return null
+    }
+    if op=="placeholder" {
+        rc_slot(e["tmp"]) e32w(rv_i(3,2,10,10,0)) rc_load(ty) return null
+    }
+    if op=="opassign" {
+        rc_addr(e["l"]) rc_slot(e["tmp"],5) e32w(rv_s(35,2,5,10,0))
+        rc_expr(e["calc"]) rc_slot(e["tmp"],5) e32w(rv_i(3,2,5,5,0)) rc_store(ty) return null
+    }
+    if op=="incdec" {
+        rc_addr(e["e"]) rc_mov(5,10) rc_load(ty)
+        if e["post"] {rc_mov(28,10)}
+        rc_addi(10,10,e["delta"]) rc_norm(ty) rc_store(ty)
+        if e["post"] {rc_mov(10,28)}
+        return null
+    }
+    if op=="call" {
+        var args=e["args"] var f=e["f"]
+        if len(args)>8 {raise "RV32 C supports up to eight scalar arguments"}
+        if e["ty"]["k"]!="void" {rc_scalar(e["ty"])}
+        for a in args {rc_scalar(a["ty"]) rc_expr(a) rc_push()}
+        var direct=null
+        if f["op"]=="decay" and f["e"]["op"]=="var" and f["e"]["sym"]["k"]=="func" {direct=f["e"]["sym"]["name"]}
+        if direct==null {rc_expr(f) rc_mov(31,10)}
+        var i=len(args)-1 while i>=0 {rc_pop(10+i) i=i-1}
+        if direct==null {e32w(rv_i(103,0,1,31,0))}
+        else {rc_use(direct) rc_j("f:"+direct,1)}
+        rc_norm(ty) return null
+    }
+    raise "unsupported RV32 C expression "+op
+}
+func rc_stmt(s) {
+    var k=s["s"]
+    if k=="empty" {return null}
+    if k=="expr" {rc_expr(s["e"]) return null}
+    if k=="block" {for it in s["items"] {rc_stmt(it)} return null}
+    if k=="if" {
+        var els=rc_new() var end=rc_new()
+        rc_jump(s["c"],els,False) rc_stmt(s["a"]) rc_j(end) rc_bind(els)
+        if s["b"]!=null {rc_stmt(s["b"])} rc_bind(end) return null
+    }
+    if k=="while" or k=="do" or k=="for" {
+        if k=="for" {for it in s["init"] {rc_stmt(it)}}
+        var top=rc_new() var brk=rc_userlabel(s["brk"]) var cont=rc_userlabel(s["cont"])
+        rc_bind(top)
+        if k=="while" {rc_bind(cont)}
+        if k!="do" and s["c"]!=null {rc_jump(s["c"],brk,False)}
+        rc_stmt(s["body"])
+        if k!="while" {rc_bind(cont)}
+        if k=="for" and s["step"]!=null {rc_expr(s["step"])}
+        if k=="do" {rc_jump(s["c"],top,True)} else {rc_j(top)}
+        rc_bind(brk) return null
+    }
+    if k=="return" {if s["e"]!=null {rc_expr(s["e"])} else {e32li(10,0)} rc_j(RC_RET) return null}
+    if k=="jump" {rc_j(rc_userlabel(s["label"])) return null}
+    if k=="label" {rc_bind(rc_userlabel(s["id"])) rc_stmt(s["then"]) return null}
+    if k=="switch" {
+        rc_expr(s["e"])
+        for c in s["cases"] {
+            e32li(5,c[0]) e32w(rv_b(1,10,5,8)) rc_j(rc_userlabel(c[1]))
+        }
+        rc_j(rc_userlabel(s["default"]==null?s["brk"]:s["default"]))
+        rc_stmt(s["body"]) rc_bind(rc_userlabel(s["brk"])) return null
+    }
+    if k=="zero" {
+        rc_addr(s["e"]) e32li(5,s["size"])
+        var top=rc_new() var end=rc_new() rc_bind(top)
+        e32w(rv_b(1,5,0,8)) rc_j(end)
+        e32w(rv_s(35,0,10,0,0)) rc_addi(10,10,1) rc_addi(5,5,-1) rc_j(top) rc_bind(end) return null
+    }
+    raise "unsupported RV32 C statement "+k+" (no inline assembly)"
+}
+func rc_func(f) {
+    RC_FN=f["name"] RC_RET=rc_new()
+    if len(f["params"])>8 {raise "RV32 C function has more than eight parameters"}
+    if f["ty"]["ret"]["k"]!="void" {rc_scalar(f["ty"]["ret"])}
+    var frame=(f["frame"]+3)&(-4) var i=0
+    for p in f["params"] {rc_scalar(p["ty"]) p["off"]=frame frame=frame+4}
+    var size=(frame+8+15)&(-16)
+    if size>32768 {raise "RV32 C frame exceeds 32 KiB"}
+    rc_bind("f:"+RC_FN)
+    rc_addi(2,2,-size)
+    rc_addi(5,2,size-8)
+    e32w(rv_s(35,2,5,8,0)) e32w(rv_s(35,2,5,1,4))
+    rc_mov(8,2)
+    for p in f["params"] {rc_slot(p["off"],5) rc_store(p["ty"],5,10+i) i=i+1}
+    rc_stmt(f["body"]) e32li(10,0)
+    rc_bind(RC_RET)
+    rc_addi(5,8,size-8) e32w(rv_i(3,2,1,5,4)) e32w(rv_i(3,2,8,5,0))
+    rc_addi(2,5,8) e32w(rv_i(103,0,0,1,0))
+}
+func rc_layout() {
+    var all=CC_GORDER+CC_STRS
+    for s in all {
+        if s["extern"]==True and not s["init"] {continue}
+        var align=cc_align(s["ty"])
+        while len(RC_DATA)%align!=0 {RC_DATA.push(0)}
+        s["addr"]=RC_DB+len(RC_DATA)
+        var pair=ac_sym_bytes(s)
+        RC_DS.push([s,pair[1]])
+        for v in pair[0] {RC_DATA.push(v)}
+        if len(RC_DATA)>131072 {raise "RV32 C data exceeds 128 KiB"}
+    }
+    for d in RC_DS {for rel in d[1] {if rel[2]["sym"]["k"]=="func" {rc_use(rel[2]["sym"]["name"])}}}
+}
+func rc_resolve() {
+    for f in RC_F {
+        var target=RC_L[f[1]]
+        if target==null {raise "undefined RV32 C label "+f[1]}
+        xp(f[0],e32j(f[2],target-f[0]))
+    }
+    for p in RC_AF {
+        var v=E32_BASE+RC_L["f:"+p[1]]
+        var lo=v&4095 if lo>=2048 {lo=lo-4096}
+        xp(p[0],rv_u(55,10,(v-lo)>>12)) xp(p[0]+4,rv_i(19,0,10,10,lo))
+    }
+    for d in RC_DS {
+        for rel in d[1] {
+            var sy=rel[2]["sym"] var v=sy["addr"]
+            if sy["k"]=="func" {v=E32_BASE+RC_L["f:"+sy["name"]]}
+            if v==null {raise "unresolved RV32 C initializer "+sy["name"]}
+            v=v+rel[2]["off"]
+            var a=d[0]["addr"]-RC_DB+rel[0] var j=0
+            while j<rel[1] {RC_DATA[a+j]=(v>>(8*j))&255 j=j+1}
+        }
+    }
+}
+func rc_output(inp,output) {
+    var code=X_B
+    while len(RC_DATA)%4!=0 {RC_DATA.push(0)}
+    if len(RC_DATA)==0 {RC_DATA=[0,0,0,0]}
+    if E32_ESP {
+        var alias=E32_BASE-0x700000
+        if E32_BASE<0x40380000 or E32_BASE+len(code)>0x403e0000 or alias+len(code)>RC_DB or E32_STACK>0x3fce0000 or E32_STACK<RC_DB+len(RC_DATA)+4096 {raise "ESP32-C3 code/data/stack SRAM ranges overlap or exceed allowed memory"}
+        X_B=[0xe9,2,2,0] x32(E32_BASE)
+        xbytes([0xee,0,0,0,5,0,0,0,0,255,255,0,0,0,0,0])
+        x32(RC_DB) x32(len(RC_DATA)) xbytes(RC_DATA)
+        x32(E32_BASE) x32(len(code)) xbytes(code)
+        var check=0xef for b in RC_DATA {check=check^b} for b in code {check=check^b}
+        while len(X_B)%16!=15 {X_B.push(0)} X_B.push(check)
+        if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".bin")}
+    } else {
+        if E32_BASE+len(code)+4096>E32_STACK or E32_STACK>RC_DB or RC_DB+len(RC_DATA)>0x100000000 {raise "RV32 C image overlaps stack/data"}
+        var doff=(4096+len(code)+4095)&(-4096)
+        X_B=[127,69,76,70,1,1,1,0,0,0,0,0,0,0,0,0]
+        x32(0x00f30002) x32(1) x32(E32_BASE) x32(52) x32(0) x32(0)
+        x32(0x00200034) x32(2) x32(0)
+        x32(1) x32(4096) x32(E32_BASE) x32(E32_BASE) x32(len(code)) x32(len(code)) x32(5) x32(4096)
+        x32(1) x32(doff) x32(RC_DB) x32(RC_DB) x32(len(RC_DATA)) x32(len(RC_DATA)) x32(6) x32(4096)
+        xpad(4096) xbytes(code) xpad(4096) xbytes(RC_DATA)
+        if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".elf")}
+    }
+    if ca_norm(output)==ca_norm(inp) {raise "input and output paths coincide"}
+    mc_mkdir(ca_parent(output))
+    if not file.publish(output,X_B,False) {raise "cannot write RV32 C image"}
+}
+func rv32c_compile(inp,output,provided=null) {
+    if E32_ESP {
+        if E32_BASE==0x80000000 {E32_BASE=0x40380000}
+        if E32_STACK==0x80010000 {E32_STACK=0x3fcd0000}
+        RC_DB=0x3fca0000
+    } else {RC_DB=E32_BASE+0x40000 if E32_STACK==0x80010000 {E32_STACK=E32_BASE+0x40000}}
+    if E32_BASE<0 or E32_BASE>0xffffffff or E32_BASE%4096!=0 or E32_STACK<=0 or E32_STACK>0xffffffff or E32_STACK%16!=0 {raise "RV32 C requires page-aligned load and aligned stack"}
+    X_B=[] RC_L={} RC_F=[] RC_AF=[] RC_WORK=[] RC_SEEN={} RC_N=0 RC_DATA=[] RC_DS=[]
+    cpp_reset() CPP_BUILTIN=avrc_headers() CPP_DIRS=[]
+    for p in CH_PATHS {CPP_DIRS.push(p)} CPP_DIRS.push(ca_parent(inp))
+    cc_reset(4,4,4)
+    CC_CPP=provided!=null or inp.ends_with(".cpp") or inp.ends_with(".cc")
+    cpp_run("#define __riscv 1\n#define __riscv_xlen 32\n#define __SIZEOF_INT__ 4\n#define __SIZEOF_POINTER__ 4\n#define __SIZEOF_LONG__ 4\n","<prelude>")
+    if E32_ESP {cpp_run("#define CONFIG_IDF_TARGET_ESP32C3 1\n","<target>")}
+    if CC_CPP {cpp_run("#define __cplusplus 201103L\n","<cpp>")}
+    var tokens=[]
+    for tk in cpp_run(CPP_BUILTIN["__libc.c"],"<libc>") {tokens.push(tk)}
+    var source=provided==null?file.read_all(inp):provided
+    if source==null {raise "cannot read "+inp}
+    for tk in cpp_run(source,inp) {tokens.push(tk)}
+    if CPP_MACROS["Arduino_h"]!=null {raise "AVR Arduino.h is not a RV32 board SDK"}
+    if CPP_MACROS["DRAGON_NATIVE_TCP_H"]!=null {for tk in cpp_run(CPP_BUILTIN["native_tcp.c"],"<native TCP>") {tokens.push(tk)}}
+    if CPP_MACROS["DRAGON_MQTT_H"]!=null {for tk in cpp_run(CPP_BUILTIN["mqtt_impl.c"],"<MQTT>") {tokens.push(tk)}}
+    if CPP_MACROS["DRAGON_WS_H"]!=null {for tk in cpp_run(CPP_BUILTIN["ws_impl.c"],"<WebSocket>") {tokens.push(tk)}}
+    if CPP_MACROS["DRAGON_NATIVE_BLE_H"]!=null {for tk in cpp_run(CPP_BUILTIN["native_ble.c"],"<native BLE>") {tokens.push(tk)}}
+    cc_parse(tokens)
+    rc_layout()
+    var main=CC_FUNCS["main"]
+    if main==null or len(main["params"])!=0 {raise "RV32 C requires main(void)"}
+    e32li(2,E32_STACK) e32li(8,0) rc_use("main") rc_j("f:main",1) e32w(e32j(0,0))
+    var i=0 while i<len(RC_WORK) {rc_func(CC_FUNCS[RC_WORK[i]]) i=i+1}
+    rc_resolve() rc_output(inp,output)
+}

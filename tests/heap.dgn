@@ -1,0 +1,21 @@
+func makePair(start) {
+    var n=start
+    return [func(){ n=n+1 return n },func(){ return n }]
+}
+var p=makePair(300)
+var history=[]
+var i=0
+while i<90000 {
+    var temp={"row":[i,str(i),"Aé中🙂B".substring(1,4)]}
+    if i%10000==0 { history.push(temp) gc() }
+    i=i+1
+}
+showln(history.length,history[7].row[1],history[8].row[2])
+showln(p[0](),p[1]())
+var closures=[]
+func capture(items) {
+    for item in items {closures.push(func(){return item})}
+}
+capture([8,7,6])
+gc()
+showln(closures[0](),closures[1](),closures[2]())

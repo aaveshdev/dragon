@@ -1,0 +1,11 @@
+var a=[3,1,2,1]
+var odds=func(x,i){return x%2==1}
+showln(a.any(odds),a.all(odds),a.find(odds),a.unique())
+showln(a.zip(["x","y"]),[[1,2],3,[4]].flat(),[65,66].to_string())
+a.sort_by(func(x){return x%2})
+showln(a)
+var m={"k":1}
+showln(m.remove("k"),m.remove("k"),m)
+showln(a.insert(0,8),a.remove_at(0))
+var custom={"keys":func(){return "custom"}}
+showln(custom.keys())

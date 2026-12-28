@@ -1,0 +1,501 @@
+// A closed integer program needs no heap, VM, system libraries or loader.
+// Prove that every read is an initialized integer. Reject the fast path on
+// uncertain branches, dynamic targets, captures, globals and mixed values.
+// The normal emitter remains available for everything else.
+var S_FN={}
+var S_GLOBAL={}
+var S_ACTIVE=False
+var S_REG={}
+var S_SAVE={}
+var S_PRINT=False
+var S_STRICT=False
+var S_DISABLE=False
+func sint(e,env) {
+    var t=e[0]
+    if t=="Int" {return True}
+    if t=="Var" {return env[e[2]]!=null}
+    if t=="Unary" {return e[2]=="-" and sint(e[3],env)}
+    if t=="Binary" {
+        var op=e[2]
+        if op=="%" {
+            if e[4][0]!="Int" or e[4][2]<=0 {return False}
+        } elif M_FAST[op]==null {return False}
+        return sint(e[3],env) and sint(e[4],env)
+    }
+    if BARE and hwCall(e) and hwRead(e[2][3]) {
+        if e[2][3]=="poke_str" {return sint(e[3][0],env)}
+        for arg in e[3] {if not sint(arg,env) {return False}}
+        return True
+    }
+    if t=="Call" and e[2][0]=="Var" {
+        var fn=e[2][2]
+        if fn=="__int" {return sint(e[3][0],env)}
+        if env[fn]!=null or S_FN[fn]==null or len(e[3])!=len(S_FN[fn][3]) {return False}
+        for a in e[3] {if not sint(a,env) {return False}}
+        return True
+    }
+    return False
+}
+func scond(e,env) {
+    if e[0]=="Bool" {return True}
+    if e[0]=="Binary" and M_CC[e[2]]!=null {return sint(e[3],env) and sint(e[4],env)}
+    return sint(e,env)
+}
+func seffect(e,env,top) {
+    if BARE and hwCall(e) {
+        if e[2][3]=="poke_str" {return sint(e[3][0],env)}
+        for operand in e[3] {if not sint(operand,env) {return False}}
+        return True
+    }
+    if e[0]=="Assign" and e[2][0]=="Var" and sint(e[3],env) {
+        var id=e[2][2]
+        if S_FN[id]!=null or id.starts_with("W_") {return False}
+        if not top and env[id]==null and S_GLOBAL[g_mangle(id)]!=null {return False}
+        env[id]=1 return True
+    }
+    if e[0]=="PostOp" or e[0]=="PreOp" {return e[3][0]=="Var" and env[e[3][2]]!=null}
+    if top and e[0]=="Call" and e[2][0]=="Var" {
+        var nm=e[2][2]
+        if nm!="showln" and nm!="show" or S_FN[nm]!=null or env[nm]!=null {return False}
+        for val in e[3] {
+            if val[0]!="String" and not sint(val,env) {return False}
+        }
+        return True
+    }
+    return False
+}
+func scheck(s,env,top,depth) {
+    var t=s[0]
+    if t=="Block" or t=="Multi" {
+        for item in s[2] {if not scheck(item,env,top,depth) {return False}}
+        return True
+    }
+    if t=="Expr" {return seffect(s[2],env,top)}
+    if t=="Return" {return not top and s[2]!=null and sint(s[2],env)}
+    if t=="IfChain" {
+        for br in s[2] {
+            if br[0]!=null and not scond(br[0],env) {return False}
+            if not scheck(br[1],g_set_copy(env),top,depth) {return False}
+        }
+        return True
+    }
+    if t=="While" {return scond(s[2],env) and scheck(s[3],g_set_copy(env),top,depth+1)}
+    if t=="CFor" {
+        if s[2]!=null and not seffect(s[2],env,top) {return False}
+        if s[3]!=null and not scond(s[3],env) {return False}
+        if s[4]!=null and not seffect(s[4],g_set_copy(env),top) {return False}
+        return scheck(s[5],g_set_copy(env),top,depth+1)
+    }
+    if t=="Break" or t=="Continue" {return depth>0}
+    return False
+}
+func sreturns(s) {
+    if s[0]=="Return" {return True}
+    if s[0]=="Block" and len(s[2])>0 {return sreturns(s[2][len(s[2])-1])}
+    if s[0]!="IfChain" {return False}
+    var hasElse=False
+    for br in s[2] {if not sreturns(br[1]) {return False} if br[0]==null {hasElse=True}}
+    return hasElse
+}
+func svalid(f,lib) {
+    if f[6] or len(f[3])>6 or f[4]!=len(f[3]) {return False}
+    var env={}
+    for arg in f[3] {
+        if arg[0].starts_with("W_") or env[arg[0]]!=null or S_FN[arg[0]]!=null {return False}
+        if lib and cn_ann(arg[1])!="I" {return False}
+        if arg[1]!=null and cn_ann(arg[1])!="I" {return False}
+        env[arg[0]]=1
+    }
+    if lib and CN_SIGS["f:"+f[2]][1]!="I" {return False}
+    var gives=cn_ret_marker(f[5])
+    if gives!=null and cn_ann(gives)!="I" {return False}
+    var body=cn_strip_marker(f[5])
+    return sreturns(body) and scheck(body,env,False,0)
+}
+func scompile(ast,lib) {
+    irspecreset()
+    S_FN={} S_GLOBAL={} S_PRINT=False BOOT_HW=False BOOT_HEAP=False BOOT_HELPERS={}
+    var rest=[] var doubles={} var hasMath=False
+    for item in ast[2] {
+        if item[0]=="FuncDef" {
+            if S_FN[item[2]]!=null {return False}
+            S_FN[item[2]]=item
+        } elif BARE and item[0]=="Import" and item[2]=="hw" and item[3]==null {BOOT_HW=True}
+        elif lib and item[0]=="Import" and item[2]=="math" and item[3]==null {
+            hasMath=True
+        } else {
+            if lib or item[0]=="Import" or item[0]=="ClassDef" {return False}
+            rest.push(item)
+        }
+    }
+    var top=["Block",0,rest]
+    g_collect_top_level_decls(ast,S_GLOBAL)
+    if lib {
+        for key in S_FN.keys() {
+            if CN_SIGS["f:"+key][1]=="F" {
+                var plan=dleaf(S_FN[key],hasMath)
+                if plan==null {return False}
+                doubles[key]=plan S_FN.remove(key)
+            }
+        }
+    }
+    for nm in S_FN.keys() {if not svalid(S_FN[nm],lib) {return False}}
+    if not scheck(top,{},True,0) {return False}
+    X_LIBS=[]
+    S_ACTIVE=True
+    if not lib {
+        msym("entry")
+        if BARE {bareStart()}
+        elif WIN {x("4883ec08") xcall("s:top-level") x("31c94883ec20") wimport("ExitProcess") mi("trap")}
+        else {
+        if not ARM {x("31ed4883e4f0")}
+        xcall("s:top-level")
+        if ARM {aim(0,0) aim(8,93) x32(0xd4000001) mi("trap")}
+        else {x("31ffb83c0000000f050f0b")}
+        }
+        mfn(["s:top-level",[],top,{},null,True])
+    }
+    for name in g_set_keys_sorted(S_FN) {
+        var f=S_FN[name]
+        mfn(["s:"+name,f[3],cn_strip_marker(f[5]),{},null,True])
+        if lib {xexport(name,"s:"+name)}
+    }
+    var pending=0
+    while pending<len(M_QUEUE) {mfn(M_QUEUE[pending]) pending=pending+1}
+    if lib {
+        for leaf in g_set_keys_sorted(doubles) {dleafemit(leaf,doubles[leaf])}
+        // Required by the common generated header. This ABI can't return strings.
+        msym("s:free-string") mi("leaf") xexport("dgn_free_string","s:free-string")
+        xfinish()
+    } else {
+        if BARE {bootHelpers()}
+        if S_PRINT {if ARM {adecimal()} else {sdecimal()}}
+        if WIN or EFI {wfinish()} else {sfinish() if BARE {bareFinish()}}
+    }
+    S_ACTIVE=False
+    return True
+}
+// Save live nonvolatile registers once per function. rax, rcx and rdx are
+// scratch. Non-leaf calls preserve the same bank under the SysV ABI.
+func sregisters() {
+    S_REG={} S_SAVE={}
+    if A32 {return null} // use frame slots, not the AArch64 register bank
+    var avail=[12,13,14,15,3]
+    var n=0
+    for key in g_set_keys_sorted(M_L) {
+        if n==len(avail) {break}
+        var r=avail[n] n=n+1
+        S_REG[key]=r
+        var slot=mslot(1)
+        S_SAVE[key]=slot
+        mmem(137,r,slot) mmem(139,r,M_L[key])
+    }
+}
+func srestore() {
+    for key in S_SAVE.keys() {mmem(139,S_REG[key],S_SAVE[key])}
+}
+func sread(reg) {
+    if ARM {amov(9,A_REG[reg]) return null}
+    if reg>=8 {x("4c89")} else {x("4889")}
+    X_B.push(192+(reg & 7)*8)
+}
+func swrite(reg) {
+    if ARM {amov(A_REG[reg],9) return null}
+    if reg>=8 {x("4989")} else {x("4889")}
+    X_B.push(192+(reg & 7))
+}
+var S_IMM={"+":5,"-":45,"&":37,"|":13,"^":53}
+func sbinary(op,right) {
+    if ARM {
+        if right[0]=="Int" {aim(3,right[2]) abinary(op) return True}
+        if right[0]=="Var" and S_REG[g_mangle(right[2])]!=null {
+            amov(3,A_REG[S_REG[g_mangle(right[2])]]) abinary(op) return True
+        }
+        return False
+    }
+    if right[0]=="Int" and right[2]>=0 and right[2]<=2147483647 {
+        var v=right[2]
+        if S_IMM[op]!=null {X_B.push(72) X_B.push(S_IMM[op]) x32(v) return True}
+        if op=="*" {x("4869c0") x32(v) return True}
+        if op=="<<" or op==">>" {
+            if op=="<<" {x("48c1e0")} else {x("48c1f8")}
+            X_B.push(v & 63) return True
+        }
+        if op=="%" and v>0 {
+            if 0==(v & (v-1)) {
+                // Truncating remainder has the sign of the dividend.
+                x("48994831d04829d04825") x32(v-1) x("4831d04829d0")
+            } else {srem(v)}
+            return True
+        }
+    }
+    if right[0]=="Var" and M_FAST[op]!=null {
+        var reg=S_REG[g_mangle(right[2])]
+        if reg!=null {
+            if reg>=8 {x("4c89")} else {x("4889")}
+            X_B.push(193+(reg & 7)*8)
+            x(M_FAST[op]) return True
+        }
+    }
+    return False
+}
+func soutput(text) {
+    if text=="" {return null}
+    if EFI {fwLiteral(text) return null}
+    if ARM {X_STR["#"+text]=1 aptr(1,"#"+text) aim(2,len(bytes(text))) aprint() return null}
+    x("488d35") X_STR["#"+text]=1 xrel("#"+text)
+    x("ba") x32(len(bytes(text)))
+    if WIN {winWrite()} elif BARE {serialWrite()} else {x("bf01000000b8010000000f05")}
+}
+func scall(name,args) {
+    if S_FN[name]!=null {
+        var a=margs(args) mregisters(a,len(args)) xcall("s:"+name)
+        return null
+    }
+    if name!="show" and name!="showln" {raise "unexpected scalar call"}
+    var sep=""
+    for arg in args {
+        soutput(sep) sep=" "
+        if arg[0]=="String" {soutput(arg[2])}
+        else {mex(arg) S_PRINT=True xcall("s:decimal")}
+    }
+    if name=="showln" {soutput("\n")}
+}
+// Decimal writer, including INT64_MIN. Negation gives the unsigned magnitude.
+// The 32-byte buffer is in the leaf function's SysV red zone.
+func sdecimal() {
+    msym("s:decimal")
+    x("4883ec28488d7424204989c0b90a0000004885c0")
+    var loop=xlabel() var write=xlabel()
+    xj(137,loop) mi("neg")
+    xmark(loop)
+    x("31d248f7f180c23048ffce88164885c0") xj(133,loop)
+    x("4d85c0") xj(137,write) x("48ffcec6062d")
+    xmark(write)
+    x("488d5424204829f2")
+    if WIN {winWrite()} elif EFI {fwPut()} elif BARE {serialWrite()} else {x("bf01000000b8010000000f05")}
+    x("4883c428c3")
+}
+// Static PIE. No PT_INTERP, PT_DYNAMIC, imports, object files or relocations.
+func sfinish() {
+    for key in g_set_keys_sorted(X_STR) {xmark(key) xz(key.substring(1,len(key)))}
+    if BARE and BOOT_HEAP {xpad(4096) xmark("arena")}
+    for fix in X_FIX {
+        var addr=X_SYM[fix[1]]
+        if addr==null {raise "unresolved scalar symbol "+fix[1]}
+        if ARM {afix(fix,addr)} else {xp(fix[0],addr-fix[0]-4)}
+    }
+    xp(0,1179403647) xp(4,65794) xmachine() xp(20,1)
+    xp(24,X_SYM["entry"]) xp(32,64) xp(52,64+56*65536) xp(56,2)
+    xph(0,1,5,0,len(X_B),PAGE)
+    xph(1,1685382481,6,0,0,1)
+}
+
+// Reduce a side-effect-free counted loop to the sum of an arithmetic
+// progression, or compose an affine map by repeated squaring. The counter
+// and accumulator must be distinct and the upper bound loop-invariant.
+// The original loop is retained for out-of-domain modular inputs.
+func sis(e,name) {return e[0]=="Var" and e[2]==name}
+func sbinop(e,op) {return e[0]=="Binary" and e[2]==op}
+func sstep(e,name) {
+    if e[0]=="PostOp" or e[0]=="PreOp" {return sis(e[3],name) and (e[2]=="INC" or e[2]=="++")}
+    if e[0]!="Assign" or not sis(e[2],name) {return False}
+    var rhs=e[3]
+    return sbinop(rhs,"+") and sis(rhs[3],name) and rhs[4][0]=="Int" and rhs[4][2]==1
+}
+func ssmall(e) {return e[0]=="Int" and e[2]>=0 and e[2]<=2147483647}
+// Recognize an index times a nonnegative 31-bit constant, with either
+// operand order. Restrict this to reduction by a contiguous bit mask.
+func sindexCoeff(e,i) {
+    if sis(e,i) {return 1}
+    if not sbinop(e,"*") {return null}
+    if sis(e[3],i) and ssmall(e[4]) {return e[4][2]}
+    if sis(e[4],i) and ssmall(e[3]) {return e[3][2]}
+    return null
+}
+func saffineShape(cond,body,step) {
+    if cond==null or not sbinop(cond,"<") or cond[3][0]!="Var" or body[0]!="Block" {return null}
+    var i=cond[3][2] var limit=cond[4]
+    if limit[0]!="Var" and limit[0]!="Int" or sis(limit,i) {return null}
+    var seq=body[2]
+    if step==null {
+        if len(seq)!=2 or seq[1][0]!="Expr" {return null}
+        step=seq[1][2]
+    } elif len(seq)!=1 {return null}
+    if not sstep(step,i) or seq[0][0]!="Expr" {return null}
+    var update=seq[0][2]
+    if update[0]!="Assign" or update[2][0]!="Var" {return null}
+    var acc=update[2][2] var rhs=update[3]
+    if i==acc or sis(limit,acc) {return null}
+    var masked=sbinop(rhs,"&")
+    var modular=sbinop(rhs,"%") or masked
+    var modulus=0
+    var sum=rhs
+    if modular {
+        if not ssmall(rhs[4]) {return null}
+        modulus=rhs[4][2]
+        if masked {
+            // A contiguous low-bit mask is reduction modulo a power of two.
+            if (modulus & (modulus+1))!=0 {return null}
+            modulus=modulus+1
+        } elif modulus==0 {return null}
+        sum=rhs[3]
+    }
+    if not sbinop(sum,"+") {return null}
+    var lhs=sum[3] var addend=sum[4]
+    var coeff=null
+    if masked {coeff=sindexCoeff(addend,i)}
+    if modular {
+        if not sbinop(lhs,"*") or not sis(lhs[3],acc) or not ssmall(lhs[4]) or not ssmall(addend) and coeff==null {return null}
+    } elif not sis(lhs,acc) or not sis(addend,i) and addend[0]!="Int" {return null}
+    return [i,limit,acc,rhs,modular,lhs,addend,modulus,masked,coeff]
+}
+func saffine(cond,body,step,done) {
+    var shape=saffineShape(cond,body,step)
+    if shape==null {return null}
+    var i=shape[0] var limit=shape[1] var acc=shape[2]
+    var rhs=shape[3] var modular=shape[4] var lhs=shape[5] var addend=shape[6]
+    var slow=xlabel()
+    mex(limit) mi("arg4") mload(g_mangle(i))
+    x("4c39c0") xj(141,done)
+    x("4929c0") // r8 = unsigned trip count up to 2^64-1
+    // Short dynamic masked ranges can run the regular scalar loop instead of
+    // paying the cost of composing multiple transformations.
+    if shape[8] {x("4983f820") xj(134,slow)}
+    if shape[8] and shape[9]!=null {
+        // x' = A*x + B*i + C, i' = i+D in arithmetic modulo 2^64.
+        // Low-bit masking at the end is equivalent to masking every step.
+        // r8 remaining count; r9 x; r10 A; r11 B; rcx C; rdx D.
+        mload(g_mangle(acc)) x("4989c141ba") x32(lhs[4][2])
+        x("41bb") x32(shape[9]) x("31c9ba01000000")
+        var again2=xlabel() var square2=xlabel()
+        xmark(again2) x("41f6c001") xj(132,square2)
+        mload(g_mangle(i)) x("490fafc34d0fafca4901c14901c9")
+        mload(g_mangle(i)) x("4801d0") mstore(g_mangle(i))
+        xmark(square2)
+        // C <- C*(A+1)+B*D; B <- B*(A+1); A <- A*A; D <- 2*D.
+        x("4c89d048ffc0480fafc84c89d8480fafc24801c1")
+        x("4c89d048ffc04c0fafd84d0fafd248d1e249d1e8") xj(133,again2)
+        x("4c89c84825") x32(rhs[4][2])
+    } elif shape[8] {
+        // For a constant addend, low-bit masking permits ordinary wrapping
+        // arithmetic. No division, and no separate counter coefficient.
+        mload(g_mangle(acc)) x("4989c141ba") x32(lhs[4][2])
+        x("41bb") x32(addend[2])
+        var again3=xlabel() var square3=xlabel()
+        xmark(again3) x("41f6c001") xj(132,square3)
+        x("4d0fafca4d01d9")
+        xmark(square3)
+        x("4c89d048ffc04c0fafd84d0fafd249d1e8") xj(133,again3)
+        x("4c89c84825") x32(rhs[4][2])
+    } elif modular {
+        // 0 <= x < m and nonnegative 31-bit constants prove no signed
+        // overflow in the source step or in the composed coefficients.
+        mload(g_mangle(acc)) x("b9") x32(shape[7])
+        x("4839c8") xj(131,slow)
+        x("4989c141ba") x32(lhs[4][2]) x("41bb") x32(addend[2])
+        var again=xlabel() var square=xlabel()
+        xmark(again) x("41f6c001") xj(132,square)
+        // r9 = (r9*r10+r11) % rcx
+        x("4c89c8490fafc24c01d831d248f7f14989d1")
+        xmark(square)
+        // r11 = (r11*r10+r11) % rcx, r10 = r10*r10 % rcx
+        x("4c89d8490fafc24c01d831d248f7f14989d3")
+        x("4c89d0490fafc231d248f7f14989d249d1e8") xj(133,again)
+        x("4c89c8")
+    } else {
+        if sis(addend,i) {
+            // n*i + n*(n-1)/2. Divide the 128-bit product before truncation.
+            x("490fafc04989c14c89c0498d50ff48f7e2480facd0014c01c8")
+        } else {mex(addend) x("490fafc0")}
+        x("4989c1") mload(g_mangle(acc)) x("4c01c8")
+    }
+    mstore(g_mangle(acc)) mex(limit) mstore(g_mangle(i))
+    xjmp(done) xmark(slow)
+}
+
+// Mixed programs can still call integer-only functions. Remove any
+// candidate whose callee did not pass the same proof, until stable.
+func sspecialize(ast,lib) {
+    S_FN={} S_GLOBAL={}
+    if S_DISABLE and not (A32 and M_PAR) {return null}
+    g_collect_top_level_decls(ast,S_GLOBAL)
+    for st in ast[2] {
+        if st[0]=="FuncDef" and M_FUN[g_mangle(st[2])]!=null {S_FN[st[2]]=st}
+    }
+    var changed=True
+    while changed {
+        changed=False
+        for name in S_FN.keys() {
+            if not svalid(S_FN[name],lib) {S_FN.remove(name) changed=True}
+        }
+    }
+    S_ACTIVE=True
+    for id in g_set_keys_sorted(S_FN) {
+        var f=S_FN[id]
+        mfn(["s:"+id,f[3],cn_strip_marker(f[5]),{},null,True])
+    }
+    S_ACTIVE=False
+}
+// Preserve the original argument registers on a guard miss, then run
+// the ordinary tagged function body. Full-width boxes follow that path.
+func sguard(count) {
+    var slow=xlabel()
+    var saved=M_TOP
+    var arg=mslot(count)
+    if RV {rvli(6,count) rvcmp(11,6)} elif ARM {x32(0xf100003f+(count<<10))} else {x("4881fe") x32(count)} xj(133,slow)
+    var i=0
+    while i<count {
+        if RV {rvld(3,5,10,i*8) rvop("testOdd")} elif ARM {amemoff(True,9,0,i*8) x32(0xf240013f)} else {x("488b87") x32(i*8) x("a801")}
+        xj(132,slow)
+        if RV {x32(rv_i(19,5,5,5,1025))} elif ARM {x32(0x9341fd29)} else {x("48d1f8")} mput(arg+i*8) i=i+1
+    }
+    mregisters(arg,count)
+    xcall("s:"+M_HINT.substring(2,len(M_HINT)))
+    mone("integer") mi("return")
+    xmark(slow)
+    M_TOP=saved
+}
+
+// A counted integer loop does not need to materialize an intermediate
+// Boolean. With a local integer on the left we can also avoid its spill.
+func scompare(e,exitLabel) {
+    if not S_ACTIVE or e[0]!="Binary" or M_CC[e[2]]==null or e[3][0]!="Var" {return False}
+    var rhs=e[4]
+    if rhs[0]!="Var" and rhs[0]!="Int" {return False}
+    var r=null if rhs[0]=="Var" {r=S_REG[g_mangle(rhs[2])]}
+    if r!=null {
+        mex(e[3])
+        if ARM {acmp(A_REG[r])}
+        else {
+            if r>=8 {x("4c39")} else {x("4839")}
+            X_B.push(192+(r & 7)*8)
+        }
+    } else {
+        mex(rhs) mi("arg3") mex(e[3])
+        if ARM {acmp(3)} else {x("4839c8")}
+    }
+    if ARM {acond(A_TEST[e[2]] ^ 1,exitLabel)}
+    else {xj((M_CC[e[2]]-16) ^ 1,exitLabel)}
+    return True
+}
+
+// Signed remainder by a positive non-power-of-two 31-bit constant.
+// m = ceil(2^(63+s)/d), s=ceil(log2 d). The reciprocal error times
+// |x| / 2^(63+s) is strictly below 1/d. Negative exact multiples
+// round one quotient lower, corrected by subtracting the sign mask.
+func srem(d) {
+    var s=0
+    while ((1<<s)<d) {s=s+1}
+    var q=0 var r=1 var bits=63+s
+    while bits>0 {
+        q=q<<1 r=r<<1
+        if r>=d {r=r-d q=q+1}
+        bits=bits-1
+    }
+    // rcx holds x. Multiply by m-2^64, then add x to the high half.
+    x("4889c148b8") x64(q+1)
+    x("48f7e94801ca48c1fa") X_B.push(s-1)
+    x("4889c848c1f83f4829c24869d2") x32(d)
+    x("4889c84829d0")
+}

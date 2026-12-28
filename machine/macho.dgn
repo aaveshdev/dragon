@@ -1,0 +1,142 @@
+// Mach-O MH_OBJECT and Darwin ar. Resolve all local code branches now.
+// Page references and external branches remain for the Apple host link.
+var DARWIN_OS=2
+var DARWIN_MIN=0x100000
+func darwinCall(name) {
+    if name=="__errno_location" {name="__error"}
+    // jumps come from _setjmp, which saves no signal mask, so longjmp must not restore one
+    if name=="longjmp" {name="_longjmp"}
+    if name=="readdir" and not ARM {name="readdir$INODE64"}
+    if name=="opendir" and not ARM {name="opendir$INODE64"}
+    if name=="getrandom" or name=="fork" and PLATFORM=="ios" {raise "unavailable Apple import "+name}
+    var va=-1
+    if ARM {
+        if name=="curl_easy_setopt" or name=="curl_easy_getinfo" {va=2}
+        if name=="printf" {va=1}
+        elif name=="dprintf" {va=2}
+        elif name=="snprintf" {va=3}
+        elif name=="printDouble" {name="snprintf" va=9 x32(0x9e660009)}
+        if va>=0 {adisplace(31,31,-16) amemoff(False,va,31,0)}
+    }
+    var key="!"+name X_EXT[key]=1
+    X_FIX.push([len(X_B),key,"import"])
+    if ARM {
+        x32(0x94000000) amov(9,0)
+        if va>=0 {adisplace(31,31,16)}
+    } else {
+        X_FIX.pop() X_B.push(232) X_FIX.push([len(X_B),key,"import"]) x32(0)
+    }
+}
+func machsec(at,s,seg,start,end,align,flag) {
+    wname(at,s) wname(at+16,seg)
+    xp(at+32,start-X_PC) xp(at+40,end-start)
+    xp(at+48,start) xp(at+52,align) xp(at+64,flag)
+}
+func machsym(strings,name,flags,addr) {
+    x32(len(strings)) x32(flags) x64(addr)
+    for b in bytes(name) {strings.push(b)}
+    strings.push(0)
+}
+func machrel(at,index,info) {
+    x32(at-X_PC) x32(index+(info<<24))
+}
+func machfinish() {
+    xpad(16)
+    var ro=len(X_B)
+    if X_CASE {xcasetable("upper") xcasetable("lower")}
+    for key in g_set_keys_sorted(X_STR) {
+        xpad(8) xmark(key) if key[0]=="$" {x64(4)}
+        xz(key.substring(1,len(key)))
+    }
+    x64(0) xpad(16)
+    var data=len(X_B)
+    xmark("globals")
+    var i=0
+    while i<X_RW {
+        xmark("g"+str(i))
+        if M_G["raw_v_W_mutex"]==i {x64(0x32aaaba7)} else {x64(0)}
+        i=i+8
+    }
+    xmark("endglobals") x64(0)
+    var end=len(X_B)
+    var refs={} var rels=[] var locals=[]
+    for f in X_FIX {
+        var sym=f[1]
+        var v=X_SYM[sym]
+        if X_EXT[sym]!=null {rels.push(f)}
+        elif v==null {raise "missing Mach-O symbol "+sym}
+        elif ARM and (f[2]=="branch" or f[2]=="near") {afix(f,v)}
+        elif not ARM and v<ro {xp(f[0],v-f[0]-4)}
+        else {
+            if refs[sym]==null {refs[sym]=len(locals) locals.push(sym)}
+            rels.push(f)
+        }
+    }
+    var pub={}
+    for ep in X_EXP {pub["_"+ep[0]]=X_SYM[ep[1]]}
+    var exports=g_set_keys_sorted(pub)
+    var ext=g_set_keys_sorted(X_EXT)
+    i=len(exports)+len(locals)
+    for imp in ext {refs[imp]=i i=i+1}
+    if i>=16777216 {raise "too many Mach-O symbols"}
+    i=len(rels)
+    while i>0 {
+        i=i-1
+        var item=rels[i] var at=item[0] var id=refs[item[1]]
+        if X_EXT[item[1]]!=null {machrel(at,id,0x2d)}
+        elif ARM {machrel(at+4,id,0x4c) machrel(at,id,0x3d)}
+        else {machrel(at,id,0x1d)}
+    }
+    var symbols=len(X_B)
+    var strings=[0]
+    i=0
+    for label in locals {
+        var offset=X_SYM[label] var section=1
+        if offset>=data {section=3} elif offset>=ro {section=2}
+        machsym(strings,"l_dgn_"+str(i),14+section*256,offset-X_PC) i=i+1
+    }
+    for nm in exports {machsym(strings,nm,0x10f,pub[nm]-X_PC)}
+    for extname in ext {machsym(strings,"_"+extname.substring(1,len(extname)),1,0)}
+    var st=len(X_B) xbytes(strings) xpad(8)
+    xp(0,0xfeedfacf)
+    if ARM {xp(4,0x100000c)} else {xp(4,0x1000007) xp(8,3)}
+    xp(12,1) xp(16,4) xp(20,440)
+    xp(32,25) xp(36,312) xp(64,end-X_PC) xp(72,X_PC) xp(80,end-X_PC)
+    xp(88,7) xp(92,7) xp(96,3)
+    machsec(104,"__text","__TEXT",X_PC,ro,4,0x80000400)
+    if symbols!=end {xp(160,end) xp(164,(symbols-end)/8)}
+    machsec(184,"__const","__TEXT",ro,data,4,0)
+    machsec(264,"__data","__DATA",data,end,4,0)
+    xp(344,50) xp(348,24) xp(352,DARWIN_OS) xp(356,DARWIN_MIN)
+    xp(368,2) xp(372,24) xp(376,symbols) xp(380,(st-symbols)/16)
+    xp(384,st) xp(388,len(X_B)-st)
+    xp(392,11) xp(396,80) xp(404,len(locals))
+    xp(408,len(locals)) xp(412,len(exports))
+    xp(416,len(locals)+len(exports)) xp(420,len(ext))
+    macharchive(exports)
+}
+func arfield(s,n) {
+    if len(s)>n {raise "archive field exceeds size limit"}
+    xbytes(bytes(s))
+    var i=len(s) while i<n {X_B.push(32) i=i+1}
+}
+func arheader(name,size) {
+    arfield("#1/12",16) arfield("0",12) arfield("0",6) arfield("0",6)
+    arfield("100644",8) arfield(str(size+12),10) X_B.push(96) X_B.push(10)
+    xbytes(bytes(name)) wz(12-len(name))
+}
+func macharchive(exports) {
+    var obj=X_B X_B=[]
+    xbytes(bytes("!<arch>\n"))
+    var total=0
+    for nm in exports {total=total+len(bytes(nm))+1}
+    var payload=8+len(exports)*8+((total+7) & -8)
+    arheader("__.SYMDEF",payload)
+    x32(len(exports)*8)
+    var pos=0
+    for exp in exports {x32(pos) x32(80+payload) pos=pos+len(bytes(exp))+1}
+    x32(total)
+    for key in exports {xz(key)}
+    xpad(8)
+    arheader("dragon.o",len(obj)) xbytes(obj)
+}

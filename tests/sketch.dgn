@@ -1,0 +1,3 @@
+import "package:dragon_sketch" as *
+showln(sketchParse(sketchEncode([],300,150)).width)
+showln(sketchPngBase64([[[1,1],[55,27]]],64,32,64,2))

@@ -1,0 +1,11 @@
+{
+  "name": "components",
+  "package": "com.example.components",
+  "platforms": ["android", "ios", "windows", "linux"],
+  "runtime": "app",
+  "version": "1.0.0",
+  "build": 1,
+  "main": "lib/main.dgn",
+  "androidDir": "android",
+  "abis": ["arm64-v8a", "armeabi-v7a", "x86_64"]
+}

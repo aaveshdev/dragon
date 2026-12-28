@@ -1,0 +1,22 @@
+func f(x) {return x+1}
+var a=5
+if (a&1)==1 { showln("odd") }
+while (a)>3 { a=a-1 }
+showln(a)
+(showln)("stmt-call")
+(a+1)
+showln((f)(2))
+var r = f
+(r)(1)
+for (var i=0;(i)<2;i=i+1) { showln(i) }
+if (a) { showln("t") }
+if ((a)) { showln("tt") } elif (a)==0 { showln("z") } else { showln("e") }
+var n=0
+do { n=n+1 } while (n)<3
+showln(n)
+switch (a)+0 { case 3: showln("three") default: showln("other") }
+if (a>1 and (a)<9) { showln("both") }
+var xs=[3,1,2]
+(xs).sort()
+showln(xs)
+showln((a+1)*(a-1))

@@ -1,0 +1,20 @@
+{
+  "lockVersion": 1,
+  "registry": "https://github.com/aaveshdev/dragon-packages",
+  "packages": {
+    "dragon_server": {
+      "version": "0.1.0",
+      "commit": "e956b8a570ef5f521c4154c72001e71115ec1916",
+      "tree": "5cfee6d85dae774d891b9babb83b86d57b1849c1",
+      "dependencies": {
+        "dragon_wire": "^0.1.0"
+      }
+    },
+    "dragon_wire": {
+      "version": "0.1.0",
+      "commit": "960e433e680c289a0e9b9c3b9172bc4fac305a23",
+      "tree": "b3cec12563531f622a3c920703e6a85fc0180059",
+      "dependencies": {}
+    }
+  }
+}

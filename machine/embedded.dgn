@@ -1,0 +1,3 @@
+// Placeholder. "dragon --rebuild" replaces this file's text with a generated mc_embedded that
+// holds the runtime sources, so an installed compiler works without the machine folder.
+func mc_embedded(name) {return null}

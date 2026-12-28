@@ -1,0 +1,26 @@
+// A library for a web page. Build it with
+//   dragon -c words.dgn --lib --target wasm32 -o words
+// then open index.html from a web server, for example `python3 -m http.server`.
+func count(text: str) -> int {
+    var n = 0
+    for word in text.split(" ") { if word.trim() != "" { n++ } }
+    return n
+}
+
+func longest(text: str) -> str {
+    var best = ""
+    for word in text.split(" ") { if len(word) > len(best) { best = word } }
+    return best
+}
+
+func primes(limit: int) -> int {
+    var marks = fill_list(limit + 1, 0)
+    var found: int = 0
+    for (var i: int = 2; i <= limit; i++) {
+        if marks[i] == 0 {
+            found++
+            for (var j: int = i + i; j <= limit; j = j + i) { marks[j] = 1 }
+        }
+    }
+    return found
+}

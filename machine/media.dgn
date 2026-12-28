@@ -1,0 +1,1815 @@
+// Images, audio, fonts and PDF for the targets that do not ship gdk-pixbuf, libsndfile,
+// FreeType or Cairo (Apple, Android and Windows). Linux keeps those libraries.
+//
+// Images: PNG, JPEG (baseline and progressive), BMP, GIF, and WebP (webp.dgn).
+// Audio: WAV, FLAC, MP3 (mp3.dgn) and Ogg Vorbis (vorbis.dgn). Fonts: TrueType and OpenType. Every read of file data is
+// bounds checked. Uses inflate from portable.dgn.
+
+// Little helpers
+func pxByte(p,size,i) {if i<0 or i>=size {return 0} return octet(p+i)}
+func pxBe16(p,size,i) {return (pxByte(p,size,i)<<8) | pxByte(p,size,i+1)}
+func pxBe32(p,size,i) {return (pxBe16(p,size,i)<<16) | pxBe16(p,size,i+2)}
+func pxLe16(p,size,i) {return pxByte(p,size,i) | (pxByte(p,size,i+1)<<8)}
+func pxLe32(p,size,i) {return pxLe16(p,size,i) | (pxLe16(p,size,i+2)<<16)}
+func pxSigned16(v) {if v>=32768 {return v-65536} return v}
+func pxTag(p,size,i,name) {return i>=0 and i+4<=size and C_memcmp(p+i,name,4)==0}
+func pxAbs(x) {if x<0 {return 0-x} return x}
+func pxClamp(x) {if x<0 {return 0} if x>255 {return 255} return x}
+
+// Images
+// A picture is 0 width, 8 height, 16 has alpha, 24 RGBA bytes.
+func pxPicture(w,h) {
+    if w<1 or h<1 or w>30000 or h>30000 or w*h>40000000 {return 0}
+    var img=C_calloc(4,8)
+    store(img,w) store(img+8,h) store(img+24,C_calloc(w*h,4))
+    return img
+}
+func pxDrop(img) {
+    if img!=0 {C_free(load(img+24)) C_free(img)}
+    return 0
+}
+func pxPixel(img,at,r,g,b,a) {
+    var q=load(img+24)+at*4
+    poke(q,r) poke(q+1,g) poke(q+2,b) poke(q+3,a)
+    return 0
+}
+
+// PNG. The decode state is 0 width, 8 height, 16 depth, 24 colour type, 32 palette,
+// 40 palette entries, 48 transparency chunk, 56 its length, 64 interlaced.
+func pxPaeth(a,b,c) {
+    var p=a+b-c
+    var pa=pxAbs(p-a) var pb=pxAbs(p-b) var pc=pxAbs(p-c)
+    if pa<=pb and pa<=pc {return a}
+    if pb<=pc {return b}
+    return c
+}
+func pxUnfilter(src,row,rows,step) {
+    var y=0
+    while y<rows {
+        var line=src+y*(row+1)
+        var t=octet(line) var p=line+1 var i=0
+        if t>4 {return 0}
+        while i<row {
+            var a=0 var b=0 var c=0
+            if i>=step {a=octet(p+i-step)}
+            if y>0 {
+                b=octet(p+i-row-1)
+                if i>=step {c=octet(p+i-row-1-step)}
+            }
+            var add0=0
+            if t==1 {add0=a}
+            elif t==2 {add0=b}
+            elif t==3 {add0=(a+b)>>1}
+            elif t==4 {add0=pxPaeth(a,b,c)}
+            poke(p+i,octet(p+i)+add0)
+            i=i+1
+        }
+        y=y+1
+    }
+    return 1
+}
+func pxChannels(colour) {
+    if colour==2 {return 3}
+    if colour==4 {return 2}
+    if colour==6 {return 4}
+    return 1
+}
+func pxSample(line,index0,depth) {
+    if depth==8 {return octet(line+index0)}
+    if depth==16 {return (octet(line+index0*2)<<8) | octet(line+index0*2+1)}
+    var bit=index0*depth
+    return (octet(line+(bit>>3))>>(8-depth-(bit & 7))) & ((1<<depth)-1)
+}
+func pxToByte(v,depth) {
+    if depth==8 {return v}
+    if depth==16 {return v>>8}
+    return v*255/((1<<depth)-1)
+}
+func pxPngPixel(s,img,line,x,at) {
+    var depth=load(s+16) var colour=load(s+24) var trns=load(s+48) var tlen=load(s+56)
+    var first=x*pxChannels(colour)
+    var v=pxSample(line,first,depth)
+    var a=255
+    if colour==3 {
+        if v>=load(s+40) {pxPixel(img,at,0,0,0,255) return 0}
+        var e=load(s+32)+v*3
+        if v<tlen {a=octet(trns+v)}
+        pxPixel(img,at,octet(e),octet(e+1),octet(e+2),a)
+    } elif colour==0 or colour==4 {
+        var g=pxToByte(v,depth)
+        if colour==4 {a=pxToByte(pxSample(line,first+1,depth),depth)}
+        elif tlen>=2 {if v==pxBe16(trns,tlen,0) {a=0}}
+        pxPixel(img,at,g,g,g,a)
+    } else {
+        var g=pxSample(line,first+1,depth) var b=pxSample(line,first+2,depth)
+        if colour==6 {a=pxToByte(pxSample(line,first+3,depth),depth)}
+        elif tlen>=6 {if v==pxBe16(trns,tlen,0) and g==pxBe16(trns,tlen,2) and b==pxBe16(trns,tlen,4) {a=0}}
+        pxPixel(img,at,pxToByte(v,depth),pxToByte(g,depth),pxToByte(b,depth),a)
+    }
+    return 0
+}
+// Adam7 passes: column start, column step, row start, row step.
+func pxPass(pass,which) {
+    if pass==1 {if which==1 or which==3 {return 8} return 0}
+    if pass==2 {if which==0 {return 4} if which==2 {return 0} return 8}
+    if pass==3 {if which==0 {return 0} if which==1 {return 4} if which==2 {return 4} return 8}
+    if pass==4 {if which==0 {return 2} if which==2 {return 0} return 4}
+    if pass==5 {if which==0 {return 0} if which==1 {return 2} if which==2 {return 2} return 4}
+    if pass==6 {if which==0 {return 1} if which==2 {return 0} return 2}
+    if which==0 {return 0} if which==1 {return 1} if which==2 {return 1} return 2
+}
+func pxPngRows(s,img,data,size) {
+    var w=load(s) var h=load(s+8) var bits=load(s+16)*pxChannels(load(s+24))
+    var pos=0 var pass=0 var last=0
+    if load(s+64) {pass=1 last=7}
+    var step=(bits+7)>>3
+    while pass<=last {
+        var x0=0 var dx=1 var y0=0 var dy=1
+        if pass>0 {x0=pxPass(pass,0) dx=pxPass(pass,1) y0=pxPass(pass,2) dy=pxPass(pass,3)}
+        var pw=(w-x0+dx-1)/dx var ph=(h-y0+dy-1)/dy
+        if pw>0 and ph>0 {
+            var row=(pw*bits+7)>>3
+            if pos+ph*(row+1)>size {return 0}
+            if not pxUnfilter(data+pos,row,ph,step) {return 0}
+            var y=0
+            while y<ph {
+                var line=data+pos+y*(row+1)+1 var x=0
+                while x<pw {pxPngPixel(s,img,line,x,(y0+y*dy)*w+x0+x*dx) x=x+1}
+                y=y+1
+            }
+            pos=pos+ph*(row+1)
+        }
+        pass=pass+1
+    }
+    return 1
+}
+func pxPng(p,size) {
+    if size<33 or not pxTag(p,size,12,"IHDR") {return 0}
+    var s=C_calloc(9,8)
+    var w=pxBe32(p,size,16) var h=pxBe32(p,size,20) var depth=pxByte(p,size,24) var colour=pxByte(p,size,25)
+    store(s,w) store(s+8,h) store(s+16,depth) store(s+24,colour) store(s+64,pxByte(p,size,28)==1)
+    var good=depth==8 or (depth==16 and colour!=3) or ((depth==1 or depth==2 or depth==4) and (colour==0 or colour==3))
+    if not good or (colour!=0 and colour!=2 and colour!=3 and colour!=4 and colour!=6) {C_free(s) return 0}
+    var img=pxPicture(w,h)
+    if img==0 {C_free(s) return 0}
+    var idat=C_calloc(1,size) var used=0 var at=8
+    while at+8<=size {
+        var len0=pxBe32(p,size,at)
+        if len0>size-at-8 {break}
+        if pxTag(p,size,at+4,"IDAT") {C_memcpy(idat+used,p+at+8,len0) used=used+len0}
+        elif pxTag(p,size,at+4,"PLTE") {store(s+32,p+at+8) store(s+40,len0/3)}
+        elif pxTag(p,size,at+4,"tRNS") {
+            store(s+48,p+at+8) store(s+56,len0)
+            store(img+16,1)
+        } elif pxTag(p,size,at+4,"IEND") {break}
+        at=at+12+len0
+    }
+    if colour==4 or colour==6 {store(img+16,1)}
+    var total=((w*depth*pxChannels(colour)+7)>>3)*h+h*2+64
+    if load(s+64) {total=total*2+w*16}
+    var data=C_calloc(1,total) var cap=C_calloc(1,8)
+    store(cap,total)
+    var ok=used>0 and (colour!=3 or load(s+40)>0) and pxUncompress(data,cap,idat,used)==0
+    if ok {ok=pxPngRows(s,img,data,load(cap))}
+    C_free(data) C_free(cap) C_free(idat) C_free(s)
+    if not ok {return pxDrop(img)}
+    return img
+}
+
+// BMP, uncompressed or with the usual 32-bit masks.
+func pxBmp(p,size) {
+    if size<54 {return 0}
+    var start=pxLe32(p,size,10) var header=pxLe32(p,size,14)
+    var w=pxLe32(p,size,18) var h=pxLe32(p,size,22) var bits=pxLe16(p,size,28) var packing=pxLe32(p,size,30)
+    var flip=1
+    if h>=2147483648 {h=4294967296-h flip=0}
+    if header<40 or (packing!=0 and not (packing==3 and bits==32)) {return 0}
+    if bits!=8 and bits!=24 and bits!=32 {return 0}
+    var row=((w*bits+31)/32)*4
+    var img=pxPicture(w,h)
+    if img==0 {return 0}
+    if start+row*h>size {return pxDrop(img)}
+    var y=0
+    while y<h {
+        var line=y
+        if flip {line=h-1-y}
+        var q=p+start+line*row var x=0
+        while x<w {
+            if bits==8 {
+                var e=14+header+octet(q+x)*4
+                pxPixel(img,y*w+x,pxByte(p,size,e+2),pxByte(p,size,e+1),pxByte(p,size,e),255)
+            } else {
+                var c=q+x*(bits>>3)
+                pxPixel(img,y*w+x,octet(c+2),octet(c+1),octet(c),255)
+            }
+            x=x+1
+        }
+        y=y+1
+    }
+    return img
+}
+
+// GIF: the first frame. s: 0 data, 8 size, 16 position, 24 bits, 32 bit count,
+// 40 bytes left in the current block.
+func pxGifCode(s,width) {
+    var p=load(s) var size=load(s+8)
+    while load(s+32)<width {
+        if load(s+40)==0 {
+            var n=pxByte(p,size,load(s+16))
+            store(s+16,load(s+16)+1) store(s+40,n)
+            if n==0 {return -1}
+        }
+        store(s+24,load(s+24) | (pxByte(p,size,load(s+16))<<load(s+32)))
+        store(s+16,load(s+16)+1) store(s+40,load(s+40)-1) store(s+32,load(s+32)+8)
+    }
+    var code=load(s+24) & ((1<<width)-1)
+    store(s+24,load(s+24)>>width) store(s+32,load(s+32)-width)
+    return code
+}
+func pxGifLzw(s,minimum,out,count) {
+    if minimum<2 or minimum>8 {return 0}
+    var prefix=C_calloc(4096,8) var suffix=C_calloc(4096,1) var stack=C_calloc(4097,1)
+    var clear=1<<minimum var next=clear+2 var width=minimum+1 var previous=-1 var first=0 var n=0
+    while n<count {
+        var code=pxGifCode(s,width)
+        if code<0 or code==clear+1 or code>next {break}
+        if code==clear {next=clear+2 width=minimum+1 previous=-1 continue}
+        if previous<0 {
+            if code>=clear {break}
+            poke(out+n,code) n=n+1 previous=code first=code
+            continue
+        }
+        var cur=code var top=0
+        if code==next {poke(stack,first) top=1 cur=previous}
+        while cur>=clear and top<4096 {poke(stack+top,octet(suffix+cur)) top=top+1 cur=load(prefix+cur*8)}
+        first=cur
+        poke(stack+top,cur) top=top+1
+        while top>0 and n<count {top=top-1 poke(out+n,octet(stack+top)) n=n+1}
+        if next<4096 {
+            store(prefix+next*8,previous) poke(suffix+next,first)
+            next=next+1
+            if next==(1<<width) and width<12 {width=width+1}
+        }
+        previous=code
+    }
+    C_free(prefix) C_free(suffix) C_free(stack)
+    return n==count
+}
+// Walks a GIF. With upto below zero it only counts the frames; otherwise it returns
+// the canvas after showing frame upto, and stores that frame's duration in info.
+func pxGifWalk(p,size,upto,info) {
+    if size<13 {return 0}
+    var sw=pxLe16(p,size,6) var sh=pxLe16(p,size,8) var flags=pxByte(p,size,10)
+    var at=13 var global=0 var clear=-1 var delay=0 var dispose=0
+    var n=0 var canvas=0 var saved=0 var previous=0
+    var ox=0 var oy=0 var ow=0 var oh=0
+    if flags & 128 {global=at at=at+(3<<((flags & 7)+1))}
+    if upto>=0 {
+        canvas=pxPicture(sw,sh)
+        if canvas==0 {return 0}
+    }
+    while at<size {
+        var kind0=pxByte(p,size,at) at=at+1
+        if kind0==33 {
+            var label=pxByte(p,size,at) at=at+1
+            if label==249 {
+                var packed=pxByte(p,size,at+1)
+                dispose=(packed>>2) & 7
+                delay=pxLe16(p,size,at+2)*10
+                if packed & 1 {clear=pxByte(p,size,at+4)}
+            }
+            while pxByte(p,size,at)!=0 {at=at+pxByte(p,size,at)+1}
+            at=at+1
+        } elif kind0==44 {
+            var left=pxLe16(p,size,at) var top=pxLe16(p,size,at+2)
+            var w=pxLe16(p,size,at+4) var h=pxLe16(p,size,at+6) var local=pxByte(p,size,at+8)
+            at=at+9
+            var table=global
+            if local & 128 {table=at at=at+(3<<((local & 7)+1))}
+            if upto<0 {
+                at=at+1
+                while pxByte(p,size,at)!=0 {at=at+pxByte(p,size,at)+1}
+                at=at+1
+                n=n+1
+                continue
+            }
+            if table==0 or w<1 or h<1 or w*h>40000000 {break}
+            // Undo the previous frame the way it asked to be.
+            if previous==2 {pxEraseRect(canvas,ox,oy,ow,oh)}
+            elif previous==3 and saved!=0 {C_memcpy(load(canvas+24),saved,sw*sh*4)}
+            if dispose==3 {
+                if saved==0 {saved=C_malloc(sw*sh*4)}
+                C_memcpy(saved,load(canvas+24),sw*sh*4)
+            }
+            var s=C_calloc(6,8) var out=C_calloc(w,h)
+            store(s,p) store(s+8,size) store(s+16,at+1)
+            var ok=pxGifLzw(s,pxByte(p,size,at),out,w*h)
+            var row=0 var y=0 var pass=0 var step=1
+            if local & 64 {step=8}
+            while row<h and ok {
+                var x=0
+                while x<w {
+                    var c=octet(out+row*w+x)
+                    if left+x<sw and top+y<sh and c!=clear {
+                        var e=table+c*3
+                        pxPixel(canvas,(top+y)*sw+left+x,pxByte(p,size,e),pxByte(p,size,e+1),pxByte(p,size,e+2),255)
+                    }
+                    x=x+1
+                }
+                row=row+1 y=y+step
+                while (local & 64) and y>=h and pass<3 {
+                    pass=pass+1
+                    if pass==1 {y=4 step=8} elif pass==2 {y=2 step=4} else {y=1 step=2}
+                }
+            }
+            C_free(s) C_free(out)
+            if not ok {break}
+            if clear>=0 {store(canvas+16,1)}
+            if n==upto {
+                if info!=0 {store(info,delay)}
+                C_free(saved)
+                return canvas
+            }
+            previous=dispose ox=left oy=top ow=w oh=h
+            clear=-1 delay=0 dispose=0
+            n=n+1
+            at=at+1
+            while pxByte(p,size,at)!=0 {at=at+pxByte(p,size,at)+1}
+            at=at+1
+        } else {break}
+    }
+    C_free(saved)
+    if upto<0 {return n}
+    return pxDrop(canvas)
+}
+func pxGif(p,size) {return pxGifWalk(p,size,0,0)}
+
+// JPEG. The decoder state j:
+//   0 data, 8 size, 16 position, 24 bit buffer, 32 bit count, 40 pending marker,
+//   48 width, 56 height, 64 components, 72 restart interval, 80 progressive,
+//   88 end-of-band run, 96 spectral start, 104 end, 112 high bit, 120 low bit,
+//   128 quantiser tables, 136 DC tables, 144 AC tables, 152 component records,
+//   160 cosine table, 168 largest h factor, 176 largest v factor, 184 Adobe transform + 1,
+//   192 zigzag order.
+// A component is 0 id, 8 h, 16 v, 24 quantiser, 32 blocks across, 40 blocks down,
+// 48 coefficients, 56 previous DC, 64 DC table, 72 AC table, 80 width, 88 height.
+func pxJByte(j) {
+    var p=load(j+16)
+    if p>=load(j+8) {store(j+40,217) return 0}
+    store(j+16,p+1)
+    return octet(load(j)+p)
+}
+func pxJBit(j) {
+    if load(j+32)==0 {
+        var c=0
+        if load(j+40)==0 {
+            c=pxJByte(j)
+            if c==255 {
+                var m=pxJByte(j)
+                while m==255 {m=pxJByte(j)}
+                if m!=0 {store(j+40,m) c=0}
+            }
+        }
+        store(j+24,c) store(j+32,8)
+    }
+    store(j+32,load(j+32)-1)
+    return (load(j+24)>>load(j+32)) & 1
+}
+func pxJBits(j,n) {
+    var v=0
+    while n>0 {v=(v<<1) | pxJBit(j) n=n-1}
+    return v
+}
+func pxJExtend(v,n) {
+    if n>0 and v<(1<<(n-1)) {return v-(1<<n)+1}
+    return v
+}
+// A table is 16 counts followed by the symbols.
+func pxJSymbol(j,h) {
+    var code=0 var first=0 var base=0 var l=0
+    while l<16 {
+        code=code | pxJBit(j)
+        var count=load(h+l*8)
+        if code-first<count {return load(h+(16+base+code-first)*8)}
+        base=base+count first=(first+count)*2 code=code*2 l=l+1
+    }
+    return -1
+}
+func pxJBlock(j,c,block) {
+    var zz=load(j+192)
+    var ss=load(j+96) var se=load(j+104) var ah=load(j+112) var al=load(j+120)
+    if ss==0 {
+        if ah==0 {
+            var t=pxJSymbol(j,load(c+64))
+            if t<0 or t>15 {return 0}
+            var dc=load(c+56)+pxJExtend(pxJBits(j,t),t)
+            store(c+56,dc)
+            store(block,dc<<al)
+        } elif pxJBit(j) {store(block,load(block) | (1<<al))}
+        if se==0 {return 1}
+        ss=1
+    }
+    var k=ss
+    if ah==0 {
+        if load(j+88)>0 {store(j+88,load(j+88)-1) return 1}
+        while k<=se {
+            var rs=pxJSymbol(j,load(c+72))
+            if rs<0 {return 0}
+            var s=rs & 15 var r=rs>>4
+            if s==0 {
+                if r<15 {
+                    if load(j+80) {
+                        store(j+88,(1<<r)+pxJBits(j,r)-1)
+                    }
+                    break
+                }
+                k=k+16
+            } else {
+                k=k+r
+                if k>63 {return 0}
+                store(block+octet(zz+k)*8,pxJExtend(pxJBits(j,s),s)<<al)
+                k=k+1
+            }
+        }
+        return 1
+    }
+    // Refinement of a progressive AC scan.
+    var bit=1<<al
+    if load(j+88)==0 {
+        while k<=se {
+            var rs=pxJSymbol(j,load(c+72))
+            if rs<0 {return 0}
+            var s=rs & 15 var r=rs>>4 var value=0
+            if s==0 {
+                if r<15 {
+                    store(j+88,(1<<r)+pxJBits(j,r))
+                    break
+                }
+            } else {
+                if pxJBit(j) {value=bit} else {value=0-bit}
+            }
+            while k<=se {
+                var at=block+octet(zz+k)*8
+                if load(at)!=0 {pxJRefine(j,at,bit)}
+                else {
+                    if r==0 {break}
+                    r=r-1
+                }
+                k=k+1
+            }
+            if value!=0 and k<=se {store(block+octet(zz+k)*8,value)}
+            k=k+1
+        }
+    }
+    if load(j+88)>0 {
+        while k<=se {
+            var at=block+octet(zz+k)*8
+            if load(at)!=0 {pxJRefine(j,at,bit)}
+            k=k+1
+        }
+        store(j+88,load(j+88)-1)
+    }
+    return 1
+}
+func pxJRefine(j,at,bit) {
+    var v=load(at)
+    if pxJBit(j) and (pxAbs(v) & bit)==0 {
+        if v>0 {store(at,v+bit)} else {store(at,v-bit)}
+    }
+    return 0
+}
+func pxJRestart(j) {
+    var i=0
+    while i<load(j+64) {store(load(j+152)+i*96+56,0) i=i+1}
+    store(j+32,0) store(j+88,0)
+    if load(j+40)==0 {
+        // Step over the marker when the entropy data has not reached it yet.
+        var c=pxJByte(j)
+        while c!=255 and load(j+40)==0 {c=pxJByte(j)}
+        var m=pxJByte(j)
+        while m==255 {m=pxJByte(j)}
+    }
+    store(j+40,0)
+    return 0
+}
+// One scan. `list` holds the component indices taking part.
+func pxJScan(j,picks,n) {
+    var across=0 var down=0 var first=load(j+152)+load(picks)*96
+    if n==1 {
+        across=(load(first+80)+7)>>3 down=(load(first+88)+7)>>3
+    } else {
+        across=(load(j+48)+load(j+168)*8-1)/(load(j+168)*8)
+        down=(load(j+56)+load(j+176)*8-1)/(load(j+176)*8)
+    }
+    var total=across*down var mcu=0 var restart=load(j+72)
+    store(j+32,0) store(j+88,0)
+    var i=0
+    while i<load(j+64) {store(load(j+152)+i*96+56,0) i=i+1}
+    while mcu<total {
+        if restart>0 and mcu>0 and mcu%restart==0 {pxJRestart(j)}
+        var mx=mcu%across var my=mcu/across
+        i=0
+        while i<n {
+            var c=load(j+152)+load(picks+i*8)*96
+            var h=1 var v=1
+            if n>1 {h=load(c+8) v=load(c+16)}
+            var by=0
+            while by<v {
+                var bx=0
+                while bx<h {
+                    var col=mx*h+bx var row=my*v+by
+                    if not pxJBlock(j,c,load(c+48)+(row*load(c+32)+col)*512) {return 0}
+                    bx=bx+1
+                }
+                by=by+1
+            }
+            i=i+1
+        }
+        mcu=mcu+1
+    }
+    return 1
+}
+// Inverse DCT of one block into 8 rows of `stride` bytes. The table holds
+// C(u)/2*cos((2x+1)u*pi/16) scaled by 4096.
+func pxIdct(coef,quant,out,stride,cosine,tmp) {
+    var x=0
+    while x<8 {
+        var y=0
+        while y<8 {
+            var sum=0 var v=0
+            while v<8 {
+                sum=sum+load(coef+(v*8+x)*8)*load(quant+(v*8+x)*8)*(load(cosine+(y*8+v)*8)-32768)
+                v=v+1
+            }
+            store(tmp+(y*8+x)*8,sum)
+            y=y+1
+        }
+        x=x+1
+    }
+    var y=0
+    while y<8 {
+        x=0
+        while x<8 {
+            var sum=0 var u=0
+            while u<8 {sum=sum+load(tmp+(y*8+u)*8)*(load(cosine+(x*8+u)*8)-32768) u=u+1}
+            poke(out+y*stride+x,pxClamp(((sum+8388608)>>24)+128))
+            x=x+1
+        }
+        y=y+1
+    }
+    return 0
+}
+// The value of a plane at picture position (x,y), with the triangular filter that
+// libjpeg uses for doubled chroma.
+func pxJSample(plane,c,x,y,j) {
+    var w=load(c+80) var h=load(c+88) var stride=load(c+32)*8
+    var fx=load(j+168)/load(c+8) var fy=load(j+176)/load(c+16)
+    var cx=x/fx var cy=y/fy
+    var nx=cx var ny=cy
+    // libjpeg turns the filter off for planes two samples wide or narrower.
+    if fx==2 and w>2 {if (x & 1) {nx=cx+1} else {nx=cx-1}}
+    if fy==2 and w>2 {if (y & 1) {ny=cy+1} else {ny=cy-1}}
+    if nx<0 or nx>=w {nx=cx}
+    if ny<0 or ny>=h {ny=cy}
+    var a=plane+cy*stride var b=plane+ny*stride
+    var near=octet(a+cx)*3+octet(b+cx)
+    var far=octet(a+nx)*3+octet(b+nx)
+    return (near*3+far+8)>>4
+}
+func pxJpegImage(j) {
+    var w=load(j+48) var h=load(j+56) var n=load(j+64)
+    var img=pxPicture(w,h)
+    if img==0 {return 0}
+    var planes=C_calloc(4,8) var tmp=C_calloc(64,8) var i=0
+    while i<n {
+        var c=load(j+152)+i*96
+        var across=load(c+32) var down=load(c+40)
+        var plane=C_calloc(across*down,64)
+        store(planes+i*8,plane)
+        var row=0
+        while row<down {
+            var col=0
+            while col<across {
+                pxIdct(load(c+48)+(row*across+col)*512,load(j+128)+load(c+24)*512,plane+row*8*across*8+col*8,across*8,load(j+160),tmp)
+                col=col+1
+            }
+            row=row+1
+        }
+        i=i+1
+    }
+    var rgb=load(j+184)==1
+    var y=0
+    while y<h {
+        var x=0
+        while x<w {
+            var v0=pxJSample(load(planes),load(j+152),x,y,j)
+            if n==1 {pxPixel(img,y*w+x,v0,v0,v0,255)}
+            else {
+                var v1=pxJSample(load(planes+8),load(j+152)+96,x,y,j)
+                var v2=pxJSample(load(planes+16),load(j+152)+192,x,y,j)
+                if rgb {pxPixel(img,y*w+x,v0,v1,v2,255)}
+                else {
+                    var cb=v1-128 var cr=v2-128
+                    var r=v0+((91881*cr+32768)>>16)
+                    var g=v0+((32768-22554*cb-46802*cr)>>16)
+                    var b=v0+((116130*cb+32768)>>16)
+                    pxPixel(img,y*w+x,pxClamp(r),pxClamp(g),pxClamp(b),255)
+                }
+            }
+            x=x+1
+        }
+        y=y+1
+    }
+    i=0
+    while i<n {C_free(load(planes+i*8)) i=i+1}
+    C_free(planes) C_free(tmp)
+    return img
+}
+func pxJFrame(j,at,len0) {
+    var p=load(j) var size=load(j+8)
+    var h=pxBe16(p,size,at+1) var w=pxBe16(p,size,at+3) var n=pxByte(p,size,at+5)
+    if pxByte(p,size,at)!=8 or (n!=1 and n!=3) or load(j+64)!=0 {return 0}
+    if w<1 or h<1 or w>30000 or h>30000 or w*h>40000000 or len0<6+n*3 {return 0}
+    store(j+48,w) store(j+56,h) store(j+64,n)
+    var i=0 var hmax=1 var vmax=1
+    while i<n {
+        var c=load(j+152)+i*96 var sampling=pxByte(p,size,at+7+i*3)
+        var sh=sampling>>4 var sv=sampling & 15
+        if sh<1 or sh>4 or sv<1 or sv>4 {return 0}
+        if n==1 {sh=1 sv=1}
+        store(c,pxByte(p,size,at+6+i*3)) store(c+8,sh) store(c+16,sv)
+        store(c+24,pxByte(p,size,at+8+i*3) & 3)
+        if sh>hmax {hmax=sh}
+        if sv>vmax {vmax=sv}
+        i=i+1
+    }
+    store(j+168,hmax) store(j+176,vmax)
+    i=0
+    while i<n {
+        var c=load(j+152)+i*96
+        var cw=(w*load(c+8)+hmax-1)/hmax var ch=(h*load(c+16)+vmax-1)/vmax
+        var across=((w+hmax*8-1)/(hmax*8))*load(c+8)
+        var down=((h+vmax*8-1)/(vmax*8))*load(c+16)
+        store(c+80,cw) store(c+88,ch) store(c+32,across) store(c+40,down)
+        store(c+48,C_calloc(across*down,512))
+        i=i+1
+    }
+    return 1
+}
+func pxJTables(j,at,len0,marker) {
+    var p=load(j) var size=load(j+8) var stop=at+len0
+    if marker==219 {
+        while at<stop {
+            var head=pxByte(p,size,at) at=at+1
+            var q=load(j+128)+(head & 3)*512 var i=0
+            while i<64 {
+                var v=0
+                if head>>4 {v=pxBe16(p,size,at) at=at+2} else {v=pxByte(p,size,at) at=at+1}
+                store(q+octet(load(j+192)+i)*8,v)
+                i=i+1
+            }
+        }
+        return 1
+    }
+    while at<stop {
+        var head=pxByte(p,size,at) at=at+1
+        var base=load(j+136)
+        if head>>4 {base=load(j+144)}
+        var h=base+(head & 3)*2176
+        var i=0 var total=0
+        while i<16 {
+            var count=pxByte(p,size,at+i)
+            store(h+i*8,count) total=total+count i=i+1
+        }
+        at=at+16
+        if total>256 {return 0}
+        i=0
+        while i<total {store(h+(16+i)*8,pxByte(p,size,at+i)) i=i+1}
+        at=at+total
+    }
+    return 1
+}
+func pxJStartScan(j,at) {
+    var p=load(j) var size=load(j+8)
+    var n=pxByte(p,size,at)
+    if load(j+64)==0 or n<1 or n>load(j+64) {return 0}
+    var picks=C_calloc(4,8) var i=0
+    while i<n {
+        var id=pxByte(p,size,at+1+i*2) var tables=pxByte(p,size,at+2+i*2)
+        var k=0 var found=-1
+        while k<load(j+64) {if load(load(j+152)+k*96)==id {found=k} k=k+1}
+        if found<0 {C_free(picks) return 0}
+        var c=load(j+152)+found*96
+        store(c+64,load(j+136)+((tables>>4) & 3)*2176)
+        store(c+72,load(j+144)+(tables & 3)*2176)
+        store(picks+i*8,found)
+        i=i+1
+    }
+    var tail=at+1+n*2
+    store(j+96,pxByte(p,size,tail)) store(j+104,pxByte(p,size,tail+1))
+    store(j+112,pxByte(p,size,tail+2)>>4) store(j+120,pxByte(p,size,tail+2) & 15)
+    if load(j+104)>63 or load(j+96)>load(j+104) {C_free(picks) return 0}
+    var ok=pxJScan(j,picks,n)
+    C_free(picks)
+    return ok
+}
+func pxJMarkers(j) {
+    var p=load(j) var size=load(j+8) var scans=0
+    while 1 {
+        var m=load(j+40)
+        store(j+40,0)
+        if m==0 {
+            var c=pxJByte(j)
+            while c!=255 and load(j+40)==0 {c=pxJByte(j)}
+            while c==255 and load(j+40)==0 {c=pxJByte(j)}
+            m=c
+            if load(j+40)!=0 {break}
+        }
+        if m==217 {break}
+        if m==216 or m==1 or (m>=208 and m<=215) or m==0 {continue}
+        var len0=pxBe16(p,size,load(j+16))-2 var at=load(j+16)+2
+        if len0<0 or at+len0>size {break}
+        store(j+16,at+len0)
+        if m==192 or m==193 or m==194 {
+            store(j+80,m==194)
+            if not pxJFrame(j,at,len0) {return 0}
+        } elif m==196 or m==219 {
+            if not pxJTables(j,at,len0,m) {return 0}
+        } elif m==221 {store(j+72,pxBe16(p,size,at))}
+        elif m==238 and len0>=12 and C_memcmp(p+at,"Adobe",5)==0 {store(j+184,pxByte(p,size,at+11)+1)}
+        elif m==218 {
+            var after=load(j+16)
+            if not pxJStartScan(j,at) {return 0}
+            store(j+16,pxMax(load(j+16),after))
+            scans=scans+1
+            if scans>100 {break}
+        } elif m>=195 and m<=207 {return 0}
+    }
+    return scans>0
+}
+func pxMax(a,b) {if a>b {return a} return b}
+func pxJpeg(p,size) {
+    var j=C_calloc(25,8)
+    store(j,p) store(j+8,size) store(j+16,2)
+    store(j+128,C_calloc(256,8)) store(j+136,C_calloc(4,2176)) store(j+144,C_calloc(4,2176))
+    store(j+152,C_calloc(4,96))
+    var cosine=C_calloc(64,8)
+    pxFill(cosine,"85a887d9876486a785a884728310819085a886a783107e707a587827789c7b8e85a884727cf078277a588190876486a785a88190789c7b8e85a886a77cf0782785a87e70789c847285a879597cf087d985a87b8e7cf087d97a587e708764795985a87959831081907a5887d9789c847285a878278764795985a87b8e83107e70",64,4)
+    store(j+160,cosine)
+    var zz=C_calloc(1,80) var i=0
+    var order="000108100902030a11182019120b04050c131a21283029221b140d06070e151c232a313839322b241d160f171e252c333a3b342d261f272e353c3d362f373e3f"
+    while i<64 {poke(zz+i,pxHexWord(order+i*2,2)) i=i+1}
+    store(j+192,zz)
+    var img=0
+    if pxJMarkers(j) {img=pxJpegImage(j)}
+    i=0
+    while i<load(j+64) {C_free(load(load(j+152)+i*96+48)) i=i+1}
+    C_free(load(j+128)) C_free(load(j+136)) C_free(load(j+144)) C_free(load(j+152))
+    C_free(cosine) C_free(zz) C_free(j)
+    return img
+}
+func pxDecodeImage(p,size) {
+    if size<12 {return 0}
+    if pxIsWebp(p,size) {return pxWebp(p,size)}
+    if pxTag(p,size,1,"PNG\r") {return pxPng(p,size)}
+    if octet(p)==255 and octet(p+1)==216 {return pxJpeg(p,size)}
+    if pxTag(p,size,0,"GIF8") {return pxGif(p,size)}
+    if octet(p)==66 and octet(p+1)==77 {return pxBmp(p,size)}
+    return 0
+}
+// hw.img_info and hw.img_decode: pixels are 32-bit words, blue in the low byte.
+func pxHostImage(a,n,read) {
+    var p=argWord(a,n,0) var size=argWord(a,n,1) var dest=argWord(a,n,2)
+    if p==0 or size<=0 or dest==0 {return -1}
+    var img=pxDecodeImage(p,size)
+    if img==0 {return -1}
+    var w=load(img) var h=load(img+8)
+    if not read {store32(dest,w) store32(dest+4,h)}
+    else {
+        if w*h>argWord(a,n,3) {pxDrop(img) return -1}
+        var q=load(img+24) var i=0
+        while i<w*h {
+            store32(dest+i*4,octet(q+2) | (octet(q+1)<<8) | (octet(q)<<16) | (octet(q+3)<<24))
+            q=q+4 i=i+1
+        }
+    }
+    pxDrop(img)
+    return 1
+}
+func pxImgInfo(a,n) {return pxHostImage(a,n,0)}
+func pxImgDecode(a,n) {return pxHostImage(a,n,1)}
+
+// hw.anim_info and hw.anim_frame: GIF and WebP animation. A still picture is one frame.
+func pxFrameCount(p,size) {
+    if pxTag(p,size,0,"GIF8") {return pxGifWalk(p,size,-1,0)}
+    if pxIsWebp(p,size) {
+        var n=pxWebpFrames(p,size)
+        if n {return n}
+    }
+    return 1
+}
+func m_hw_anim_info(a,n) {
+    var p=argWord(a,n,0) var size=argWord(a,n,1) var dest=argWord(a,n,2)
+    if p==0 or size<=0 or dest==0 {return -1}
+    var img=pxFrameImage(p,size,0,0)
+    if img==0 {return -1}
+    store32(dest,load(img)) store32(dest+4,load(img+8))
+    pxDrop(img)
+    return integer(pxFrameCount(p,size))
+}
+func pxFrameImage(p,size,which,info) {
+    if which<0 {return 0}
+    if pxTag(p,size,0,"GIF8") {return pxGifWalk(p,size,which,info)}
+    if pxIsWebp(p,size) and pxWebpFrames(p,size)>0 {return pxAnimFrame(p,size,which,info)}
+    if which!=0 {return 0}
+    return pxDecodeImage(p,size)
+}
+// Writes the canvas as 32-bit words, blue in the low byte; returns the duration in ms.
+func m_hw_anim_frame(a,n) {
+    var p=argWord(a,n,0) var size=argWord(a,n,1) var which=argWord(a,n,2)
+    var dest=argWord(a,n,3) var cap=argWord(a,n,4)
+    if p==0 or size<=0 or dest==0 {return -1}
+    var info=C_calloc(1,8)
+    var img=pxFrameImage(p,size,which,info)
+    var delay=load(info)
+    C_free(info)
+    if img==0 {return -1}
+    var count=load(img)*load(img+8)
+    if count>cap {pxDrop(img) return -1}
+    var q=load(img+24) var i=0
+    while i<count {
+        store32(dest+i*4,octet(q+2) | (octet(q+1)<<8) | (octet(q)<<16) | (octet(q+3)<<24))
+        q=q+4 i=i+1
+    }
+    pxDrop(img)
+    return integer(delay)
+}
+
+// Audio
+// A sound is 0 samples (signed 16-bit, interleaved), 8 frames, 16 position,
+// 24 channels, 32 rate.
+func pxSound(frames,channels,rate) {
+    if frames<0 or channels<1 or channels>8 or frames>150000000/channels or rate<1 {return 0}
+    var s=C_calloc(5,8)
+    store(s,C_calloc(frames*channels+1,2)) store(s+8,frames) store(s+24,channels) store(s+32,rate)
+    return s
+}
+func pxSetSample(out,i,v) {
+    if v>32767 {v=32767}
+    if v<-32768 {v=-32768}
+    poke(out+i*2,v) poke(out+i*2+1,v>>8)
+    return 0
+}
+// The bits of a 32-bit float times 32767, without using floating point.
+func pxFloatSample(bits) {
+    var exponent=(bits>>23) & 255 var mantissa=(bits & 8388607) | 8388608
+    var v=0
+    if exponent>=127 {v=32767}
+    elif exponent>100 {v=(mantissa*32767)>>(150-exponent)}
+    if bits>>31 {return 0-v}
+    return v
+}
+func pxWav(p,size) {
+    var at=12 var fmt=0 var channels=0 var rate=0 var bits=0
+    while at+8<=size {
+        var len0=pxLe32(p,size,at+4)
+        if pxTag(p,size,at,"fmt ") {
+            fmt=pxLe16(p,size,at+8) channels=pxLe16(p,size,at+10)
+            rate=pxLe32(p,size,at+12) bits=pxLe16(p,size,at+22)
+            if fmt==65534 {fmt=pxLe16(p,size,at+32)}
+        } elif pxTag(p,size,at,"data") {
+            if len0>size-at-8 {len0=size-at-8}
+            var width=bits>>3
+            var good=(fmt==1 and (bits==8 or bits==16 or bits==24 or bits==32)) or (fmt==3 and bits==32)
+            if not good or channels<1 {return 0}
+            var s=pxSound(len0/(width*channels),channels,rate)
+            if s==0 {return 0}
+            var i=0 var count=load(s+8)*channels var q=p+at+8 var out=load(s)
+            while i<count {
+                var v=0
+                if fmt==3 {v=pxFloatSample(u32(q))}
+                elif width==1 {v=(octet(q)-128)*256}
+                else {v=pxSigned16(octet(q+width-2) | (octet(q+width-1)<<8))}
+                pxSetSample(out,i,v)
+                q=q+width i=i+1
+            }
+            return s
+        }
+        at=at+8+len0+(len0 & 1)
+    }
+    return 0
+}
+// FLAC bit reader: 0 data, 8 size, 16 bit position.
+func pxFBits(r,n) {
+    var v=0 var pos=load(r+16)
+    if pos+n>load(r+8)*8 {store(r+16,load(r+8)*8+1) return 0}
+    while n>0 {
+        var have=8-(pos & 7)
+        if have>n {have=n}
+        var c=octet(load(r)+(pos>>3))
+        v=(v<<have) | ((c>>(8-(pos & 7)-have)) & ((1<<have)-1))
+        pos=pos+have n=n-have
+    }
+    store(r+16,pos)
+    return v
+}
+func pxFSigned(r,n) {
+    var v=pxFBits(r,n)
+    if n>0 and (v>>(n-1)) {return v-(1<<n)}
+    return v
+}
+func pxFDone(r) {return load(r+16)>load(r+8)*8}
+func pxFResidual(r,out,count,order) {
+    var how=pxFBits(r,2)
+    if how>1 {return 0}
+    var width=4+how var escape=(1<<width)-1
+    var parts=1<<pxFBits(r,4) var length0=count/parts var i=order var part=0
+    while part<parts {
+        var k=pxFBits(r,width)
+        var stop=(part+1)*length0
+        if stop>count or stop<i {return 0}
+        if k==escape {
+            var raw0=pxFBits(r,5)
+            while i<stop {store(out+i*8,pxFSigned(r,raw0)) i=i+1}
+        } else {
+            while i<stop {
+                var q=0
+                while pxFBits(r,1)==0 {
+                    q=q+1
+                    if pxFDone(r) {return 0}
+                }
+                var u=(q<<k) | pxFBits(r,k)
+                store(out+i*8,(u>>1) ^ (0-(u & 1)))
+                i=i+1
+            }
+        }
+        if pxFDone(r) {return 0}
+        part=part+1
+    }
+    return 1
+}
+func pxFSubframe(r,out,count,bits) {
+    if pxFBits(r,1)!=0 {return 0}
+    var type0=pxFBits(r,6) var wasted=0
+    if pxFBits(r,1) {
+        wasted=1
+        while pxFBits(r,1)==0 and not pxFDone(r) {wasted=wasted+1}
+        bits=bits-wasted
+    }
+    if bits<1 or bits>33 {return 0}
+    var i=0
+    if type0==0 {
+        var v=pxFSigned(r,bits)
+        while i<count {store(out+i*8,v) i=i+1}
+    } elif type0==1 {
+        while i<count {store(out+i*8,pxFSigned(r,bits)) i=i+1}
+    } elif type0>=8 and type0<=12 {
+        var order=type0-8
+        if order>count {return 0}
+        while i<order {store(out+i*8,pxFSigned(r,bits)) i=i+1}
+        if not pxFResidual(r,out,count,order) {return 0}
+        while i<count {
+            var p=out+i*8 var guess=0
+            if order==1 {guess=load(p-8)}
+            elif order==2 {guess=2*load(p-8)-load(p-16)}
+            elif order==3 {guess=3*load(p-8)-3*load(p-16)+load(p-24)}
+            elif order==4 {guess=4*load(p-8)-6*load(p-16)+4*load(p-24)-load(p-32)}
+            store(p,load(p)+guess)
+            i=i+1
+        }
+    } elif type0>=32 {
+        var order=type0-31
+        if order>count {return 0}
+        while i<order {store(out+i*8,pxFSigned(r,bits)) i=i+1}
+        var precision=pxFBits(r,4)+1 var shift=pxFSigned(r,5)
+        if precision==16 or shift<0 {return 0}
+        var weights=C_calloc(32,8) var k=0
+        while k<order {store(weights+k*8,pxFSigned(r,precision)) k=k+1}
+        var ok=pxFResidual(r,out,count,order)
+        while ok and i<count {
+            var sum=0
+            k=0
+            while k<order {sum=sum+load(weights+k*8)*load(out+(i-1-k)*8) k=k+1}
+            store(out+i*8,load(out+i*8)+(sum>>shift))
+            i=i+1
+        }
+        C_free(weights)
+        if not ok {return 0}
+    } else {return 0}
+    if wasted>0 {
+        i=0
+        while i<count {store(out+i*8,load(out+i*8)<<wasted) i=i+1}
+    }
+    return 1
+}
+// One FLAC frame into the sound at its write position (s+16).
+func pxFFrame(r,s,work,depth) {
+    if pxFBits(r,15)!=32764 {return 0}
+    pxFBits(r,1)
+    var blockCode=pxFBits(r,4) var rateCode=pxFBits(r,4) var layout=pxFBits(r,4) var sizeCode=pxFBits(r,3)
+    pxFBits(r,1)
+    var lead=pxFBits(r,8)
+    while (lead & 192)==192 {pxFBits(r,8) lead=(lead<<1) & 255}
+    var count=0
+    if blockCode==1 {count=192}
+    elif blockCode>=2 and blockCode<=5 {count=576<<(blockCode-2)}
+    elif blockCode==6 {count=pxFBits(r,8)+1}
+    elif blockCode==7 {count=pxFBits(r,16)+1}
+    elif blockCode>=8 {count=256<<(blockCode-8)}
+    if rateCode==12 {pxFBits(r,8)} elif rateCode==13 or rateCode==14 {pxFBits(r,16)}
+    pxFBits(r,8)
+    var bits=depth
+    if sizeCode==1 {bits=8} elif sizeCode==2 {bits=12} elif sizeCode==4 {bits=16} elif sizeCode==5 {bits=20} elif sizeCode==6 {bits=24} elif sizeCode==7 {bits=32}
+    var channels=load(s+24)
+    var used=2
+    if layout<8 {used=layout+1}
+    if count<1 or layout>10 or used!=channels or pxFDone(r) {return 0}
+    var ch=0
+    while ch<channels {
+        var extra=0
+        if (layout==8 and ch==1) or (layout==9 and ch==0) or (layout==10 and ch==1) {extra=1}
+        if not pxFSubframe(r,work+ch*65536*8,count,bits+extra) {return 0}
+        ch=ch+1
+    }
+    var at=load(s+16) var i=0 var out=load(s)
+    while i<count and at<load(s+8) {
+        var first=load(work+i*8) var second=0
+        if channels>1 {second=load(work+(65536+i)*8)}
+        if layout==8 {second=first-second}
+        elif layout==9 {first=first+second}
+        elif layout==10 {
+            var mid=(first<<1) | (second & 1)
+            first=(mid+second)>>1
+            second=(mid-second)>>1
+        }
+        ch=0
+        while ch<channels {
+            var v=first
+            if ch==1 {v=second}
+            elif ch>1 {v=load(work+(ch*65536+i)*8)}
+            if bits>=16 {v=v>>(bits-16)} else {v=v<<(16-bits)}
+            pxSetSample(out,at*channels+ch,v)
+            ch=ch+1
+        }
+        at=at+1 i=i+1
+    }
+    store(s+16,at)
+    pxFBits(r,(8-(load(r+16) & 7)) & 7)
+    pxFBits(r,16)
+    return 1
+}
+func pxFlac(p,size) {
+    var at=4 var last=0 var rate=0 var channels=0 var depth=0 var total=0
+    while not last and at+4<=size {
+        var head=pxByte(p,size,at) var len0=pxBe32(p,size,at) & 16777215
+        last=head>>7
+        if (head & 127)==0 and len0>=34 {
+            var packed=pxBe32(p,size,at+14)
+            rate=packed>>12 channels=((packed>>9) & 7)+1 depth=((packed>>4) & 31)+1
+            total=((packed & 15)<<32) | pxBe32(p,size,at+18)
+        }
+        at=at+4+len0
+    }
+    var s=pxSound(total,channels,rate)
+    if s==0 {return 0}
+    var r=C_calloc(3,8) var work=C_calloc(channels*65536,8)
+    store(r,p) store(r+8,size) store(r+16,at*8)
+    while load(s+16)<total {if not pxFFrame(r,s,work,depth) {break}}
+    store(s+8,load(s+16)) store(s+16,0)
+    C_free(r) C_free(work)
+    return s
+}
+func pxAudOpen(a,n) {
+    var data=argWord(a,n,0) var size=argWord(a,n,1) var info=argWord(a,n,2)
+    if data==0 or size<=12 or size>2000000000 or info==0 {return 1}
+    var s=0
+    if pxTag(data,size,0,"RIFF") and pxTag(data,size,8,"WAVE") {s=pxWav(data,size)}
+    elif pxTag(data,size,0,"fLaC") {s=pxFlac(data,size)}
+    elif pxTag(data,size,0,"OggS") {s=pxVorbis(data,size)}
+    elif pxIsMp3(data,size) {s=pxMp3(data,size)}
+    if s==0 {return 1}
+    store32(info,load(s+32)) store32(info+4,load(s+24))
+    return integer(s)
+}
+func pxAudRead(a,n) {
+    var s=argWord(a,n,0) var dst=argWord(a,n,1) var frames=argWord(a,n,2)
+    if s==0 or frames<=0 {return 1}
+    var left0=load(s+8)-load(s+16)
+    if frames>left0 {frames=left0}
+    var width=load(s+24)*2
+    C_memcpy(dst,load(s)+load(s+16)*width,frames*width)
+    store(s+16,load(s+16)+frames)
+    return integer(frames)
+}
+func pxAudSeek(a,n) {
+    var s=argWord(a,n,0) var frame=argWord(a,n,1)
+    if s==0 or n<2 or frame<0 or frame>load(s+8) {return -1}
+    store(s+16,frame)
+    return 1
+}
+func pxAudClose(a,n) {
+    var s=argWord(a,n,0)
+    if s!=0 {C_free(load(s)) C_free(s)}
+    return 1
+}
+
+// Fonts
+// A face is 0 data, 8 size, 16 units per em, 24 glyphs, 32 hmtx, 40 metric count,
+// 48 character map, 56 its format, 64 ascender, 72 descender, 80 line gap,
+// 88 uses CFF outlines, 96 name table, 104 single font file.
+func pxTable(p,size,base,name) {
+    var n=pxBe16(p,size,base+4) var i=0
+    while i<n {
+        var rec=base+12+i*16
+        if pxTag(p,size,rec,name) {
+            var at=pxBe32(p,size,rec+8)
+            if at+pxBe32(p,size,rec+12)<=size {return at}
+        }
+        i=i+1
+    }
+    return -1
+}
+func pxFace(p,size) {
+    var base=0
+    if pxTag(p,size,0,"ttcf") {base=pxBe32(p,size,12)}
+    var head=pxTable(p,size,base,"head") var hhea=pxTable(p,size,base,"hhea")
+    var hmtx=pxTable(p,size,base,"hmtx") var maxp=pxTable(p,size,base,"maxp") var cmap=pxTable(p,size,base,"cmap")
+    if head<0 or hhea<0 or hmtx<0 or maxp<0 or cmap<0 {return 0}
+    var f=C_calloc(16,8)
+    store(f+112,base)
+    store(f,p) store(f+8,size) store(f+16,pxBe16(p,size,head+18)) store(f+24,pxBe16(p,size,maxp+4))
+    store(f+32,hmtx) store(f+40,pxBe16(p,size,hhea+34))
+    store(f+64,pxSigned16(pxBe16(p,size,hhea+4))) store(f+72,pxSigned16(pxBe16(p,size,hhea+6)))
+    store(f+80,pxSigned16(pxBe16(p,size,hhea+8)))
+    store(f+88,pxTag(p,size,base,"OTTO")) store(f+96,pxTable(p,size,base,"name")) store(f+104,base==0)
+    // Prefer a full Unicode map (format 12), then the basic plane (format 4).
+    var n=pxBe16(p,size,cmap+2) var i=0 var best=0 var format=0
+    while i<n {
+        var platform=pxBe16(p,size,cmap+4+i*8)
+        var table0=cmap+pxBe32(p,size,cmap+8+i*8)
+        var kind0=pxBe16(p,size,table0)
+        if (platform==0 or platform==3) and (kind0==4 or kind0==12) and kind0>format {best=table0 format=kind0}
+        i=i+1
+    }
+    store(f+48,best) store(f+56,format)
+    if load(f+16)==0 or best==0 or load(f+40)==0 {C_free(f) return 0}
+    return f
+}
+func pxGlyph(f,c) {
+    var p=load(f) var size=load(f+8) var t=load(f+48) var g=0
+    if load(f+56)==12 {
+        var lo=0 var hi=pxBe32(p,size,t+12)-1
+        while lo<=hi {
+            var mid=(lo+hi)>>1 var rec=t+16+mid*12
+            if c<pxBe32(p,size,rec) {hi=mid-1}
+            elif c>pxBe32(p,size,rec+4) {lo=mid+1}
+            else {g=pxBe32(p,size,rec+8)+c-pxBe32(p,size,rec) break}
+        }
+    } elif c<65536 {
+        var segments=pxBe16(p,size,t+6)>>1 var i=0
+        while i<segments {
+            if c<=pxBe16(p,size,t+14+i*2) {
+                var start=pxBe16(p,size,t+16+segments*2+i*2)
+                if c>=start {
+                    var delta=pxBe16(p,size,t+16+segments*4+i*2)
+                    var slot=t+16+segments*6+i*2
+                    var shift0=pxBe16(p,size,slot)
+                    if shift0==0 {g=(c+delta) & 65535}
+                    else {
+                        g=pxBe16(p,size,slot+shift0+(c-start)*2)
+                        if g!=0 {g=(g+delta) & 65535}
+                    }
+                }
+                break
+            }
+            i=i+1
+        }
+    }
+    if g>=load(f+24) {return 0}
+    return g
+}
+func pxAdvance(f,g) {
+    var n=load(f+40)
+    if g>=n {g=n-1}
+    return pxBe16(load(f),load(f+8),load(f+32)+g*4)
+}
+// Reads one UTF-8 character; `at` holds the position and is moved past it.
+func pxNextChar(at) {
+    var p=load(at) var c=octet(p) p=p+1
+    if c>=192 {
+        if c<224 {c=c & 31} elif c<240 {c=c & 15} else {c=c & 7}
+        while (octet(p) & 192)==128 {c=c*64+(octet(p) & 63) p=p+1}
+    }
+    store(at,p)
+    return c
+}
+// The family name (name 16, else name 1) as a Dragon string, or 0.
+func pxFamily(f) {
+    var p=load(f) var size=load(f+8) var t=load(f+96)
+    if t<0 {return 0}
+    var n=pxBe16(p,size,t+2) var strings=t+pxBe16(p,size,t+4)
+    var i=0 var best=-1 var score=0
+    while i<n {
+        var rec=t+6+i*12
+        var platform=pxBe16(p,size,rec) var id=pxBe16(p,size,rec+6)
+        var s=0
+        if id==1 or id==16 {
+            if platform==3 and pxBe16(p,size,rec+4)==1033 {s=2}
+            elif platform==3 or platform==1 {s=1}
+            if s>0 and id==16 {s=s+2}
+        }
+        if s>score {score=s best=rec}
+        i=i+1
+    }
+    if best<0 {return 0}
+    var wide=pxBe16(p,size,best)==3
+    var len0=pxBe16(p,size,best+8) var at=strings+pxBe16(p,size,best+10)
+    if at+len0>size {return 0}
+    var out=strbuf(len0*2) var q=out+8 var k=0
+    while k<len0 {
+        var c=0
+        if wide {c=pxBe16(p,size,at+k) k=k+2} else {c=pxByte(p,size,at+k) k=k+1}
+        if c>0 {q=q+pxUtf8(q,c)}
+    }
+    return out
+}
+func pxMakeFont(data,family) {
+    if kind(data)!=5 {fail("Invalid font data")}
+    var size=length(data)
+    var f=pxFace(byteData(data,size),size)
+    if f==0 {fail("Invalid font data")}
+    var m=map() var asc=load(f+64) var desc=load(f+72)
+    var name=pxFamily(f)
+    if name!=0 {family=name}
+    if family==0 {family=string("Unknown")}
+    set(m,string("__font_data"),data) set(m,string("family"),family)
+    set(m,string("units_per_em"),number(i2d(load(f+16))))
+    set(m,string("ascender"),number(i2d(asc))) set(m,string("descender"),number(i2d(desc)))
+    set(m,string("line_gap"),number(i2d(load(f+80))))
+    C_free(f)
+    return m
+}
+func pxFontMeasure(a,n,one) {
+    var fh=param(a,n,0)
+    if kind(fh)!=6 {fail("Font handle required")}
+    var data=lookup(fh,string("__font_data"))
+    if kind(data)!=5 {fail("Invalid font handle")}
+    var size=length(data)
+    var f=pxFace(byteData(data,size),size)
+    if f==0 {fail("Invalid font handle")}
+    var unit=load(f+16)
+    var scale=ddiv(orDouble(param(a,n,2),12.0),i2d(unit))
+    var text=string("")
+    if n>=2 {text=toStr(load(a+8))}
+    if one and octet(text+8)==0 {text=string(" ")}
+    var at=C_calloc(1,8) var total=0
+    store(at,text+8)
+    if one {
+        if octet(load(at))!=0 {
+            var g=pxGlyph(f,pxNextChar(at))
+            if g==0 {total=unit>>1} else {total=pxAdvance(f,g)}
+        }
+    } else {
+        var s=pxFontSet(f,0)
+        var b=pxLayout(text+8,s,0)
+        var i=0
+        while i<load(b+8) {total=total+load(pxRec(b,i)+32) i=i+1}
+        pxFreeLayout(b) C_free(s)
+    }
+    C_free(at) C_free(f)
+    return number(dmul(i2d(total),scale))
+}
+
+// Deflate, for the streams inside a PDF
+// A buffer is 0 bytes, 8 length, 16 capacity, 24 pending bits, 32 bit count.
+func pxBuf() {return C_calloc(5,8)}
+func pxBufFree(b) {C_free(load(b)) C_free(b) return 0}
+func pxPutN(b,p,n) {
+    var len0=load(b+8)
+    if len0+n>load(b+16) {
+        var cap=load(b+16)*2+n+4096
+        store(b,C_realloc(load(b),cap)) store(b+16,cap)
+    }
+    C_memcpy(load(b)+len0,p,n)
+    store(b+8,len0+n)
+    return 0
+}
+func pxPut(b,text) {return pxPutN(b,text,C_strlen(text))}
+func pxPutByte(b,c) {
+    var one=C_calloc(1,8)
+    poke(one,c) pxPutN(b,one,1) C_free(one)
+    return 0
+}
+func pxPutBits(b,v,n) {
+    store(b+24,load(b+24) | (v<<load(b+32)))
+    store(b+32,load(b+32)+n)
+    while load(b+32)>=8 {
+        pxPutByte(b,load(b+24))
+        store(b+24,load(b+24)>>8) store(b+32,load(b+32)-8)
+    }
+    return 0
+}
+// A Huffman code is written from its most significant bit.
+func pxPutCode(b,code,n) {
+    var v=0 var i=0
+    while i<n {v=(v<<1) | ((code>>i) & 1) i=i+1}
+    return pxPutBits(b,v,n)
+}
+func pxPutSymbol(b,s) {
+    if s<144 {return pxPutCode(b,48+s,8)}
+    if s<256 {return pxPutCode(b,400+s-144,9)}
+    if s<280 {return pxPutCode(b,s-256,7)}
+    return pxPutCode(b,192+s-280,8)
+}
+// Appends a zlib stream (one fixed-Huffman block, greedy matching) to `b`.
+func pxDeflate(b,src,size) {
+    pxPutByte(b,120) pxPutByte(b,156)
+    var head=C_calloc(8192,8)
+    pxPutBits(b,1,1) pxPutBits(b,1,2)
+    var i=0
+    while i<size {
+        var best=0 var dist=0
+        if i+2<size {
+            var h=((octet(src+i)<<8) ^ (octet(src+i+1)<<4) ^ octet(src+i+2)) & 8191
+            var j=load(head+h*8)-1
+            store(head+h*8,i+1)
+            if j>=0 and i-j<=32768 {
+                while best<258 and i+best<size and octet(src+j+best)==octet(src+i+best) {best=best+1}
+                dist=i-j
+            }
+        }
+        if best>=3 {
+            var s=28
+            while pxLengthBase(s)>best {s=s-1}
+            pxPutSymbol(b,257+s) pxPutBits(b,best-pxLengthBase(s),pxLengthExtra(s))
+            var d=29
+            while pxDistBase(d)>dist {d=d-1}
+            pxPutCode(b,d,5) pxPutBits(b,dist-pxDistBase(d),pxDistExtra(d))
+            i=i+best
+        } else {pxPutSymbol(b,octet(src+i)) i=i+1}
+    }
+    pxPutSymbol(b,256)
+    if load(b+32)>0 {pxPutBits(b,0,8-load(b+32))}
+    var sum=pxAdler32(src,size)
+    pxPutByte(b,sum>>24) pxPutByte(b,sum>>16) pxPutByte(b,sum>>8) pxPutByte(b,sum)
+    C_free(head)
+    return 0
+}
+
+// PDF
+func pxPutInt(b,v) {
+    if v<0 {pxPutByte(b,45) v=0-v}
+    if v>=10 {pxPutInt(b,v/10)}
+    return pxPutByte(b,48+v%10)
+}
+// A double with three decimals, then a space.
+func pxPutNum(b,x) {
+    var v=d2i(dmul(x,1000.0))
+    if v<0 {pxPutByte(b,45) v=0-v}
+    pxPutInt(b,v/1000)
+    var frac=v%1000
+    if frac!=0 {
+        pxPutByte(b,46) pxPutByte(b,48+frac/100) pxPutByte(b,48+(frac/10)%10) pxPutByte(b,48+frac%10)
+    }
+    return pxPutByte(b,32)
+}
+func pxPutHex(b,v,digits) {
+    var text="0123456789abcdef"
+    while digits>0 {
+        digits=digits-1
+        pxPutByte(b,octet(text+((v>>(digits*4)) & 15)))
+    }
+    return 0
+}
+// The document d: 0 output, 8 object offsets (a buffer of words), 16 object count.
+func pxNewObject(d) {
+    var n=load(d+16)+1
+    store(d+16,n)
+    var zero=C_calloc(1,8)
+    pxPutN(load(d+8),zero,8)
+    C_free(zero)
+    return n
+}
+func pxBegin(d,id) {
+    var out=load(d)
+    store(load(load(d+8))+(id-1)*8,load(out+8))
+    pxPutInt(out,id) pxPut(out," 0 obj\n")
+    return 0
+}
+func pxEnd(d) {return pxPut(load(d),"\nendobj\n")}
+// An object holding a compressed stream; `extra` is added to its dictionary.
+func pxStream(d,id,extra,data,size) {
+    var z=pxBuf()
+    pxDeflate(z,data,size)
+    var out=load(d)
+    pxBegin(d,id)
+    pxPut(out,"<< /Filter /FlateDecode /Length ") pxPutInt(out,load(z+8))
+    pxPut(out," ") pxPut(out,extra) pxPut(out," >>\nstream\n")
+    pxPutN(out,load(z),load(z+8))
+    pxPut(out,"\nendstream")
+    pxEnd(d)
+    pxBufFree(z)
+    return 0
+}
+func pxRef(out,id) {pxPutInt(out,id) pxPut(out," 0 R ") return 0}
+// The byte WinAnsi uses for a character, or '?'.
+func pxWinAnsi(c) {
+    if (c>=32 and c<127) or (c>=160 and c<256) {return c}
+    if c==8364 {return 128}
+    if c==8230 {return 133}
+    if c==8216 {return 145}
+    if c==8217 {return 146}
+    if c==8220 {return 147}
+    if c==8221 {return 148}
+    if c==8226 {return 149}
+    if c==8211 {return 150}
+    if c==8212 {return 151}
+    if c==8482 {return 153}
+    return 63
+}
+func pxEscape(out,c) {
+    if c==40 or c==41 or c==92 {pxPutByte(out,92)}
+    if c==13 {return pxPut(out,"\\r")}
+    return pxPutByte(out,c)
+}
+// An embedded face e: 0 face, 8 object id, 16 characters shown by each glyph.
+func pxEmbed(d,e) {
+    var f=load(e) var used=load(e+16) var out=load(d) var units=load(f+16)
+    var glyphs=load(f+24)
+    var child=pxNewObject(d) var descriptor=pxNewObject(d) var program=pxNewObject(d) var unicode=pxNewObject(d)
+    var subset=pxSubset(f,used)
+    pxBegin(d,load(e+8))
+    pxPut(out,"<< /Type /Font /Subtype /Type0 /BaseFont /") pxFontName(out,load(e+8),subset)
+    pxPut(out," /Encoding /Identity-H /DescendantFonts [") pxRef(out,child)
+    pxPut(out,"] /ToUnicode ") pxRef(out,unicode) pxPut(out,">>")
+    pxEnd(d)
+    pxBegin(d,child)
+    pxPut(out,"<< /Type /Font /Subtype ")
+    if load(f+88) {pxPut(out,"/CIDFontType0")} else {pxPut(out,"/CIDFontType2 /CIDToGIDMap /Identity")}
+    pxPut(out," /BaseFont /") pxFontName(out,load(e+8),subset)
+    pxPut(out," /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor ")
+    pxRef(out,descriptor) pxPut(out,"/W [")
+    var g=0
+    while g<glyphs {
+        if load(used+g*8)!=0 {
+            pxPutInt(out,g) pxPut(out," [") pxPutInt(out,pxAdvance(f,g)*1000/units) pxPut(out,"] ")
+        }
+        g=g+1
+    }
+    pxPut(out,"] >>")
+    pxEnd(d)
+    pxBegin(d,descriptor)
+    pxPut(out,"<< /Type /FontDescriptor /FontName /") pxFontName(out,load(e+8),subset)
+    pxPut(out," /Flags 4 /ItalicAngle 0 /StemV 80 /FontBBox [-500 -300 1500 1100] /Ascent ")
+    pxPutInt(out,load(f+64)*1000/units) pxPut(out," /Descent ") pxPutInt(out,load(f+72)*1000/units)
+    pxPut(out," /CapHeight ") pxPutInt(out,load(f+64)*700/units)
+    if load(f+88) {pxPut(out," /FontFile3 ")} else {pxPut(out," /FontFile2 ")}
+    pxRef(out,program) pxPut(out,">>")
+    pxEnd(d)
+    var data=load(f) var size=load(f+8)
+    if subset!=0 {data=load(subset) size=load(subset+8)}
+    var extra=pxBuf()
+    if load(f+88) {pxPut(extra,"/Subtype /OpenType")}
+    else {pxPut(extra,"/Length1 ") pxPutInt(extra,size)}
+    pxPutByte(extra,0)
+    pxStream(d,program,load(extra),data,size)
+    pxBufFree(extra)
+    if subset!=0 {pxBufFree(subset)}
+    var cm=pxBuf()
+    pxPut(cm,"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /DragonMap def /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange\n")
+    g=0
+    while g<glyphs {
+        var v=load(used+g*8)
+        // Glyph 0 stands for every missing character, so it has no text of its own.
+        if v!=0 and g!=0 {
+            pxPut(cm,"1 beginbfchar <") pxPutHex(cm,g,4) pxPut(cm,"> <")
+            var i=0
+            while i<3 {
+                var c=((v>>(i*21)) & 2097151)-1
+                if c>=65536 {pxPutHex(cm,55296+((c-65536)>>10),4) pxPutHex(cm,56320+((c-65536) & 1023),4)}
+                elif c>=0 {pxPutHex(cm,c,4)}
+                i=i+1
+            }
+            pxPut(cm,"> endbfchar\n")
+        }
+        g=g+1
+    }
+    pxPut(cm,"endcmap CMapName currentdict /CMap defineresource pop end end")
+    pxStream(d,unicode,"",load(cm),load(cm+8))
+    pxBufFree(cm)
+    return 0
+}
+// Subset fonts carry a six-letter tag, as the PDF format asks.
+func pxFontName(out,id,subset) {
+    if subset!=0 {
+        var v=id var i=0
+        while i<6 {pxPutByte(out,65+v%26) v=v/26 i=i+1}
+        pxPutByte(out,43)
+    }
+    pxPut(out,"DragonFont")
+    return pxPutInt(out,id)
+}
+// The document's entry for a face, made on first use.
+func pxFaceEntry(d,f) {
+    var list0=load(d+24) var i=0
+    while i<load(d+32) {
+        if load(load(list0+i*8))==f {return load(list0+i*8)}
+        i=i+1
+    }
+    if i>=64 {return 0}
+    var e=C_calloc(3,8)
+    store(e,f) store(e+8,pxNewObject(d)) store(e+16,C_calloc(load(f+24)+1,8))
+    store(list0+i*8,e) store(d+32,i+1)
+    return e
+}
+// Width in points of text set in the built-in face, close to Helvetica.
+func pxBuiltinWidth(text,size) {
+    return dmul(dmul(i2d(C_strlen(text)),0.5),size)
+}
+func pxColour(c,op,operator) {
+    pxPutNum(c,pd(op,string("r"))) pxPutNum(c,pd(op,string("g"))) pxPutNum(c,pd(op,string("b")))
+    return pxPut(c,operator)
+}
+// Writes text with the built-in face; returns its approximate width.
+func pxBuiltinText(c,text,op) {
+    var size=pd(op,string("size"))
+    var face=1
+    if truth(lookup(op,string("bold"))) {face=2}
+    if truth(lookup(op,string("italic"))) {face=face+2}
+    pxPut(c,"/F") pxPutInt(c,face) pxPut(c," ") pxPutNum(c,size) pxPut(c,"Tf ")
+    pxPutNum(c,pd(op,string("x"))) pxPutNum(c,pd(op,string("y"))) pxPut(c,"Td (")
+    var at=C_calloc(1,8)
+    store(at,text)
+    while octet(load(at))!=0 {pxEscape(c,pxWinAnsi(pxNextChar(at)))}
+    pxPut(c,") Tj ET\n")
+    C_free(at)
+    return pxBuiltinWidth(text,size)
+}
+// Writes a shaped line with embedded fonts and returns its width.
+func pxShapedText(d,c,b,op) {
+    var x=pd(op,string("x")) var y=pd(op,string("y")) var size=pd(op,string("size"))
+    var n=load(b+8)
+    var order=pxVisualOrder(b)
+    var places=C_calloc(n+1,8)
+    var pen=x var i=0
+    while i<n {
+        var k=load(order+i*8) var rec=pxRec(b,k)
+        if load(rec+64)<0 and load(rec+16)!=0 {
+            store(places+k*8,pen)
+            pen=dadd(pen,ddiv(dmul(i2d(load(rec+32)),size),i2d(load(load(rec+16)+16))))
+        }
+        i=i+1
+    }
+    var open0=0 var current=0 var expected=0
+    i=0
+    while i<n {
+        var k=load(order+i*8) var rec=pxRec(b,k) var f=load(rec+16)
+        i=i+1
+        if f==0 {continue}
+        var e=pxFaceEntry(d,f)
+        if e==0 {continue}
+        var units=load(f+16) var g=load(rec+8)
+        store(load(e+16)+g*8,load(rec))
+        var mark=load(rec+64)>=0
+        var moved=mark or load(rec+40)!=0 or load(rec+48)!=0
+        if open0 and (e!=current or moved or expected==0) {pxPut(c,"] TJ\n") open0=0}
+        if e!=current {
+            pxPut(c,"/E") pxPutInt(c,load(e+8)) pxPut(c," ") pxPutNum(c,size) pxPut(c,"Tf ")
+            current=e
+        }
+        if not open0 {
+            var px=load(places+k*8)
+            var shift0=load(rec+40)
+            if mark {
+                px=load(places+load(rec+64)*8)
+                shift0=shift0+load(pxRec(b,load(rec+64))+40)
+            }
+            px=dadd(px,ddiv(dmul(i2d(shift0),size),i2d(units)))
+            var py=dadd(y,ddiv(dmul(i2d(load(rec+48)),size),i2d(units)))
+            pxPut(c,"1 0 0 1 ") pxPutNum(c,px) pxPutNum(c,py) pxPut(c,"Tm [")
+            open0=1
+        }
+        pxPut(c,"<") pxPutHex(c,g,4) pxPut(c,">")
+        var adjust=pxAdvance(f,g)*1000/units-load(rec+32)*1000/units
+        expected=1
+        if moved {expected=0}
+        elif adjust!=0 {pxPut(c," ") pxPutNum(c,i2d(adjust)) pxPut(c," ")}
+    }
+    if open0 {pxPut(c,"] TJ\n")}
+    pxPut(c,"ET\n")
+    C_free(order) C_free(places)
+    return dsub(pen,x)
+}
+// Writes one text operation. `faces` maps font names to registered faces.
+func pxText(d,c,op,faces,annots) {
+    var x=pd(op,string("x")) var y=pd(op,string("y")) var size=pd(op,string("size"))
+    var key=lookup(op,string("font_name"))
+    if key==0 {key=string("regular") if truth(lookup(op,string("bold"))) {key=string("bold")}}
+    var primary=index(faces,key)
+    if primary!=0 {primary=un(primary)}
+    var text=cstr(lookup(op,string("text")))
+    pxColour(c,op,"rg BT ")
+    var width=0
+    if primary==0 and pxPlainText(text) {width=pxBuiltinText(c,text,op)}
+    else {
+        var s=pxFontSet(primary,1)
+        var k=0
+        while k<length(faces) {pxAddFace(s,un(itervalue(faces,k))) k=k+1}
+        var b=pxLayout(text,s,load(d+40))
+        var usable=load(b+8)==0
+        if load(b+8)>0 {usable=load(pxRec(b,0)+16)!=0}
+        if usable {width=pxShapedText(d,c,b,op)}
+        else {width=pxBuiltinText(c,text,op)}
+        pxFreeLayout(b) C_free(s)
+    }
+    var url=lookup(op,string("url"))
+    if kind(url)==4 and C_strpbrk(url+8,"'\\\r\n")==0 and (C_strncmp(url+8,"https://",8)==0 or C_strncmp(url+8,"http://",7)==0) {
+        pxPut(annots,"<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [")
+        pxPutNum(annots,x) pxPutNum(annots,y) pxPutNum(annots,dadd(x,width)) pxPutNum(annots,dadd(y,size))
+        pxPut(annots,"] /A << /S /URI /URI (")
+        var i=0
+        while octet(url+8+i)!=0 {pxEscape(annots,octet(url+8+i)) i=i+1}
+        pxPut(annots,") >> >> ")
+    }
+    return 0
+}
+// Embeds a PNG and returns its object number, or 0.
+func pxImageObject(d,data) {
+    if kind(data)!=5 {return 0}
+    var size=length(data)
+    var img=pxPng(byteData(data,size),size)
+    if img==0 {return 0}
+    var w=load(img) var h=load(img+8) var q=load(img+24)
+    var rgb=C_calloc(w*h,3) var alpha=C_calloc(w,h) var i=0
+    while i<w*h {
+        C_memcpy(rgb+i*3,q+i*4,3)
+        poke(alpha+i,octet(q+i*4+3))
+        i=i+1
+    }
+    var mask=0
+    var extra=pxBuf()
+    pxPut(extra,"/Type /XObject /Subtype /Image /BitsPerComponent 8 /Width ") pxPutInt(extra,w)
+    pxPut(extra," /Height ") pxPutInt(extra,h)
+    var common=load(extra+8)
+    if load(img+16) {
+        mask=pxNewObject(d)
+        pxPut(extra," /ColorSpace /DeviceGray") pxPutByte(extra,0)
+        pxStream(d,mask,load(extra),alpha,w*h)
+        store(extra+8,common)
+    }
+    pxPut(extra," /ColorSpace /DeviceRGB")
+    if mask!=0 {pxPut(extra," /SMask ") pxRef(extra,mask)}
+    pxPutByte(extra,0)
+    var id=pxNewObject(d)
+    pxStream(d,id,load(extra),rgb,w*h*3)
+    pxBufFree(extra) C_free(rgb) C_free(alpha)
+    pxDrop(img)
+    return id
+}
+// Writes a page and its content; returns 0 when an image cannot be read.
+func pxPage(d,page,pageId,faces,parent) {
+    var out=load(d)
+    var ops=index(page,string("ops"))
+    if kind(ops)!=5 {return 0}
+    var c=pxBuf() var annots=pxBuf() var images=pxBuf()
+    var j=0 var ok=1
+    while j<length(ops) and ok {
+        var op=iter(ops,j)
+        j=j+1
+        if kind(op)!=6 {ok=0 break}
+        var t=lookup(op,string("type"))
+        pxPut(c,"q ")
+        if equal(t,string("line")) {
+            pxColour(c,op,"RG ") pxPutNum(c,pd(op,string("w"))) pxPut(c,"w ")
+            pxPutNum(c,pd(op,string("x1"))) pxPutNum(c,pd(op,string("y1"))) pxPut(c,"m ")
+            pxPutNum(c,pd(op,string("x2"))) pxPutNum(c,pd(op,string("y2"))) pxPut(c,"l S ")
+        } elif equal(t,string("rect")) {
+            var filled=truth(lookup(op,string("filled")))
+            if filled {pxColour(c,op,"rg ")} else {pxColour(c,op,"RG 2 w ")}
+            pxPutNum(c,pd(op,string("x"))) pxPutNum(c,pd(op,string("y")))
+            pxPutNum(c,pd(op,string("w"))) pxPutNum(c,pd(op,string("h")))
+            if filled {pxPut(c,"re f ")} else {pxPut(c,"re S ")}
+        } elif equal(t,string("text")) {pxText(d,c,op,faces,annots)}
+        elif equal(t,string("image")) {
+            var data=lookup(op,string("data"))
+            if kind(data)==5 {
+                var id=pxImageObject(d,data)
+                if id==0 {ok=0}
+                else {
+                    pxPut(images,"/I") pxPutInt(images,id) pxPut(images," ") pxRef(images,id)
+                    pxPutNum(c,pd(op,string("w"))) pxPut(c,"0 0 ") pxPutNum(c,pd(op,string("h")))
+                    pxPutNum(c,pd(op,string("x"))) pxPutNum(c,pd(op,string("y")))
+                    pxPut(c,"cm /I") pxPutInt(c,id) pxPut(c," Do ")
+                }
+            }
+        }
+        pxPut(c,"Q\n")
+    }
+    var content=pxNewObject(d)
+    pxStream(d,content,"",load(c),load(c+8))
+    pxPutByte(annots,0) pxPutByte(images,0)
+    pxBegin(d,pageId)
+    pxPut(out,"<< /Type /Page /Parent ") pxRef(out,parent)
+    pxPut(out,"/MediaBox [0 0 ") pxPutNum(out,pd(page,string("width"))) pxPutNum(out,pd(page,string("height")))
+    pxPut(out,"] /Contents ") pxRef(out,content)
+    pxPut(out,"/Annots [") pxPut(out,load(annots))
+    pxPut(out,"] /Resources << /XObject << ") pxPut(out,load(images))
+    pxPut(out,">> /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R ")
+    var k=0
+    while k<load(d+32) {
+        var e=load(load(d+24)+k*8)
+        pxPut(out,"/E") pxPutInt(out,load(e+8)) pxPut(out," ") pxRef(out,load(e+8))
+        k=k+1
+    }
+    pxPut(out,">> >> >>")
+    pxEnd(d)
+    pxBufFree(c) pxBufFree(annots) pxBufFree(images)
+    return ok
+}
+func pxBuiltinFont(d,id,name) {
+    var out=load(d)
+    pxBegin(d,id)
+    pxPut(out,"<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /") pxPut(out,name) pxPut(out," >>")
+    return pxEnd(d)
+}
+func pxPdfSave(a,n) {
+    var doc=param(a,n,0) var pages=index(doc,string("pages")) var fonts=index(doc,string("fonts"))
+    if kind(pages)!=5 or kind(fonts)!=6 {fail("Doc handle required")}
+    var d=C_calloc(6,8)
+    store(d,pxBuf()) store(d+8,pxBuf())
+    store(d+24,C_calloc(65,8)) store(d+40,C_calloc(32,8))
+    var out=load(d)
+    pxPut(out,"%PDF-1.7\n")
+    var i=0
+    while i<6 {pxNewObject(d) i=i+1}
+    pxBuiltinFont(d,3,"Helvetica") pxBuiltinFont(d,4,"Helvetica-Bold")
+    pxBuiltinFont(d,5,"Helvetica-Oblique") pxBuiltinFont(d,6,"Helvetica-BoldOblique")
+    var faces=map() var ok=1
+    i=0
+    while i<length(fonts) {
+        var key=iter(fonts,i)
+        if key!=0 {
+            var data=index(itervalue(fonts,i),string("data"))
+            var f=0
+            if kind(data)==5 {
+                var size=length(data)
+                var copy=C_calloc(1,size+1)
+                C_memcpy(copy,byteData(data,size),size)
+                f=pxFace(copy,size)
+                if f==0 {C_free(copy)}
+                // A collection holding PostScript outlines cannot be embedded.
+                elif load(f+88) and load(f+112)!=0 {C_free(copy) C_free(f) f=0}
+            }
+            if f==0 {ok=0}
+            else {set(faces,key,integer(f))}
+        }
+        i=i+1
+    }
+    var count=length(pages)
+    var ids=C_calloc(count+1,8)
+    i=0
+    while i<count and ok {
+        store(ids+i*8,pxNewObject(d))
+        ok=pxPage(d,iter(pages,i),load(ids+i*8),faces,2)
+        i=i+1
+    }
+    i=0
+    while i<load(d+32) {
+        var e=load(load(d+24)+i*8)
+        if ok {pxEmbed(d,e)}
+        C_free(load(e+16)) C_free(e)
+        i=i+1
+    }
+    i=0
+    while i<length(faces) {
+        var f=un(itervalue(faces,i))
+        C_free(load(f)) C_free(f)
+        i=i+1
+    }
+    pxFreeSystem(load(d+40)) C_free(load(d+24))
+    var result=0
+    if ok {
+        pxBegin(d,1) pxPut(out,"<< /Type /Catalog /Pages 2 0 R >>") pxEnd(d)
+        pxBegin(d,2)
+        pxPut(out,"<< /Type /Pages /Count ") pxPutInt(out,count) pxPut(out," /Kids [")
+        i=0
+        while i<count {pxRef(out,load(ids+i*8)) i=i+1}
+        pxPut(out,"] >>")
+        pxEnd(d)
+        var xref=load(out+8) var total=load(d+16)
+        pxPut(out,"xref\n0 ") pxPutInt(out,total+1) pxPut(out,"\n0000000000 65535 f \n")
+        i=0
+        while i<total {
+            var where=load(load(load(d+8))+i*8) var place=1000000000
+            while place>0 {pxPutByte(out,48+(where/place)%10) place=place/10}
+            pxPut(out," 00000 n \n")
+            i=i+1
+        }
+        pxPut(out,"trailer\n<< /Root 1 0 R /Size ") pxPutInt(out,total+1)
+        pxPut(out," >>\nstartxref\n") pxPutInt(out,xref) pxPut(out,"\n%%EOF\n")
+        result=byteList(load(out),load(out+8))
+    }
+    pxBufFree(load(d+8)) pxBufFree(out) C_free(d) C_free(ids)
+    if not ok {fail("PDF rendering failed")}
+    return result
+}

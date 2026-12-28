@@ -1,0 +1,16 @@
+{
+  "name": "dragon_sketch",
+  "version": "1.0.0",
+  "description": "Finger/pen sketch pad widget that also renders the strokes to a PNG (pure Dragon, no native code)",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "android",
+    "ios",
+    "windows",
+    "linux"
+  ],
+  "main": "lib/dragon_sketch.dgn"
+}

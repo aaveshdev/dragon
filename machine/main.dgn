@@ -1,0 +1,435 @@
+func g_int_lit(v) {return str(v)}
+func g_f17(v) {return str(v)}
+func mc_home() {
+    var home=os.getenv("DRAGON_HOME")
+    if home!=null and home!="" {return home}
+    var exe=os.exe()
+    if exe==null {raise "set DRAGON_HOME to the directory containing machine/rt.dgn"}
+    var dir=ca_parent(exe)
+    while dir.ends_with("/.") {dir=dir.substring(0,len(dir)-2)}
+    // An unpacked Linux or macOS release has bin/dragon, with the rest in templates/.
+    var beside=ca_join(ca_parent(dir),"templates")
+    if not file.is_dir(ca_join(dir,"app")) and file.is_dir(ca_join(beside,"app")) {return beside}
+    return dir
+}
+func hostTarget() {
+    if os.name()=="windows" {
+        if os.arch()=="aarch64" {return "windows-arm64"}
+        return "windows-x64"
+    }
+    if os.name()=="macos" {
+        if os.arch()=="aarch64" {return "macos-arm64"}
+        return "macos-x64"
+    }
+    if os.arch()=="aarch64" {return "linux-arm64"}
+    if os.arch()=="arm" {return "linux-arm32"}
+    return "linux-x64"
+}
+func mc_help() {
+    showln("Dragon v"+DIRECT_VERSION)
+    showln("dragon --rebuild [-o path]")
+    showln("dragon run file.dgn [arguments...]")
+    showln("dragon --lib|--app file.dgn --target android-all|ios-all [-o stem]")
+    showln("dragon -c file.dgn [-o path] [--freestanding | --generic]")
+    showln("dragon --lib|--app file.dgn --target android-all|ios-all [-o stem]")
+    showln("dragon -c file.dgn --lib -o name")
+    showln("dragon -c main.dgn --app [--test-main] -o path")
+    showln("dragon -c main.dgn --desktop -o path")
+    showln("dragon build project --platform linux|android|ios|windows [-o path]")
+    showln("--target linux-x64|linux-arm64|linux-arm32|windows-x64|android-arm64|android-arm32|android-x64")
+    showln("--target wasm32|wasm32-wasi, --gpu, --gpu-single")
+    showln("--target ios-arm64|ios-arm64-sim|ios-x86_64-sim|macos-arm64|macos-x64 (libraries)")
+    showln("--baremetal x86_64|aarch64|riscv64|x86_64-uefi|aarch64-uefi|dxe")
+    showln("--kernel FILE|FOLDER --embed FILE  (with --baremetal, may be repeated)")
+    showln("--jni-package org.example --jni-class Native  (ELF libraries)")
+}
+func mc_mkdir(path) {
+    if path=="" or file.is_dir(path) {return null}
+    var parent=ca_parent(path)
+    if parent==path {raise "invalid directory "+path}
+    mc_mkdir(parent)
+    if not file.mkdir(path) and not file.is_dir(path) {raise "cannot create "+path}
+}
+// Support sources carried inside the compiler. A copy on disk takes priority.
+func mc_asset(home,name) {
+    var text=file.read_all(ca_join(home,name))
+    if text==null {text=mc_embedded(name)}
+    if text==null {raise "missing "+name+", set DRAGON_HOME to the Dragon folder"}
+    return text
+}
+func mc_quote(s) {
+    return "\""+s.replace("\\","\\\\").replace("\"","\\\"").replace("\r","\\r").replace("\n","\\n").replace("\t","\\t")+"\""
+}
+func mc_bare(lines) {
+    var out=[]
+    for line in lines {
+        var text=line.trim()
+        if text!="" and not text.starts_with("//") {out.push(text)}
+    }
+    return out
+}
+// Source text of mc_embedded(name), built from the files under home, without
+// their comments. Each file is stored as string blocks of about 4000 characters.
+func mc_embed_source(home) {
+    var names=["machine/rt.dgn","machine/jni.dgn","machine/winui.dgn","machine/desktop.dgn","machine/standard.dgn","machine/documents.dgn","machine/host.dgn","machine/print.dgn","machine/network.dgn","machine/ffi.dgn","machine/sqlite.dgn","machine/threads.dgn","machine/windows.dgn","machine/winregex.dgn","machine/portable.dgn","machine/media.dgn","machine/webp.dgn","machine/mp3.dgn","machine/vorbis.dgn","machine/shaping.dgn","machine/mobile.dgn","machine/winnet.dgn","machine/metal.dgn","machine/metalany.dgn","machine/metalarm.dgn","machine/metalrv.dgn","machine/wasmos.dgn","machine/gpu.dgn","machine/wasmhost.js","machine/freestanding.dgn","machine/upper.txt","machine/lower.txt"]
+    var code=["func mc_embedded(name) {"]
+    for name in names {
+        var text=file.read_all(ca_join(home,name))
+        if text==null {raise "missing compiler source "+name}
+        var lines=text.replace("\r","").split("\n")
+        if name.ends_with(".dgn") {lines=mc_bare(lines)}
+        code.push("    if name=="+mc_quote(name)+" {\n        var p=[]")
+        var block=[]
+        var size=0
+        var i=0
+        while i<len(lines) {
+            block.push(lines[i])
+            size=size+len(lines[i])+1
+            i=i+1
+            if size>=4000 or i==len(lines) {
+                code.push("        p.push("+mc_quote(block.join("\n"))+")")
+                block=[]
+                size=0
+            }
+        }
+        code.push("        return p.join(\"\\n\")\n    }")
+    }
+    code.push("    return null\n}")
+    return code.join("\n")+"\n"
+}
+// Bootstrap in Dragon itself. The manifest contains only Dragon sources.
+// Use a list and a single join to avoid quadratic string concatenation.
+func mc_compiler_source(home) {
+    var files=file.read_all(ca_join(home,"compiler.files"))
+    if files==null {raise "cannot find compiler.files under "+home}
+    var parts=[]
+    for path in files.split("\n") {
+        var name=path.trim()
+        if name=="machine/embedded.dgn" {parts.push(mc_embed_source(home))}
+        elif name!="" {
+            var src=file.read_all(ca_join(home,name))
+            if src==null {raise "missing compiler source "+name}
+            if name=="machine/cli.dgn" {src=cli_dated(src)}
+            parts.push(src)
+        }
+    }
+    if len(parts)==0 {raise "empty compiler.files"}
+    return parts.join("\n")
+}
+// A project is a UI app when its flattened program contains the dragon/ui entry points.
+func mc_uses_ui(ast) {
+    var found={}
+    g_collect_top_level_funcs(ast,found)
+    return found["_v_dragon_host_render"]!=null
+}
+func mc_link_mac(archive,program) {
+    var arch="x86_64"
+    if ARM {arch="arm64"}
+    var libs=mc_mac_libs()
+    var rc=os.system("cc -arch "+arch+" -mmacosx-version-min=11.0 -o "+shellQuote(program)+" -Xlinker -force_load -Xlinker "+shellQuote(archive)+libs[0])
+    if rc!=0 {
+        if len(libs[1])>0 {raise "linking failed. This program uses libraries macOS does not include ("+libs[1].join(", ")+"). Install them with Homebrew."}
+        raise "linking failed. Install the Xcode command line tools: xcode-select --install"
+    }
+}
+// The linker flags for what the program uses, and the names that need Homebrew.
+func mc_mac_libs() {
+    var flags="" var extra=[]
+    for lib in X_LIBS {
+        var name=lib.split(".so")[0]
+        if ["libc","libm","libdl"].contains(name) {continue}
+        flags=flags+" -l"+name.substring(3,len(name))
+        if name=="libobjc" {flags=flags+" -framework Foundation" continue}
+        if not ["libsqlite3","libxml2","libcurl","libz"].contains(name) {extra.push(name)}
+    }
+    if len(extra)>0 {
+        for dir in ["/opt/homebrew/lib","/usr/local/lib"] {
+            if file.is_dir(dir) {flags=" -L"+dir+flags break}
+        }
+    }
+    return [flags,extra]
+}
+// The module, and for pages and Node a script that loads it.
+func wasmFile(ast,home,inp,output,lib) {
+    var stem=output
+    if stem==null {stem=ca_join(ca_parent(inp),ca_stem(inp))}
+    for end in [".wasm",".js"] {if stem.ends_with(end) {stem=stem.substring(0,len(stem)-len(end))}}
+    wacompile(ast,lib,home)
+    if not file.publish(stem+".wasm",WA_MODULE,False) {raise "cannot write "+stem+".wasm"}
+    if not WA_WEB {return null}
+    var name=ca_base(stem) var about=[] var types=[]
+    if lib {
+        var plain={"I":"number | bigint","F":"number","S":"string","B":"boolean","L":"string[]"}
+        for f in cn_resolve(ast,True)[2] {
+            var sig=CN_SIGS["f:"+f] var kinds="" var params=[]
+            for p in sig[0] {kinds=kinds+p[1] params.push(p[0]+": "+plain[p[1]])}
+            about.push(mc_quote(f)+":["+mc_quote(kinds)+","+mc_quote(sig[1])+"]")
+            types.push("  "+f+"("+params.join(", ")+"): "+plain[sig[1]]+";")
+        }
+        file.write(stem+".d.ts","export interface Library {\n"+types.join("\n")+"\n}\nexport function load(options?: object): Promise<Library>;\n")
+    }
+    var text=mc_asset(home,"machine/wasmhost.js").replace("__DRAGON_FILE__",name+".wasm").replace("__DRAGON_STEM__",name)
+    if not file.write(stem+".js",text.replace("__DRAGON_EXPORTS__","{"+about.join(",")+"}")) {raise "cannot write "+stem+".js"}
+}
+func mc_main() {
+    var bundle=False var xc=False
+    var inp=null var output=null var lib=False var app=False var test=False
+    var run=False var args=[] var compile=False var target=null var project=False var rebuild=False
+    var home=mc_home()
+    CA_PARTS=ca_join(home,"app")
+    if cli_dispatch(home) {return null}
+    var i=0
+    while i<len(argv) {
+        var a=argv[i] i=i+1
+        if a=="-c" or a=="build" or a=="--native" or a=="--machine" {compile=True}
+        elif a=="--rebuild" {rebuild=True compile=True}
+        elif a=="--help" or a=="-h" {mc_help() return null}
+        elif a=="--desktop" {M_DESKTOP=True app=True compile=True}
+        elif a=="--platform" {
+            compile=True
+            if i>=len(argv) {raise "missing platform"}
+            target=argv[i] i=i+1 project=True
+        }
+        elif a=="--freestanding" {S_STRICT=True compile=True}
+        elif a=="--xcframework" {xc=True compile=True}
+        elif a=="--gpu" or a=="--gpu-single" {GPU=True GPU_SINGLE=a=="--gpu-single"}
+        elif a=="--generic" {S_DISABLE=True}
+        elif a=="--lib" {lib=True compile=True}
+        elif a=="--app" {app=True compile=True}
+        elif a=="--test-main" {test=True}
+        elif a=="--jni-package" or a=="--jni-class" {
+            if i>=len(argv) or argv[i]=="" {raise "missing argument to "+a}
+            if a=="--jni-package" {JNI_PKG=argv[i]} else {JNI_CLS=argv[i]}
+            i=i+1
+        }
+        elif a=="--baremetal" {
+            if i>=len(argv) {raise "missing bare-metal architecture"}
+            target="bare-"+argv[i] i=i+1 compile=True
+        }
+        elif a=="--kernel" or a=="--embed" {
+            if i>=len(argv) {raise "missing argument to "+a}
+            var given=argv[i] i=i+1
+            if a=="--kernel" {METAL_KERNEL.push(given)}
+            else {
+                // file, or name=file
+                var cut=given.index_of("=") var name=ca_base(given.replace("\\","/"))
+                if cut>0 {name=given.substring(0,cut) given=given.substring(cut+1,len(given))}
+                var size=int(file.size(given))
+                if size<0 or file.is_dir(given) {raise "cannot read "+given}
+                METAL_EMBED.push([name,given,size])
+            }
+        }
+        elif a=="--load-address" or a=="--stack-address" {
+            if i>=len(argv) {raise "missing address"}
+            var addr=ch_number(argv[i]) i=i+1
+            if a=="--load-address" {E32_BASE=addr} else {E32_STACK=addr}
+        }
+        elif a=="--include-dir" {
+            if i>=len(argv) {raise "missing include directory"}
+            CH_PATHS.push(argv[i]) i=i+1
+        }
+        elif a=="--target" or a=="-o" {
+            if i>=len(argv) {raise "missing argument to "+a}
+            if a=="-o" {output=argv[i]} else {target=argv[i]}
+            compile=True i=i+1
+        }
+        elif a=="run" { run=True }
+        elif a=="--version" or a=="-v" {cli_version() return null}
+        elif a.starts_with("-") {raise "unknown option "+a}
+        elif inp==null { inp=a if run {args=argv.slice(i,len(argv)) break} }
+        else {args=argv.slice(i-1,len(argv)) break}
+    }
+    if rebuild {
+        if inp!=null or app or lib or project or run or S_STRICT {raise "use --rebuild [-o path]"}
+        inp=ca_join(home,"compiler.files")
+        if output==null {output=ca_join(home,"dragon")}
+    }
+    if inp==null and (project or argv[0]=="build" or argv[0]=="run") {inp="."}
+    if target=="android-x86_64" {target="android-x64"}
+    if target=="android-armeabi-v7a" or target=="android-arm" {target="android-arm32"}
+    if target=="android-all" {target="android-arm64" bundle=True}
+    elif target=="ios-all" or target=="ios-arm64,ios-arm64-sim,ios-x86_64-sim" {target="ios-arm64" bundle=True}
+    if xc and (not bundle or target!="ios-arm64") {raise "--xcframework requires --target ios-all"}
+    if bundle and (project or test or M_DESKTOP or S_STRICT or not (app or lib)) {raise "bundle requires --app or --lib and --target"}
+    if ["xtensa-ram","esp8266-ram","esp32-ram","esp32s2-ram","esp32s3-ram","esp8266-image"].contains(target) {
+        if not compile or inp==null or lib or app or project or run or rebuild or P_QEMU or len(args)>0 {raise "Xtensa RAM needs standalone source"}
+        XE_8266=target=="esp8266-ram" or target=="esp8266-image"
+        XE_ESP32=target=="esp32-ram"
+        XE_IMAGE=target=="esp8266-image"
+        XE_BASE=E32_BASE==0x80000000?(XE_IMAGE?0x40100000:0):E32_BASE
+        XE_STACK=E32_STACK==0x80010000?(XE_IMAGE?0x3fffc000:0):E32_STACK
+        var source=file.read_all(inp)
+        if source==null {raise "cannot read "+inp}
+        xtensa_compile(tplainast(ca_parse_source(source,inp)),inp,output)
+        return null
+    }
+    if target=="cortex-m-ram" or target=="rp2040-ram" or target=="stm32f103-ram" {
+        if not compile or inp==null or lib or app or project or run or rebuild or P_QEMU or len(args)>0 {raise "Thumb RAM needs standalone source"}
+        T_PICO=target=="rp2040-ram"
+        T_STM=target=="stm32f103-ram"
+        if T_STM {T_STACK=0x20005000}
+        if E32_BASE!=0x80000000 {T_BASE=E32_BASE}
+        if E32_STACK!=0x80010000 {T_STACK=E32_STACK}
+        var source=file.read_all(inp)
+        if source==null {raise "cannot read "+inp}
+        thumb_compile(tplainast(ca_parse_source(source,inp)),inp,output)
+        return null
+    }
+    if target=="rv32-ram" or target=="esp32c3-ram" {
+        E32_ESP=target=="esp32c3-ram"
+        if not compile or inp==null or lib or app or project or run or rebuild or P_QEMU or len(args)>0 {raise "RV32 RAM needs a standalone source build"}
+        var source=file.read_all(inp)
+        if source==null {raise "cannot read "+inp}
+        if inp.ends_with(".c") or inp.ends_with(".cpp") or inp.ends_with(".cc") {rv32c_compile(inp,output) return null}
+        var ast=tplainast(ca_parse_source(source,inp))
+        for s in ast[2] {if s[0]=="Import" and s[2]=="rv32/native" {rv32c_compile(inp,output,ab_generate(ast,True)) return null}}
+        rv32embed_compile(ast,inp,output)
+        return null
+    }
+    if target=="avr-atmega328p" or target=="avr-uno" or target=="avr-nano" or target=="bare-avr" or target=="avr-mega" or target=="avr-atmega2560" {
+        AV_MEGA=target=="avr-mega" or target=="avr-atmega2560"
+        if not compile or inp==null or lib or app or project or run or rebuild or P_QEMU or len(args)>0 {raise "AVR needs a standalone -c source.dgn build"}
+        var source=file.read_all(inp)
+        if source==null {raise "cannot read "+inp}
+        if inp.ends_with(".c") or inp.ends_with(".cpp") or inp.ends_with(".cc") or inp.ends_with(".ino") {
+            if AV_MEGA {raise "C input supports avr-uno, avr-nano and avr-atmega328p only"}
+            avrc_compile(inp,output,avrc_headers())
+            return null
+        }
+        var ast=tplainast(ca_parse_source(source,inp))
+        if ab_has(ast) {
+            if AV_MEGA {raise "native C header bridge currently requires ATmega328P"}
+            avrc_compile(inp,output,avrc_headers(),ab_generate(ast))
+        } else {avr_compile(ast,inp,output)}
+        return null
+    }
+    selectTarget(target)
+    var dir="" var meta={}
+    var outGiven=output!=null
+    if inp!=null and file.is_dir(inp) {
+        dir=inp
+        var manifest=file.read_all(ca_join(dir,"package.json"))
+        if manifest==null {raise "missing package.json"}
+        meta=json.decode(manifest)
+        if typeof(meta)!="map" {raise "invalid package.json"}
+        var entry=meta.get("main","lib/main.dgn")
+        if typeof(entry)!="string" {raise "invalid package.json main"}
+        inp=ca_join(dir,entry)
+        if not app and not lib {project=True}
+        if output==null {
+            if project and PLATFORM!="linux" {output=ca_join(dir,projectDefaultDir(meta,PLATFORM))}
+            elif TARGET=="linux-x64" {output=ca_join(dir,"build/linux/"+ca_stem(inp))}
+            else {output=ca_join(dir,"build/"+TARGET+"/"+ca_stem(inp))}
+        }
+    }
+    if M_DESKTOP and PLATFORM!="linux" and not WIN {raise "desktop requires Windows or Linux"}
+    if rebuild and PLATFORM!="linux" and PLATFORM!="windows" and PLATFORM!="macos" {raise "compiler hosts must target Linux, Windows or macOS"}
+    if WASM and (app or project or run or rebuild or S_STRICT) {raise "WebAssembly builds are programs (-c) or libraries (--lib)"}
+    if BARE and (app or project or lib or run or rebuild) {raise "bare-metal needs a standalone program"}
+    var linuxProj=project and PLATFORM=="linux" and dir!="" and not outGiven and not test
+    if project {app=True M_DESKTOP=PLATFORM=="linux" and not linuxProj}
+    if ANDROID and app and not test and JNI_PKG==null {JNI_PKG="org.dragonlang.runtime" JNI_CLS="DragonNative"}
+    if APPLE and PLATFORM!="macos" and not lib and not (app and not test) {raise "Apple targets require --app or --lib"}
+    if JNI_PKG!=null or JNI_CLS!=null {
+        if JNI_PKG==null or JNI_CLS==null or not (lib or app and not test and not M_DESKTOP) or WIN or APPLE {raise "JNI requires --jni-package and --jni-class on an ELF library or UI library"}
+    }
+    if inp==null {raise "usage: dragon -c program.dgn [-o output] [--lib | --app [--test-main]]"}
+    if TARGET!=hostTarget() and run {raise "cannot run this target on the compiler host"}
+    if lib and app or test and not app or compile and run or test and M_DESKTOP or S_DISABLE and S_STRICT {raise "incompatible options"}
+    if compile and len(args)>0 {raise "unexpected argument "+args[0]}
+    if M_DESKTOP {test=True}
+    var text=null
+    if rebuild {text=mc_compiler_source(home)} else {text=file.read_all(inp)}
+    if text==null {raise "cannot read "+inp}
+    DG_ENTRY=rebuild?"compiler":ca_base(inp)
+    var ast=ca_parse_source(text,inp)
+    if lib {ast=cl_flatten(ast,ca_parent(inp),{})}
+    elif not rebuild {ast=ca_flatten_entry(ast,inp)}
+    var errors=lint_ast(ast,lint_extra_native(),False)
+    if len(errors[0])>0 {lint_report(errors) raise "lint failed"}
+    if not rebuild {ast=gpuProgram(ast)}
+    // a project without a UI is an ordinary console program
+    if project and dir!="" and (PLATFORM=="linux" or PLATFORM=="windows" or PLATFORM=="macos") and not mc_uses_ui(ast) {
+        project=False app=False linuxProj=False
+        if M_DESKTOP {M_DESKTOP=False test=False}
+        if not outGiven {output=ca_join(dir,"build/"+PLATFORM+"/"+ca_stem(inp))}
+        if P_RUN {run=True}
+    }
+    if WASM {wasmFile(ast,home,inp,output,lib) return null}
+    if bundle {
+        if output==null {output=ca_join(ca_parent(inp),ca_stem(inp))}
+        mobileLibrary(ast,home,app,output) return null
+    }
+    if linuxProj {linuxProject(home,ast,dir,meta) return null}
+    if project and PLATFORM!="linux" and dir!="" {
+        if test or S_STRICT or M_DESKTOP or ANDROID and (JNI_CLS!="DragonNative" or JNI_PKG!="org.dragonlang.runtime") {raise "invalid platform project options"}
+        projectEmit(home,ast,dir,output,meta) return null
+    }
+    if not compile {run=True}
+    if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)) if not WIN and not APPLE and app and not test {output=output+".so"}}
+    if APPLE and not lib and not output.ends_with(".a") {output=output+".a"}
+    if WIN and not lib {
+        if app and not test {if not output.ends_with(".dll") {output=output+".dll"}}
+        elif not output.ends_with(".exe") {output=output+".exe"}
+    }
+    var tmp=null
+    var header=null var hp=null
+    if lib {
+        var stem=ca_base(output)
+        if APPLE and stem.ends_with(".a") {stem=stem.substring(0,len(stem)-2)}
+        if WIN and stem.ends_with(".dll") {stem=stem.substring(0,len(stem)-4)}
+        if stem.ends_with(".so") {stem=stem.substring(0,len(stem)-3)}
+        header=cn_header(ast,stem)
+        hp=ca_join(ca_parent(output),stem+".h")
+        if WIN {output=ca_join(ca_parent(output),stem+".dll")}
+        else {
+            if not stem.starts_with("lib") {stem="lib"+stem}
+            if APPLE {output=ca_join(ca_parent(output),stem+".a")} else {output=ca_join(ca_parent(output),stem+".so")}
+        }
+    }
+    if not run and (ca_norm(output)==ca_norm(inp) or hp!=null and ca_norm(hp)==ca_norm(inp)) {raise "input and output paths coincide"}
+    if ANDROID {SONAME=ca_base(output)}
+    if (not BARE or EFI or DXE) and len(METAL_EMBED)>0 or (not BARE or EFI) and len(METAL_KERNEL)>0 {raise "--kernel and --embed need --baremetal x86_64, aarch64 or riscv64, --kernel also works with dxe"}
+    IR_COMPACT=rebuild
+    mcompile(ast,app,test,lib,home)
+    if DXE {dxeFinish(ca_stem(output.replace("\\","/")))}
+    var rc=0
+    if not run {mc_mkdir(ca_parent(output))}
+    if run {tmp=os.private_dir() output=ca_join(tmp,"run") if WIN {output=output+".exe"}}
+    try {
+        if header!=null and not file.publish(hp,header,False) {raise "cannot write "+hp}
+        // On a Mac a program is finished by Apple's linker, which also signs it.
+        var program=null
+        if PLATFORM=="macos" and os.name()=="macos" and not lib and (not app or test) {
+            program=output
+            if program.ends_with(".a") {program=program.substring(0,len(program)-2)}
+            output=program+".a"
+        }
+        if not file.publish(output,X_B,not lib and (not app or test),METAL_EMBED) {raise "cannot write "+output}
+        if program!=null {
+            mc_link_mac(output,program)
+            file.delete(output)
+            output=program
+        }
+        if P_QEMU {
+            if not BARE {raise "--qemu needs --baremetal"}
+            var q="qemu-system-x86_64 -machine pc -cpu max -nographic -m 128M -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04"
+            if TARGET.contains("aarch64") {q="qemu-system-aarch64 -machine virt -cpu cortex-a72 -nographic -m 128M"}
+            if TARGET=="bare-riscv64" {q="qemu-system-riscv64 -machine virt -bios none -nographic -m 128M -no-reboot"}
+            os.system(q+" -kernel \""+output+"\"")
+        }
+        if run {
+            var runArgs=args
+            if os.name()=="windows" {
+                runArgs=[]
+                for ra in args {runArgs.push(ca_win_quote(ra))}
+            }
+            rc=os.run_image(output,runArgs)
+        }
+    } finally {
+        if run {file.delete(output) file.rmdir(tmp)}
+    }
+    if run {exit(rc)}
+}
+var DG_ENTRY="program"
+try {mc_main()} catch (why) {dg_fatal(str(why),DG_ENTRY) exit(1)}

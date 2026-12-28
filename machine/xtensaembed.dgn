@@ -1,0 +1,239 @@
+// Xtensa LX106/LX6/LX7 common core, no external assembler. Debugger-loaded RAM.
+var XE_B=[]
+var XE_VARS={}
+var XE_CONST={}
+var XE_ROOT=""
+var XE_BASE=0
+var XE_STACK=0
+var XE_8266=False
+var XE_ESP32=False
+var XE_IMAGE=False
+func xe24(w) {for q in [0,8,16] {XE_B.push((w>>q)&255)}}
+func xe32(w) {for q in [0,8,16,24] {XE_B.push((w>>q)&255)}}
+func xejump() {var p=len(XE_B) xe24(0) return p}
+func xepatch(p,d) {
+    var delta=d-p-4
+    if delta< -131072 or delta>131071 {raise "Xtensa jump exceeds range"}
+    var w=((delta&0x3ffff)<<6)|6
+    for q in [0,1,2] {XE_B[p+q]=(w>>(q*8))&255}
+}
+func xeli(r,v) {
+    if v< -2147483648 or v>4294967295 {raise "Xtensa word immediate out of range"}
+    if v>= -2048 and v<=2047 {
+        xe24(0xa002|(r<<4)|(((v>>8)&15)<<8)|((v&255)<<16))
+        return null
+    }
+    var p=xejump()
+    while len(XE_B)%4!=0 {XE_B.push(0)}
+    var literal=len(XE_B)
+    xe32(v)
+    var at=len(XE_B)
+    xepatch(p,at)
+    var off=(literal-((at+3)&0xfffffffc))>>2
+    xe24(1|(r<<4)|((off&65535)<<8))
+}
+func xemov(d,s) {xe24(0x200000|(d<<12)|(s<<8)|(s<<4))}
+func xeaddi(d,s,v) {xe24(0xc002|(s<<8)|(d<<4)|((v&255)<<16))}
+func xepush() {xeaddi(1,1,-16) xe24(0x6122)}
+func xepop() {xe24(0x2132) xeaddi(1,1,16)}
+func xeconst(e) {
+    if e[0]=="Int" {return e[2]}
+    if e[0]=="Bool" {return e[2]?1:0}
+    if e[0]=="Var" {
+        if CH_MAC[e[2]]!=null {return ch_eval(CH_MAC[e[2]],{},False,0)}
+        if XE_CONST[e[2]]!=null {return XE_CONST[e[2]]}
+    }
+    if e[0]=="Unary" and e[2]=="-" {return -xeconst(e[3])}
+    if e[0]=="Binary" {return ch_op(e[2],xeconst(e[3]),xeconst(e[4]))}
+    raise "Xtensa integer constant required"
+}
+
+func xe_store(addr,value) {xeli(3,addr) xeli(2,value) xe24(0x6322) xe24(0x0020c0)}
+func xe_rmw(addr,mask,value) {
+    xeli(3,addr) xe24(0x0020c0) xe24(0x2322)
+    xeli(4,mask) xe24(0x102240)
+    if value!=0 {xeli(4,value) xe24(0x202240)}
+    xe24(0x6322) xe24(0x0020c0)
+}
+func xe_esp32gpio(n,args) {
+    var pin=xeconst(args[0])
+    // Classic ESP32 only; exclude strapping, flash, PSRAM and serial pins.
+    var mux={ "18":0x3ff49070,"19":0x3ff49074,"21":0x3ff4907c,"22":0x3ff49080,"23":0x3ff4908c,"25":0x3ff49024,"26":0x3ff49028,"27":0x3ff4902c }[str(pin)]
+    if mux==null {raise "classic ESP32 GPIO helper supports 18,19,21,22,23,25,26,27"}
+    var bit=1<<pin
+    if n=="pin_mode" and len(args)==2 {
+        var mode=xeconst(args[1])
+        if mode<0 or mode>2 {raise "invalid ESP32 GPIO mode"}
+        xe_store(0x3ff44028,bit)
+        // IO MUX function 2 (GPIO matrix), input enable, optional pull-up.
+        xe_rmw(mux,0xffff807d,0x2600|(mode==2?0x100:0))
+        xe_store(0x3ff44530+pin*4,0x900)
+        xe_rmw(0x3ff44088+pin*4,0xfffffffb,0)
+        if mode==1 {xe_store(0x3ff4400c,bit) xe_store(0x3ff44024,bit)}
+        return null
+    }
+    if n=="digital_write" and len(args)==2 {
+        xeexpr(args[1]) xe24(0x002256) var low=xejump()
+        xe_store(0x3ff44008,bit) var end=xejump()
+        xepatch(low,len(XE_B)) xe_store(0x3ff4400c,bit) xepatch(end,len(XE_B)) return null
+    }
+    if n=="digital_read" and len(args)==1 {
+        xeli(3,0x3ff4403c) xe24(0x0020c0) xe24(0x2322)
+        xeli(4,bit) xe24(0x102240) xe24(0x005216) xeli(2,1) xe24(0x000086) xeli(2,0) return null
+    }
+    raise "invalid classic ESP32 GPIO operation"
+}
+func xe_gpio(n,args) {
+    if len(args)==0 {raise "GPIO helper needs pin"}
+    if XE_ESP32 {xe_esp32gpio(n,args) return null}
+    if not XE_8266 {raise "GPIO helper requires ESP8266 or classic ESP32"}
+    var pin=xeconst(args[0])
+    // Exclude flash, UART and boot-strapping pins from the high-level API.
+    var mux={ "4":0x6000083c, "5":0x60000840,"12":0x60000804,"13":0x60000808,"14":0x6000080c }[str(pin)]
+    if mux==null {raise "ESP8266 GPIO helper supports GPIO4,5,12,13,14"}
+    var bit=1<<pin
+    if n=="pin_mode" and len(args)==2 {
+        var mode=xeconst(args[1])
+        if mode<0 or mode>2 {raise "invalid ESP8266 GPIO mode"}
+        xe_store(0x60000314,bit)
+        xe_rmw(mux,0xfffffe0f,(pin>=12?0x30:0)|(mode==2?0x80:0))
+        xe_rmw(0x60000328+pin*4,0xfffffffa,0)
+        if mode==1 {xe_store(0x60000308,bit) xe_store(0x60000310,bit)}
+        return null
+    }
+    if n=="digital_write" and len(args)==2 {
+        xeexpr(args[1]) xe24(0x002256) var low=xejump()
+        xe_store(0x60000304,bit) var end=xejump()
+        xepatch(low,len(XE_B)) xe_store(0x60000308,bit) xepatch(end,len(XE_B))
+        return null
+    }
+    if n=="digital_read" and len(args)==1 {
+        xeli(3,0x60000318) xe24(0x0020c0) xe24(0x2322)
+        xeli(4,bit) xe24(0x102240)
+        xe24(0x005216) xeli(2,1) xe24(0x000086) xeli(2,0)
+        return null
+    }
+    raise "unsupported ESP8266 GPIO operation"
+}
+func xeexpr(e) {
+    var k=e[0]
+    if k=="Int" or k=="Bool" or k=="Var" and (XE_CONST[e[2]]!=null or CH_MAC[e[2]]!=null) {xeli(2,xeconst(e)) return null}
+    if k=="Var" {
+        var r=XE_VARS[e[2]]
+        if r==null {raise "unknown Xtensa variable "+e[2]}
+        xemov(2,r) return null
+    }
+    if k=="Unary" and e[2]=="-" {xeexpr(e[3]) xe24(0x602020) return null}
+    if k=="Call" and e[2][0]=="Var" {
+        var n=e[2][2] var a=e[3]
+        if ["pin_mode","digital_write","digital_read"].contains(n) {xe_gpio(n,a) return null}
+        if n=="reg_read32" and len(a)==1 {xeexpr(a[0]) xe24(0x0020c0) xe24(0x2222) return null}
+        if n=="reg_write32" and len(a)==2 {xeexpr(a[0]) xepush() xeexpr(a[1]) xepop() xe24(0x6322) xe24(0x0020c0) return null}
+        if n=="delay_cycles" and len(a)==1 {
+            xeexpr(a[0])
+            xe24(0x005216) // beqz a2, after decrement and jump (delta 5)
+            var start=len(XE_B) xeaddi(2,2,-1) xe24(0xff9256) // bnez a2, start (delta -7)
+            return null
+        }
+        raise "unsupported Xtensa call "+n
+    }
+    if k=="Binary" {
+        xeexpr(e[3]) xepush() xeexpr(e[4]) xepop()
+        var op=e[2]
+        var code={"+":0x800000,"-":0xc00000,"&":0x100000,"|":0x200000}
+        if code[op]!=null {xe24(code[op]|0x2320) return null}
+        if op=="==" or op=="!=" {
+            xe24(0xc02320) // sub a2,a3,a2
+            xe24((op=="=="?0x56:0x16)|0x200|((5)<<12))
+            xeli(2,1) xe24(0x000086) xeli(2,0)
+            return null
+        }
+        raise "unsupported Xtensa arithmetic "+op
+    }
+    raise "unsupported Xtensa expression "+k
+}
+func xefalse(e) {xeexpr(e) xe24(0x002256) return xejump()}
+func xestmt(s) {
+    var k=s[0]
+    if k=="Block" or k=="Multi" {for st in s[2] {xestmt(st)} return null}
+    if k=="Import" {
+        if s[3]!=null {raise "Xtensa import aliases unsupported"}
+        
+        if s[2]=="arduino" and (XE_8266 or XE_ESP32) {return null}
+        if s[2].ends_with(".h") {ch_import(s[2],XE_ROOT) return null}
+        raise "Xtensa imports require integer headers"
+    }
+    if k=="ConstDecl" {if XE_CONST[s[2]]!=null or XE_VARS[s[2]]!=null or CH_MAC[s[2]]!=null {raise "duplicate Xtensa constant"} XE_CONST[s[2]]=xeconst(s[3]) return null}
+    if k=="Expr" {
+        var e=s[2]
+        if e[0]=="Assign" and e[2][0]=="Var" {
+            var n=e[2][2]
+            if XE_CONST[n]!=null or CH_MAC[n]!=null {raise "cannot assign Xtensa constant"}
+            xeexpr(e[3])
+            var r=XE_VARS[n]
+            if r==null {if len(XE_VARS)>=8 {raise "Xtensa supports eight word locals"} r=8+len(XE_VARS) XE_VARS[n]=r}
+            xemov(r,2) return null
+        }
+        if e[0]=="Call" {xeexpr(e) return null}
+        if (e[0]=="PostOp" or e[0]=="PreOp") and e[3][0]=="Var" {
+            var r=XE_VARS[e[3][2]] if r==null {raise "unknown Xtensa variable"}
+            xeaddi(r,r,e[2]=="++" or e[2]=="INC"?1:-1) return null
+        }
+        raise "unsupported Xtensa statement expression"
+    }
+    if k=="IfChain" {
+        var ends=[]
+        for arm in s[2] {
+            var no=null if arm[0]!=null {no=xefalse(arm[0])}
+            xestmt(arm[1]) ends.push(xejump())
+            if no!=null {xepatch(no,len(XE_B))}
+        }
+        for p in ends {xepatch(p,len(XE_B))}
+        return null
+    }
+    if k=="While" or k=="CFor" {
+        if k=="CFor" and s[2]!=null {xestmt(["Expr",s[1],s[2]])}
+        var start=len(XE_B) var test=s[2] var body=s[3]
+        if k=="CFor" {test=s[3] body=s[5]}
+        var end=null if test!=null {end=xefalse(test)}
+        xestmt(body)
+        if k=="CFor" and s[4]!=null {xestmt(["Expr",s[1],s[4]])}
+        xepatch(xejump(),start) if end!=null {xepatch(end,len(XE_B))}
+        return null
+    }
+    raise "unsupported Xtensa statement "+k
+}
+
+func xtensa_compile(ast,inp,output) {
+    XE_B=[] XE_VARS={} XE_ROOT=ca_parent(inp) XE_CONST={}
+    ch_reset() CH_MAC["__XTENSA__"]="1"
+    if XE_ESP32 {XE_CONST={"INPUT":0,"OUTPUT":1,"INPUT_PULLUP":2,"LOW":0,"HIGH":1} CH_MAC["ESP32"]="1"}
+    if XE_8266 {XE_CONST={"INPUT":0,"OUTPUT":1,"INPUT_PULLUP":2,"LOW":0,"HIGH":1} CH_MAC["ESP8266"]="1"}
+    if XE_BASE<=0 or XE_BASE>0xffffffff or XE_BASE%4096!=0 or XE_STACK<=0 or XE_STACK>0xffffffff or XE_STACK%16!=0 {raise "Xtensa requires explicit page-aligned --load-address and 16-byte-aligned --stack-address"}
+    xeli(1,XE_STACK)
+    for r in [8,9,10,11,12,13,14,15] {xeli(r,0)}
+    xestmt(ast) var halt=xejump() xepatch(halt,halt)
+    var code=XE_B
+    if XE_BASE+len(code)>0x100000000 or XE_STACK>XE_BASE and XE_STACK<XE_BASE+len(code)+4096 {raise "Xtensa image overlaps stack"}
+    if XE_IMAGE {
+        if XE_BASE<0x40100000 or XE_BASE+len(code)>0x40108000 or XE_STACK<0x3ffe9000 or XE_STACK>0x3fffc000 {raise "ESP8266 image requires IRAM 0x40100000..0x40108000 and DRAM stack"}
+        while len(code)%4!=0 {code.push(0)}
+        XE_B=[0xe9,1,2,0x40] // DIO, 40MHz, 4MB flash header; serial RAM loading needs no flash.
+        xe32(XE_BASE) xe32(XE_BASE) xe32(len(code))
+        var checksum=0xef
+        for b in code {XE_B.push(b) checksum=checksum^b}
+        while len(XE_B)%16!=15 {XE_B.push(0)}
+        XE_B.push(checksum)
+    } else {
+    XE_B=[127,69,76,70,1,1,1,0,0,0,0,0,0,0,0,0]
+    xe32(0x005e0002) xe32(1) xe32(XE_BASE) xe32(52) xe32(0) xe32(0)
+    xe32(0x00200034) xe32(1) xe32(0)
+    xe32(1) xe32(4096) xe32(XE_BASE) xe32(XE_BASE) xe32(len(code)) xe32(len(code)) xe32(5) xe32(4096)
+    while len(XE_B)<4096 {XE_B.push(0)}
+    for b in code {XE_B.push(b)}
+    }
+    if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+(XE_IMAGE?".bin":".elf"))}
+    if ca_norm(output)==ca_norm(inp) {raise "input and output paths coincide"}
+    mc_mkdir(ca_parent(output))
+    if not file.publish(output,XE_B,False) {raise "cannot write Xtensa ELF"}
+}

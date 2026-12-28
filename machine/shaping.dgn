@@ -1,0 +1,992 @@
+// Text layout for PDF output and font.measure: font fallback, right-to-left ordering,
+// Arabic joining, ligatures, kerning and mark placement. Scripts that need syllable
+// reordering (the Indic family, Khmer, Myanmar) are not handled.
+
+// OpenType layout tables
+func pxOt16(f,at) {return pxBe16(load(f),load(f+8),at)}
+func pxOt32(f,at) {return pxBe32(load(f),load(f+8),at)}
+func pxS16(f,at) {return pxSigned16(pxBe16(load(f),load(f+8),at))}
+func pxLayoutTable(f,name) {return pxTable(load(f),load(f+8),load(f+112),name)}
+// The position of `glyph` in a coverage table, or -1.
+func pxCoverage(f,at,glyph) {
+    var format=pxOt16(f,at)
+    var lo=0 var hi=pxOt16(f,at+2)-1
+    while lo<=hi {
+        var mid=(lo+hi)>>1
+        if format==1 {
+            var g=pxOt16(f,at+4+mid*2)
+            if glyph<g {hi=mid-1} elif glyph>g {lo=mid+1} else {return mid}
+        } else {
+            var rec=at+4+mid*6
+            if glyph<pxOt16(f,rec) {hi=mid-1}
+            elif glyph>pxOt16(f,rec+2) {lo=mid+1}
+            else {return pxOt16(f,rec+4)+glyph-pxOt16(f,rec)}
+        }
+    }
+    return -1
+}
+func pxClassOf(f,at,glyph) {
+    var format=pxOt16(f,at)
+    if format==1 {
+        var first=pxOt16(f,at+2)
+        if glyph>=first and glyph<first+pxOt16(f,at+4) {return pxOt16(f,at+6+(glyph-first)*2)}
+        return 0
+    }
+    var lo=0 var hi=pxOt16(f,at+2)-1
+    while lo<=hi {
+        var mid=(lo+hi)>>1 var rec=at+4+mid*6
+        if glyph<pxOt16(f,rec) {hi=mid-1}
+        elif glyph>pxOt16(f,rec+2) {lo=mid+1}
+        else {return pxOt16(f,rec+4)}
+    }
+    return 0
+}
+// The language system used for a script: its default, else that of DFLT or latn.
+func pxLangSys(f,table,script) {
+    var list1=table+pxOt16(f,table+4)
+    var n=pxOt16(f,list1) var best=0 var score=0 var i=0
+    while i<n {
+        var rec=list1+2+i*6
+        var s=1
+        if pxTag(load(f),load(f+8),rec,script) {s=4}
+        elif pxTag(load(f),load(f+8),rec,"DFLT") {s=3}
+        elif pxTag(load(f),load(f+8),rec,"latn") {s=2}
+        var st=list1+pxOt16(f,rec+4)
+        if s>score and pxOt16(f,st)!=0 {score=s best=st+pxOt16(f,st)}
+        i=i+1
+    }
+    return best
+}
+// Marks in `wanted` (one byte per lookup) the lookups a feature of the script uses.
+func pxFeature(f,table,script,feature,wanted) {
+    var sys=pxLangSys(f,table,script)
+    if sys==0 {return 0}
+    var list1=table+pxOt16(f,table+6)
+    var n=pxOt16(f,sys+4) var i=0 var found=0
+    if n>512 {n=512}
+    while i<n {
+        var index0=pxOt16(f,sys+6+i*2)
+        var rec=list1+2+index0*6
+        if pxTag(load(f),load(f+8),rec,feature) {
+            var body=list1+pxOt16(f,rec+4)
+            var count=pxOt16(f,body+2) var k=0
+            if count>512 {count=512}
+            while k<count {
+                var lookup0=pxOt16(f,body+4+k*2)
+                if lookup0<4096 {poke(wanted+lookup0,1) found=1}
+                k=k+1
+            }
+        }
+        i=i+1
+    }
+    return found
+}
+func pxIsMarkGlyph(f,glyph) {
+    var t=pxLayoutTable(f,"GDEF")
+    if t<0 or pxOt16(f,t+4)==0 {return 0}
+    return pxClassOf(f,t+pxOt16(f,t+4),glyph)==3
+}
+
+// The glyph buffer
+// Glyph records are 10 words: 0 characters (up to three, 21 bits each, plus one on
+// the first), 8 glyph, 16 face, 24 level, 32 advance, 40 x offset1, 48 y offset1,
+// 56 Arabic form, 64 base glyph of a mark or -1, 72 script (1 Arabic).
+// A buffer is 0 records, 8 count.
+func pxRec(b,i) {return load(b)+i*80}
+func pxRemove(b,i) {
+    var n=load(b+8)
+    C_memmove(pxRec(b,i),pxRec(b,i+1),(n-i-1)*80)
+    store(b+8,n-1)
+    return 0
+}
+
+// Substitution
+func pxSubstOne(f,sub1,rec) {
+    var glyph=load(rec+8)
+    var i=pxCoverage(f,sub1+pxOt16(f,sub1+2),glyph)
+    if i<0 {return 0}
+    if pxOt16(f,sub1)==1 {store(rec+8,(glyph+pxOt16(f,sub1+4)) & 65535) return 1}
+    if i<pxOt16(f,sub1+4) {store(rec+8,pxOt16(f,sub1+6+i*2)) return 1}
+    return 0
+}
+// Joins the characters of a ligature onto its first glyph.
+func pxMergeText(into,from) {
+    var v=load(from) var i=0
+    while i<3 {
+        var c=(v>>(i*21)) & 2097151
+        if c==0 {break}
+        var have=load(into) var k=0
+        while k<3 and ((have>>(k*21)) & 2097151)!=0 {k=k+1}
+        if k<3 {store(into,have | (c<<(k*21)))}
+        i=i+1
+    }
+    return 0
+}
+// Substitution state: 0 first glyph, 8 end, 16 lookup flags, 24 required form (0 for
+// any), 32 room in the buffer, 40 nesting depth, 48 GSUB table, 56 face, 64 buffer,
+// 72 where to carry on after a contextual match.
+// The next glyph in direction `dir` that the current lookup looks at.
+func pxStep(st,pos,dir) {
+    var f=load(st+56) var b=load(st+64)
+    pos=pos+dir
+    while (load(st+16) & 8) and pos>=load(st) and pos<load(st+8) and pxIsMarkGlyph(f,load(pxRec(b,pos)+8)) {pos=pos+dir}
+    return pos
+}
+// One glyph to many.
+func pxSubstMultiple(st,sub1,at) {
+    var f=load(st+56) var b=load(st+64)
+    var rec=pxRec(b,at)
+    var i=pxCoverage(f,sub1+pxOt16(f,sub1+2),load(rec+8))
+    if i<0 or i>=pxOt16(f,sub1+4) {return 0}
+    var seq=sub1+pxOt16(f,sub1+6+i*2)
+    var n=pxOt16(f,seq) var total=load(b+8)
+    if n<1 or n>8 or total+n-1>load(st+32) {return 0}
+    if n>1 {C_memmove(pxRec(b,at+n),pxRec(b,at+1),(total-at-1)*80)}
+    var k=0
+    while k<n {
+        if k>0 {
+            C_memcpy(pxRec(b,at+k),rec,80)
+            store(pxRec(b,at+k),0)
+        }
+        store(pxRec(b,at+k)+8,pxOt16(f,seq+2+k*2))
+        k=k+1
+    }
+    store(b+8,total+n-1) store(st+8,load(st+8)+n-1)
+    return 1
+}
+func pxSubstLigature(st,sub1,at) {
+    var f=load(st+56) var b=load(st+64)
+    var rec=pxRec(b,at)
+    var i=pxCoverage(f,sub1+pxOt16(f,sub1+2),load(rec+8))
+    if i<0 or i>=pxOt16(f,sub1+4) {return 0}
+    var set0=sub1+pxOt16(f,sub1+6+i*2)
+    var n=pxOt16(f,set0) var k=0
+    if n>512 {n=512}
+    var where=C_calloc(17,8)
+    while k<n {
+        var lig=set0+pxOt16(f,set0+2+k*2)
+        var parts=pxOt16(f,lig+2)
+        var pos=at var j=1 var ok=parts>=1 and parts<=16
+        while ok and j<parts {
+            pos=pxStep(st,pos,1)
+            if pos>=load(st+8) or load(pxRec(b,pos)+8)!=pxOt16(f,lig+4+(j-1)*2) {ok=0}
+            else {store(where+j*8,pos) j=j+1}
+        }
+        if ok {
+            store(rec+8,pxOt16(f,lig))
+            var m=1
+            while m<parts {pxMergeText(rec,pxRec(b,load(where+m*8))) m=m+1}
+            m=parts-1
+            while m>0 {pxRemove(b,load(where+m*8)) store(st+8,load(st+8)-1) m=m-1}
+            C_free(where)
+            return 1
+        }
+        k=k+1
+    }
+    C_free(where)
+    return 0
+}
+// Contextual rules name glyphs (mode 0), classes of `aux` (mode 1) or coverage
+// tables counted from `aux` (mode 2).
+func pxItem(f,glyph,mode,value,aux) {
+    if mode==0 {return glyph==value}
+    if mode==1 {return pxClassOf(f,aux,glyph)==value}
+    return pxCoverage(f,aux+value,glyph)>=0
+}
+// Matches `count` glyphs onward from cur[0] in direction cur[8]; positions go to cur[16].
+func pxSequence(st,mode,at,count,aux,cur) {
+    var f=load(st+56) var b=load(st+64)
+    var pos=load(cur) var out=load(cur+16) var i=0
+    while i<count {
+        pos=pxStep(st,pos,load(cur+8))
+        if pos<load(st) or pos>=load(st+8) {return 0}
+        if not pxItem(f,load(pxRec(b,pos)+8),mode,pxOt16(f,at+i*2),aux) {return 0}
+        if out!=0 {store(out+i*8,pos)}
+        i=i+1
+    }
+    store(cur,pos)
+    return 1
+}
+// Runs the lookups a matched rule asks for, at the positions it matched.
+func pxNested(st,records,count,where,n) {
+    var f=load(st+56)
+    var last=load(where+(n-1)*8)
+    var i=0
+    if count>32 {count=32}
+    while i<count {
+        var which=pxOt16(f,records+i*4)
+        if which<n {
+            var before=load(st+8) var target=load(where+which*8)
+            if target<before {
+                var flags=load(st+16)
+                pxApplyLookup(st,pxOt16(f,records+i*4+2),target)
+                store(st+16,flags)
+                var change=load(st+8)-before
+                var k=which+1
+                while k<n {store(where+k*8,load(where+k*8)+change) k=k+1}
+                last=last+change
+            }
+        }
+        i=i+1
+    }
+    store(st+72,last+1)
+    return 0
+}
+// Matches a rule's backtrack, input and lookahead around `pos`, then applies it.
+// m: 0 mode, 8 input aux, 16 backtrack aux, 24 lookahead aux, 32 input items, 40 back
+// items, 48 ahead items, 56 input count, 64 back count, 72 ahead count, 80 lookup
+// records, 88 their number.
+func pxMatch(st,m,pos) {
+    var inputs=load(m+56)
+    if inputs<1 or inputs>64 or load(m+64)>64 or load(m+72)>64 {return 0}
+    var where=C_calloc(65,8) var cur=C_calloc(3,8)
+    store(where,pos) store(cur,pos) store(cur+8,1) store(cur+16,where+8)
+    var ok=pxSequence(st,load(m),load(m+32),inputs-1,load(m+8),cur)
+    if ok {store(cur+16,0) ok=pxSequence(st,load(m),load(m+48),load(m+72),load(m+24),cur)}
+    if ok {
+        store(cur,pos) store(cur+8,-1)
+        ok=pxSequence(st,load(m),load(m+40),load(m+64),load(m+16),cur)
+    }
+    if ok {pxNested(st,load(m+80),load(m+88),where,inputs)}
+    C_free(where) C_free(cur)
+    return ok
+}
+// Reads the body of a rule into m. `whole` is 1 when the input list includes the
+// first glyph (format 3), 0 when it starts at the second.
+func pxReadRule(f,at,chaining,whole,m) {
+    store(m+64,0) store(m+72,0)
+    if chaining {
+        var back=pxOt16(f,at)
+        store(m+64,back) store(m+40,at+2) at=at+2+back*2
+    }
+    var inputs=pxOt16(f,at) at=at+2
+    store(m+56,inputs)
+    if not chaining {store(m+88,pxOt16(f,at)) at=at+2}
+    var listed=inputs-1+whole
+    store(m+32,at+whole*2)
+    if listed>0 {at=at+listed*2}
+    if chaining {
+        var ahead=pxOt16(f,at)
+        store(m+72,ahead) store(m+48,at+2) at=at+2+ahead*2
+        store(m+88,pxOt16(f,at)) at=at+2
+    }
+    store(m+80,at)
+    return 0
+}
+// A contextual (type 5) or chaining (type 6) substitution.
+func pxSubstContext(st,sub1,pos,chaining) {
+    var f=load(st+56)
+    var glyph=load(pxRec(load(st+64),pos)+8)
+    var format=pxOt16(f,sub1)
+    var m=C_calloc(12,8)
+    var done=0
+    if format==3 {
+        store(m,2) store(m+8,sub1) store(m+16,sub1) store(m+24,sub1)
+        pxReadRule(f,sub1+2,chaining,1,m)
+        // The first input coverage is the one for this glyph.
+        if pxCoverage(f,sub1+pxOt16(f,load(m+32)-2),glyph)>=0 {done=pxMatch(st,m,pos)}
+    } else {
+        var i=pxCoverage(f,sub1+pxOt16(f,sub1+2),glyph)
+        var count=0 var table=0
+        if format==1 {count=pxOt16(f,sub1+4) table=sub1+6}
+        elif format==2 {
+            store(m,1)
+            if chaining {
+                store(m+16,sub1+pxOt16(f,sub1+4)) store(m+8,sub1+pxOt16(f,sub1+6))
+                store(m+24,sub1+pxOt16(f,sub1+8)) count=pxOt16(f,sub1+10) table=sub1+12
+            } else {
+                store(m+8,sub1+pxOt16(f,sub1+4)) count=pxOt16(f,sub1+6) table=sub1+8
+            }
+            if i>=0 {i=pxClassOf(f,load(m+8),glyph)}
+        }
+        if i>=0 and i<count and pxOt16(f,table+i*2)!=0 {
+            var set0=sub1+pxOt16(f,table+i*2)
+            var n=pxOt16(f,set0) var k=0
+            if n>256 {n=256}
+            while k<n and not done and load(st+80)>0 {
+                store(st+80,load(st+80)-1)
+                pxReadRule(f,set0+pxOt16(f,set0+2+k*2),chaining,0,m)
+                done=pxMatch(st,m,pos)
+                k=k+1
+            }
+        }
+    }
+    C_free(m)
+    return done
+}
+// Applies one lookup to the glyph at `at`.
+func pxApplyLookup(st,number0,at) {
+    var f=load(st+56) var table=load(st+48)
+    var list1=table+pxOt16(f,table+8)
+    if number0>=pxOt16(f,list1) or load(st+40)>6 {return 0}
+    var lookup0=list1+pxOt16(f,list1+2+number0*2)
+    var kind0=pxOt16(f,lookup0) var subs=pxOt16(f,lookup0+4)
+    if subs>256 {subs=256}
+    store(st+80,load(st+80)-subs-1)
+    if load(st+80)<0 {return 0}
+    store(st+16,pxOt16(f,lookup0+2))
+    store(st+40,load(st+40)+1)
+    var rec=pxRec(load(st+64),at)
+    var s=0 var done=0
+    while s<subs and not done {
+        var sub1=lookup0+pxOt16(f,lookup0+6+s*2) var type0=kind0
+        if type0==7 {type0=pxOt16(f,sub1+2) sub1=sub1+pxOt32(f,sub1+4)}
+        if type0==1 {done=pxSubstOne(f,sub1,rec)}
+        elif type0==2 {done=pxSubstMultiple(st,sub1,at)}
+        elif type0==4 {done=pxSubstLigature(st,sub1,at)}
+        elif type0==5 {done=pxSubstContext(st,sub1,at,0)}
+        elif type0==6 {done=pxSubstContext(st,sub1,at,1)}
+        s=s+1
+    }
+    store(st+40,load(st+40)-1)
+    return done
+}
+// Applies the chosen lookups, in table order, across the segment.
+func pxSubstitute(st,wanted) {
+    var f=load(st+56) var table=load(st+48)
+    var n=pxOt16(f,table+pxOt16(f,table+8)) var i=0
+    while i<n and i<4096 {
+        if octet(wanted+i) {
+            var at=load(st)
+            while at<load(st+8) {
+                var rec=pxRec(load(st+64),at)
+                var form=load(st+24)
+                store(st+72,at+1)
+                if form==0 or load(rec+56)==form {pxApplyLookup(st,i,at)}
+                at=load(st+72)
+            }
+        }
+        i=i+1
+    }
+    return 0
+}
+// Runs up to two features of a script as one stage.
+func pxStage(st,script,form,feature,other) {
+    var f=load(st+56) var table=load(st+48)
+    var wanted=C_calloc(4096,1)
+    var found=pxFeature(f,table,script,feature,wanted)
+    if other!=0 and pxFeature(f,table,script,other,wanted) {found=1}
+    store(st+24,form)
+    if found {pxSubstitute(st,wanted)}
+    C_free(wanted)
+    return 0
+}
+func pxScriptTag(s) {
+    if s==1 {return "arab"}
+    if s==2 {return "hebr"}
+    if s==3 {return "cyrl"}
+    if s==4 {return "grek"}
+    return "latn"
+}
+// The script a character picks; 0 for Latin and anything shared.
+func pxScriptOf(c) {
+    if pxArabicChar(c) or c==8205 {return 1}
+    if (c>=1424 and c<=1535) or (c>=64285 and c<=64335) {return 2}
+    if c>=1024 and c<=1327 {return 3}
+    if c>=880 and c<=1023 {return 4}
+    return 0
+}
+// Shapes glyphs [start, end) of one face; returns how many glyphs were removed.
+func pxShapeSegment(b,start,end,room) {
+    var first=pxRec(b,start)
+    var f=load(first+16)
+    var table=pxLayoutTable(f,"GSUB")
+    if table<0 {return 0}
+    var st=C_calloc(11,8)
+    store(st+80,200000+(end-start)*256)
+    store(st,start) store(st+8,end) store(st+32,room) store(st+48,table) store(st+56,f) store(st+64,b)
+    var script=pxScriptTag(load(first+72))
+    pxStage(st,script,0,"ccmp",0)
+    if load(first+72)==1 {
+        pxStage(st,script,1,"isol",0)
+        pxStage(st,script,4,"fina",0)
+        pxStage(st,script,3,"medi",0)
+        pxStage(st,script,2,"init",0)
+    }
+    pxStage(st,script,0,"rlig",0)
+    pxStage(st,script,0,"rclt","calt")
+    pxStage(st,script,0,"liga","clig")
+    var removed=end-load(st+8)
+    C_free(st)
+    return removed
+}
+
+// Positioning
+func pxOnes(v) {var n=0 while v {n=n+(v & 1) v=v>>1} return n}
+// Where the value record for the left glyph of a pair is, or -1.
+func pxPairValue(f,sub1,left,right) {
+    var i=pxCoverage(f,sub1+pxOt16(f,sub1+2),left)
+    if i<0 {return -1}
+    var s1=pxOnes(pxOt16(f,sub1+4) & 255)*2 var s2=pxOnes(pxOt16(f,sub1+6) & 255)*2
+    if pxOt16(f,sub1)==1 {
+        if i>=pxOt16(f,sub1+8) {return -1}
+        var set0=sub1+pxOt16(f,sub1+10+i*2)
+        var lo=0 var hi=pxOt16(f,set0)-1 var width=2+s1+s2
+        while lo<=hi {
+            var mid=(lo+hi)>>1 var rec=set0+2+mid*width
+            var g=pxOt16(f,rec)
+            if right<g {hi=mid-1} elif right>g {lo=mid+1} else {return rec+2}
+        }
+        return -1
+    }
+    var c1=pxClassOf(f,sub1+pxOt16(f,sub1+8),left)
+    var c2=pxClassOf(f,sub1+pxOt16(f,sub1+10),right)
+    var n2=pxOt16(f,sub1+14)
+    if c1>=pxOt16(f,sub1+12) or c2>=n2 {return -1}
+    return sub1+16+(c1*n2+c2)*(s1+s2)
+}
+// Value records hold x and y placement, then the advance, as the format says.
+func pxAdjust(f,at,format,rec) {
+    if format & 1 {store(rec+40,load(rec+40)+pxS16(f,at)) at=at+2}
+    if format & 2 {store(rec+48,load(rec+48)+pxS16(f,at)) at=at+2}
+    if format & 4 {store(rec+32,load(rec+32)+pxS16(f,at))}
+    return 0
+}
+func pxAnchor(f,at,out) {
+    store(out,pxS16(f,at+2)) store(out+8,pxS16(f,at+4))
+    return 0
+}
+// Places a mark on its base using a mark-to-base subtable.
+func pxAttach(f,sub1,mark,base,out) {
+    var m=pxCoverage(f,sub1+pxOt16(f,sub1+2),load(mark+8))
+    var b=pxCoverage(f,sub1+pxOt16(f,sub1+4),load(base+8))
+    if m<0 or b<0 {return 0}
+    var classes=pxOt16(f,sub1+6)
+    var marks=sub1+pxOt16(f,sub1+8) var bases=sub1+pxOt16(f,sub1+10)
+    var kind0=pxOt16(f,marks+2+m*4)
+    if kind0>=classes {return 0}
+    var offset1=pxOt16(f,bases+2+(b*classes+kind0)*2)
+    if offset1==0 {return 0}
+    pxAnchor(f,bases+offset1,out)
+    pxAnchor(f,marks+pxOt16(f,marks+4+m*4),out+16)
+    store(mark+40,load(out)-load(out+16))
+    store(mark+48,load(out+8)-load(out+24))
+    return 1
+}
+// Applies kern or mark lookups between glyphs `left` and `right`.
+func pxPosition(f,wanted,type0,left,right) {
+    var table=pxLayoutTable(f,"GPOS")
+    var list1=table+pxOt16(f,table+8)
+    var n=pxOt16(f,list1) var i=0 var done=0
+    var scratch=C_calloc(4,8)
+    while i<n and i<4096 {
+        if octet(wanted+i) {
+            var lookup0=list1+pxOt16(f,list1+2+i*2)
+            var subs=pxOt16(f,lookup0+4) var s=0
+            if subs>64 {subs=64}
+            while s<subs {
+                var sub1=lookup0+pxOt16(f,lookup0+6+s*2) var found=pxOt16(f,lookup0)
+                if found==9 {found=pxOt16(f,sub1+2) sub1=sub1+pxOt32(f,sub1+4)}
+                if found==type0 and type0==2 {
+                    var value=pxPairValue(f,sub1,load(left+8),load(right+8))
+                    if value>=0 {pxAdjust(f,value,pxOt16(f,sub1+4),left) done=1 break}
+                } elif found==type0 and type0==4 {
+                    if pxAttach(f,sub1,right,left,scratch) {done=1 break}
+                }
+                s=s+1
+            }
+        }
+        i=i+1
+    }
+    C_free(scratch)
+    return done
+}
+// The older `kern` table, format 0.
+func pxKernTable(f,left,right) {
+    var t=pxLayoutTable(f,"kern")
+    if t<0 or pxOt16(f,t)!=0 or pxOt16(f,t+2)<1 or (pxOt16(f,t+8)>>8)!=0 {return 0}
+    var key=(left<<16) | right
+    var lo=0 var hi=pxOt16(f,t+10)-1
+    while lo<=hi {
+        var mid=(lo+hi)>>1 var rec=t+18+mid*6
+        var k=pxOt32(f,rec)
+        if key<k {hi=mid-1} elif key>k {lo=mid+1} else {return pxS16(f,rec+4)}
+    }
+    return 0
+}
+func pxPositionSegment(b,start,end) {
+    var f=load(pxRec(b,start)+16)
+    var script=pxScriptTag(load(pxRec(b,start)+72))
+    var table=pxLayoutTable(f,"GPOS")
+    var kern=C_calloc(4096,1) var marks=C_calloc(4096,1)
+    var hasKern=0 var hasMarks=0
+    if table>=0 {
+        hasKern=pxFeature(f,table,script,"kern",kern)
+        hasMarks=pxFeature(f,table,script,"mark",marks)
+    }
+    var base=-1 var i=start
+    while i<end {
+        var rec=pxRec(b,i)
+        if pxIsMarkGlyph(f,load(rec+8)) or pxTransparent((load(rec) & 2097151)-1) {
+            if base>=0 {
+                store(rec+64,base)
+                store(rec+32,0)
+                var attached=0
+                if hasMarks {attached=pxPosition(f,marks,4,pxRec(b,base),rec)}
+                // Without anchors a left-to-right mark is drawn from the end of its letter.
+                if not attached and not (load(rec+24) & 1) {store(rec+40,load(pxRec(b,base)+32))}
+            }
+        } else {
+            if base>=0 {
+                var prev=pxRec(b,base)
+                if hasKern {pxPosition(f,kern,2,prev,rec)}
+                else {store(prev+32,load(prev+32)+pxKernTable(f,load(prev+8),load(rec+8)))}
+            }
+            base=i
+        }
+        i=i+1
+    }
+    C_free(kern) C_free(marks)
+    return 0
+}
+
+// Characters
+func pxTransparent(c) {
+    if c<768 {return 0}
+    return (c<=879) or (c>=1425 and c<=1479 and c!=1470 and c!=1472 and c!=1475 and c!=1478) or (c>=1552 and c<=1562) or (c>=1611 and c<=1631) or c==1648 or (c>=1750 and c<=1756) or (c>=1759 and c<=1764) or c==1767 or c==1768 or (c>=1770 and c<=1773) or (c>=2259 and c<=2303 and c!=2274) or (c>=65056 and c<=65071)
+}
+// Arabic joining: 0 none, 1 joins the letter before, 2 joins both, 3 transparent, 4 causes joining.
+func pxJoining(c) {
+    if pxTransparent(c) {return 3}
+    if c==1600 or c==8205 {return 4}
+    if c<1568 or c>1919 or (c>1791 and c<1872) {return 0}
+    if c==1569 or c==1652 or (c>=1632 and c<=1645) or c==1748 or (c>=1757 and c<=1758) or c==1769 or (c>=1776 and c<=1785) or c==1789 or c==1790 {return 0}
+    if (c>=1570 and c<=1573) or c==1575 or c==1577 or (c>=1583 and c<=1586) or c==1608 or (c>=1649 and c<=1651) or (c>=1653 and c<=1655) {return 1}
+    if (c>=1672 and c<=1689) or c==1728 or (c>=1731 and c<=1739) or c==1741 or c==1743 or c==1746 or c==1747 or c==1749 or c==1774 or c==1775 {return 1}
+    if (c>=1881 and c<=1883) or c==1899 or c==1900 or c==1905 or c==1907 or c==1908 or c==1912 or c==1913 {return 1}
+    return 2
+}
+func pxArabicChar(c) {
+    return (c>=1536 and c<=1791) or (c>=1872 and c<=1919) or (c>=2208 and c<=2303) or (c>=64336 and c<=65023) or (c>=65136 and c<=65279)
+}
+// 0 left to right, 1 right to left, 2 digit, 3 neutral, 4 non-spacing mark.
+func pxBidiClass(c) {
+    if pxTransparent(c) {return 4}
+    if (c>=48 and c<=57) or (c>=1632 and c<=1641) or (c>=1776 and c<=1785) {return 2}
+    if c<65 {return 3}
+    if (c>=91 and c<=96) or (c>=123 and c<=191) or c==215 or c==247 {return 3}
+    if (c>=1424 and c<=2303) or (c>=64285 and c<=65023) or (c>=65136 and c<=65278) or c==8207 {return 1}
+    if (c>=8192 and c<=11263) or (c>=12288 and c<=12351) {if c==8206 {return 0} return 3}
+    return 0
+}
+func pxMirror(c) {
+    if c==40 {return 41} if c==41 {return 40}
+    if c==91 {return 93} if c==93 {return 91}
+    if c==123 {return 125} if c==125 {return 123}
+    if c==60 {return 62} if c==62 {return 60}
+    if c==171 {return 187} if c==187 {return 171}
+    return c
+}
+// Gives every character its embedding level: a short form of the Unicode
+// bidirectional algorithm, without explicit embedding controls.
+func pxLevels(chars,n,levels) {
+    var kinds=C_calloc(n+1,1)
+    var base=-1 var i=0
+    while i<n {
+        var k=pxBidiClass(load(chars+i*8))
+        poke(kinds+i,k)
+        if base<0 and k<2 {base=k}
+        i=i+1
+    }
+    if base<0 {base=0}
+    // Marks follow their letter; separators and signs next to digits join the number.
+    var previous=base
+    i=0
+    while i<n {
+        var k=octet(kinds+i)
+        var c=load(chars+i*8)
+        if k==4 {poke(kinds+i,previous) k=previous}
+        if k==3 and i>0 and i+1<n and octet(kinds+i-1)==2 and pxBidiClass(load(chars+(i+1)*8))==2 and (c==44 or c==46 or c==58 or c==47 or c==43 or c==45) {poke(kinds+i,2) k=2}
+        if k==3 and (c==36 or c==37 or c==163 or c==165 or c==8364 or c==8377 or c==1642) {
+            if (i>0 and octet(kinds+i-1)==2) or (i+1<n and pxBidiClass(load(chars+(i+1)*8))==2) {poke(kinds+i,2) k=2}
+        }
+        previous=k
+        i=i+1
+    }
+    // A number after left-to-right text is ordinary left-to-right text.
+    var strong=base
+    i=0
+    while i<n {
+        var k=octet(kinds+i)
+        if k<2 {strong=k} elif k==2 and strong==0 {poke(kinds+i,0)}
+        i=i+1
+    }
+    // Neutrals take the direction around them when both sides agree.
+    i=0
+    var before=base
+    while i<n {
+        if octet(kinds+i)==3 {
+            var j=i
+            while j<n and octet(kinds+j)==3 {j=j+1}
+            var after=base
+            if j<n {after=octet(kinds+j)}
+            var left=before var right=after
+            if left==2 {left=1}
+            if right==2 {right=1}
+            var d=base
+            if left==right {d=left}
+            while i<j {poke(kinds+i,d) i=i+1}
+            before=after
+            continue
+        }
+        before=octet(kinds+i)
+        i=i+1
+    }
+    i=0
+    while i<n {
+        var k=octet(kinds+i)
+        var level=base
+        if k==2 {level=2}
+        elif k!=base {level=base+1}
+        store(levels+i*8,level)
+        i=i+1
+    }
+    C_free(kinds)
+    return base
+}
+
+// Fonts and fallback
+// A font set is 0 count, 8 primary face (0 for the built-in face), 16 system fonts
+// allowed, then up to 24 faces from word 3.
+func pxFontSet(primary,system) {
+    var s=C_calloc(28,8)
+    store(s+8,primary) store(s+16,system)
+    if primary!=0 {store(s+24,primary) store(s,1)}
+    return s
+}
+func pxAddFace(s,f) {
+    var n=load(s) var i=0
+    while i<n {if load(s+24+i*8)==f {return 0} i=i+1}
+    if n<24 {store(s+24+n*8,f) store(s,n+1)}
+    return 0
+}
+func pxReadFont(path) {
+    var file=C_fopen(path,"rb")
+    if file==0 {return 0}
+    var cap=1048576 var data=C_malloc(cap) var n=0
+    while True {
+        if n==cap {
+            if cap>=67108864 {break}
+            cap=cap*2 data=C_realloc(data,cap)
+        }
+        var got=C_fread(data+n,1,cap-n,file)
+        if got<=0 {break}
+        n=n+got
+    }
+    C_fclose(file)
+    var f=0
+    if n>12 {f=pxFace(data,n)}
+    if f==0 or (load(f+88) and load(f+112)!=0) {
+        C_free(f) C_free(data)
+        return 0
+    }
+    return f
+}
+// Fonts the system normally has, in the order they are tried.
+func pxSystemPath(i) {
+    if i==0 {return "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"}
+    if i==1 {return "/usr/share/fonts/TTF/DejaVuSans.ttf"}
+    if i==2 {return "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"}
+    if i==3 {return "C:/Windows/Fonts/segoeui.ttf"}
+    if i==4 {return "C:/Windows/Fonts/arial.ttf"}
+    if i==5 {return "/system/fonts/Roboto-Regular.ttf"}
+    if i==6 {return "/system/fonts/NotoNaskhArabic-Regular.ttf"}
+    if i==7 {return "/system/fonts/NotoSansHebrew-Regular.ttf"}
+    if i==8 {return "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"}
+    if i==9 {return "/System/Library/Fonts/Supplemental/Arial.ttf"}
+    if i==10 {return "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"}
+    if i==11 {return "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"}
+    if i==12 {return "C:/Windows/Fonts/seguisym.ttf"}
+    if i==13 {return "C:/Windows/Fonts/msyh.ttc"}
+    if i==14 {return "C:/Windows/Fonts/msgothic.ttc"}
+    if i==15 {return "/system/fonts/DroidSansFallback.ttf"}
+    if i==16 {return "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"}
+    if i==17 {return "C:/Windows/Fonts/malgun.ttf"}
+    if i==18 {return "C:/Windows/Fonts/Nirmala.ttf"}
+    return 0
+}
+// System faces are loaded once and kept: `cache` holds 0 next to try, 8 count, faces.
+func pxSystemFace(cache,i) {
+    while load(cache+8)<=i and load(cache+8)<20 and pxSystemPath(load(cache))!=0 {
+        var f=pxReadFont(pxSystemPath(load(cache)))
+        store(cache,load(cache)+1)
+        if f!=0 {store(cache+16+load(cache+8)*8,f) store(cache+8,load(cache+8)+1)}
+    }
+    if i<load(cache+8) {return load(cache+16+i*8)}
+    return 0
+}
+func pxFreeSystem(cache) {
+    var i=0
+    while i<load(cache+8) {
+        var f=load(cache+16+i*8)
+        C_free(load(f)) C_free(f)
+        i=i+1
+    }
+    C_free(cache)
+    return 0
+}
+// The face that has a glyph for `c`, preferring `keep`; 0 when none does.
+func pxFaceFor(s,cache,c,keep) {
+    if keep!=0 and pxGlyph(keep,c)!=0 {return keep}
+    var i=0
+    while i<load(s) {
+        var f=load(s+24+i*8)
+        if pxGlyph(f,c)!=0 {return f}
+        i=i+1
+    }
+    if load(s+16) {
+        i=0
+        while True {
+            var f=pxSystemFace(cache,i)
+            if f==0 {break}
+            if pxGlyph(f,c)!=0 {return f}
+            i=i+1
+        }
+    }
+    return 0
+}
+// Whether the built-in face can show the whole text as it is.
+func pxPlainText(text) {
+    var at=C_calloc(1,8) var ok=1
+    store(at,text)
+    while octet(load(at))!=0 and ok {
+        var c=pxNextChar(at)
+        if c!=63 and c!=9 and c!=10 and c!=13 and pxWinAnsi(c)==63 {ok=0}
+    }
+    C_free(at)
+    return ok
+}
+
+// Layout
+// Returns a shaped glyph buffer in logical order. Characters with no glyph anywhere
+// keep glyph 0 of the first face.
+func pxLayout(text,s,cache) {
+    var limit=C_strlen(text)+1
+    var chars=C_calloc(limit,8) var levels=C_calloc(limit,8) var at=C_calloc(1,8)
+    store(at,text)
+    var n=0
+    while octet(load(at))!=0 {
+        var c=pxNextChar(at)
+        if c>2097150 {c=65533}
+        store(chars+n*8,c) n=n+1
+    }
+    pxLevels(chars,n,levels)
+    var b=C_calloc(2,8)
+    var room=n*4+16
+    store(b,C_calloc(room+1,80)) store(b+8,n)
+    var i=0 var keep=load(s+8)
+    while i<n {
+        var c=load(chars+i*8)
+        var rec=pxRec(b,i)
+        var shown=c
+        if load(levels+i*8) & 1 {shown=pxMirror(c)}
+        // Spaces and marks stay with the face of the text around them.
+        var prefer=load(s+8)
+        if c==32 or pxTransparent(c) {prefer=keep}
+        var f=pxFaceFor(s,cache,shown,prefer)
+        if f==0 {
+            f=keep
+            if f==0 and load(s)>0 {f=load(s+24)}
+            if f==0 and load(s+16) {f=pxSystemFace(cache,0)}
+        }
+        keep=f
+        store(rec,c+1) store(rec+16,f) store(rec+24,load(levels+i*8)) store(rec+64,-1)
+        if f!=0 {store(rec+8,pxGlyph(f,shown))}
+        var script=pxScriptOf(c)
+        // Spaces, digits and punctuation stay with the script before them.
+        if script==0 and i>0 and (pxBidiClass(c)==3 or pxBidiClass(c)==4) {script=load(pxRec(b,i-1)+72)}
+        store(rec+72,script)
+        i=i+1
+    }
+    // Arabic letter forms, from the neighbours in reading order.
+    i=0
+    while i<n {
+        var join=pxJoining(load(chars+i*8))
+        if join==1 or join==2 {
+            var p=i-1
+            while p>=0 and pxTransparent(load(chars+p*8)) {p=p-1}
+            var q=i+1
+            while q<n and pxTransparent(load(chars+q*8)) {q=q+1}
+            var before=0 var after=0
+            if p>=0 {var pj=pxJoining(load(chars+p*8)) before=pj==2 or pj==4}
+            if q<n and join==2 {var qj=pxJoining(load(chars+q*8)) after=qj==1 or qj==2 or qj==4}
+            var form=1
+            if before and after {form=3} elif before {form=4} elif after {form=2}
+            store(pxRec(b,i)+56,form)
+        }
+        i=i+1
+    }
+    // Substitute, take the advances, then position, one face and script at a time.
+    var start=0
+    while start<load(b+8) {
+        var first=pxRec(b,start)
+        var end=start+1
+        while end<load(b+8) and load(pxRec(b,end)+16)==load(first+16) and load(pxRec(b,end)+72)==load(first+72) {end=end+1}
+        if load(first+16)!=0 {
+            end=end-pxShapeSegment(b,start,end,room)
+            var k=start
+            while k<end {
+                var rec=pxRec(b,k)
+                var advance=pxAdvance(load(rec+16),load(rec+8))
+                if load(rec+8)==0 {advance=load(load(rec+16)+16)>>1}
+                store(rec+32,advance)
+                k=k+1
+            }
+            pxPositionSegment(b,start,end)
+        }
+        start=end
+    }
+    C_free(chars) C_free(levels) C_free(at)
+    return b
+}
+func pxFreeLayout(b) {C_free(load(b)) C_free(b) return 0}
+// Glyph numbers in the order they appear from left to right.
+func pxVisualOrder(b) {
+    var n=load(b+8)
+    var order=C_calloc(n+1,8)
+    var i=0 var top=0
+    while i<n {
+        store(order+i*8,i)
+        if load(pxRec(b,i)+24)>top {top=load(pxRec(b,i)+24)}
+        i=i+1
+    }
+    var level=top
+    while level>0 {
+        i=0
+        while i<n {
+            if load(pxRec(b,load(order+i*8))+24)>=level {
+                var j=i
+                while j<n and load(pxRec(b,load(order+j*8))+24)>=level {j=j+1}
+                var lo=i var hi=j-1
+                while lo<hi {
+                    var t=load(order+lo*8)
+                    store(order+lo*8,load(order+hi*8)) store(order+hi*8,t)
+                    lo=lo+1 hi=hi-1
+                }
+                i=j
+            } else {i=i+1}
+        }
+        level=level-1
+    }
+    return order
+}
+
+// TrueType subsetting
+// The start and end of a glyph inside glyf.
+func pxGlyphSpan(f,g,out) {
+    var loca=pxLayoutTable(f,"loca")
+    var long=pxOt16(f,pxLayoutTable(f,"head")+50)
+    if long {store(out,pxOt32(f,loca+g*4)) store(out+8,pxOt32(f,loca+g*4+4))}
+    else {store(out,pxOt16(f,loca+g*2)*2) store(out+8,pxOt16(f,loca+g*2+2)*2)}
+    return 0
+}
+// Marks a glyph and, for composite glyphs, the glyphs it is made of.
+func pxKeepGlyph(f,keep,g,depth) {
+    if g>=load(f+24) or depth>8 or octet(keep+g) {return 0}
+    poke(keep+g,1)
+    var span=C_calloc(2,8)
+    pxGlyphSpan(f,g,span)
+    var glyf=pxLayoutTable(f,"glyf")
+    var at=glyf+load(span) var end=glyf+load(span+8)
+    C_free(span)
+    if end<=at or end>load(f+8) or pxS16(f,at)>=0 {return 0}
+    at=at+10
+    while at+4<=end {
+        var flags=pxOt16(f,at)
+        pxKeepGlyph(f,keep,pxOt16(f,at+2),depth+1)
+        at=at+4
+        if flags & 1 {at=at+4} else {at=at+2}
+        if flags & 8 {at=at+2} elif flags & 64 {at=at+4} elif flags & 128 {at=at+8}
+        if not (flags & 32) {break}
+    }
+    return 0
+}
+func pxPutBe(b,v,bytes) {
+    while bytes>0 {
+        bytes=bytes-1
+        pxPutByte(b,(v>>(bytes*8)) & 255)
+    }
+    return 0
+}
+func pxSubsetTag(i) {
+    if i==0 {return "cvt "}
+    if i==1 {return "fpgm"}
+    if i==2 {return "glyf"}
+    if i==3 {return "head"}
+    if i==4 {return "hhea"}
+    if i==5 {return "hmtx"}
+    if i==6 {return "loca"}
+    if i==7 {return "maxp"}
+    if i==8 {return "prep"}
+    return 0
+}
+// Builds a font holding only the outlines in `used` (one word per glyph). Glyph
+// numbers stay the same. Returns a buffer, or 0 if the font cannot be subset.
+func pxSubset(f,used) {
+    var head=pxLayoutTable(f,"head")
+    if load(f+88) or pxLayoutTable(f,"glyf")<0 or pxLayoutTable(f,"loca")<0 {return 0}
+    var glyphs=load(f+24)
+    var keep=C_calloc(glyphs+1,1)
+    pxKeepGlyph(f,keep,0,0)
+    var g=1
+    while g<glyphs {
+        if load(used+g*8)!=0 {pxKeepGlyph(f,keep,g,0)}
+        g=g+1
+    }
+    var outlines=pxBuf() var index0=pxBuf() var span=C_calloc(2,8)
+    var glyf=pxLayoutTable(f,"glyf")
+    g=0
+    while g<glyphs {
+        pxPutBe(index0,load(outlines+8),4)
+        if octet(keep+g) {
+            pxGlyphSpan(f,g,span)
+            var from=load(span) var to=load(span+8)
+            if to>from and glyf+to<=load(f+8) {
+                pxPutN(outlines,load(f)+glyf+from,to-from)
+                while load(outlines+8) & 3 {pxPutByte(outlines,0)}
+            }
+        }
+        g=g+1
+    }
+    pxPutBe(index0,load(outlines+8),4)
+    var tables=0 var i=0
+    while i<9 {
+        if pxLayoutTable(f,pxSubsetTag(i))>=0 {tables=tables+1}
+        i=i+1
+    }
+    var out=pxBuf()
+    pxPutBe(out,65536,4) pxPutBe(out,tables,2) pxPutBe(out,0,6)
+    var body=pxBuf()
+    var start=12+tables*16
+    i=0
+    while i<9 {
+        var tag=pxSubsetTag(i)
+        var at=pxLayoutTable(f,tag)
+        if at>=0 {
+            var from=load(f)+at var length0=0
+            var records=load(f+112)+12
+            var count=pxOt16(f,load(f+112)+4) var k=0
+            while k<count {
+                if pxTag(load(f),load(f+8),records+k*16,tag) {length0=pxOt32(f,records+k*16+12)}
+                k=k+1
+            }
+            var offset1=start+load(body+8)
+            if i==2 {from=load(outlines) length0=load(outlines+8)}
+            if i==6 {from=load(index0) length0=load(index0+8)}
+            var place=load(body+8)
+            if length0>0 {pxPutN(body,from,length0)}
+            if i==3 and length0>=54 {
+                store32(load(body)+place+8,0)
+                poke(load(body)+place+50,0) poke(load(body)+place+51,1)
+            }
+            while load(body+8) & 3 {pxPutByte(body,0)}
+            var k2=0
+            while k2<4 {pxPutByte(out,octet(tag+k2)) k2=k2+1}
+            pxPutBe(out,0,4) pxPutBe(out,offset1,4) pxPutBe(out,length0,4)
+        }
+        i=i+1
+    }
+    pxPutN(out,load(body),load(body+8))
+    pxBufFree(body) pxBufFree(outlines) pxBufFree(index0) C_free(span) C_free(keep)
+    return out
+}

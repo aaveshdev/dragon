@@ -1,0 +1,460 @@
+// Networking for the targets without libcurl. Android apps call DragonNet.java through
+// JNI; iOS and macOS speak WebSocket (RFC 6455) over Foundation streams.
+
+// Android
+// Called from the app's init entry, on a thread whose class loader can see the app.
+func jniRemember(env) {
+    if W_netClass!=0 {return 0}
+    var vm=0
+    cinvoke(jslot(env,219),env,address(vm))
+    var klass=cinvoke(jslot(env,6),env,"org/dragonlang/runtime/DragonNet")
+    if klass==0 {cinvoke(jslot(env,17),env) return 0}
+    var kept=cinvoke(jslot(env,21),env,klass)
+    var mid=cinvoke(jslot(env,113),env,kept,"call","(IJ[B)[B")
+    if mid==0 {cinvoke(jslot(env,17),env) return 0}
+    W_netMethod=mid W_netVm=vm W_netClass=kept
+    return 0
+}
+// Passes `size` bytes to DragonNet.call. Returns a rbox of 0 reply bytes, 8 length;
+// the reply is 0 when Java cannot be reached.
+func androidCall(op,handle,data,size) {
+    var rbox=C_calloc(2,8)
+    if W_netVm==0 {return rbox}
+    var env=0 var attached=0
+    if (cinvoke(jslot(W_netVm,6),W_netVm,address(env),65542) & 4294967295)!=0 {
+        if (cinvoke(jslot(W_netVm,4),W_netVm,address(env),0) & 4294967295)!=0 {return rbox}
+        attached=1
+    }
+    var input=cinvoke(jslot(env,176),env,size)
+    if input!=0 {
+        var elements=cinvoke(jslot(env,184),env,input,0)
+        if size>0 {C_memcpy(elements,data,size)}
+        cinvoke(jslot(env,192),env,input,elements,0)
+        // Three jvalue slots: the operation, the socket number and the array.
+        var args=C_calloc(3,8)
+        store32(args,op) store32(args+8,handle) store32(args+16,input)
+        if ptrBytes()==8 {store(args+16,input)}
+        var state=netBegin()
+        var out=cinvoke(jslot(env,116),env,W_netClass,W_netMethod,args)
+        netEnd(state)
+        C_free(args)
+        if (cinvoke(jslot(env,228),env) & 255)!=0 {cinvoke(jslot(env,17),env)}
+        elif out!=0 {
+            var count=cinvoke(jslot(env,171),env,out) & 4294967295
+            var bytes0=cinvoke(jslot(env,184),env,out,0)
+            var copy=C_calloc(1,count+1)
+            C_memcpy(copy,bytes0,count)
+            // Mode 2 releases the array without copying it back.
+            cinvoke(jslot(env,192),env,out,bytes0,2)
+            cinvoke(jslot(env,23),env,out)
+            store(rbox,copy) store(rbox+8,count)
+        }
+        cinvoke(jslot(env,23),env,input)
+    }
+    if attached {cinvoke(jslot(W_netVm,5),W_netVm)}
+    return rbox
+}
+func androidDone(rbox) {C_free(load(rbox)) C_free(rbox) return 0}
+// The text of an error reply, or a general one.
+func androidWhy(rbox) {
+    if load(rbox)!=0 and load(rbox+8)>1 and octet(load(rbox))==255 {return load(rbox)+1}
+    return "networking needs an Android app"
+}
+func netPutField(b,p,n) {
+    pxPutByte(b,n>>24) pxPutByte(b,n>>16) pxPutByte(b,n>>8) pxPutByte(b,n)
+    if n>0 {pxPutN(b,p,n)}
+    return 0
+}
+// Header map to "Name: value" lines; a line break in either part is refused.
+func netHeaderText(m) {
+    var text=string("") var i=0
+    if kind(m)==6 {
+        while i<length(m) {
+            var k=iter(m,i) var v=itervalue(m,i) i=i+1
+            if k!=0 {
+                var line=add(add(k,string(": ")),toStr(v))
+                if C_strpbrk(line+8,"\r\n")!=0 {fail("Invalid HTTP header")}
+                text=add(add(text,line),string("\n"))
+            }
+        }
+    }
+    return text
+}
+func netText(b,s) {return netPutField(b,s+8,C_strlen(s+8))}
+func androidRequest(a,n) {
+    var verb=param(a,n,0) var url=param(a,n,1)
+    if kind(verb)!=4 or kind(url)!=4 {return httpError("method and url required")}
+    verb=changeCase(verb,1)
+    if C_strspn(verb+8,"ABCDEFGHIJKLMNOPQRSTUVWXYZ-")!=C_strlen(verb+8) or octet(verb+8)==0 {return httpError("invalid HTTP method")}
+    var lines=netHeaderText(param(a,n,2)) var body=param(a,n,3)
+    var timeout=optInt(a,n,4,60000) var binary=truth(param(a,n,5))
+    if timeout<=0 {timeout=60000}
+    var sends=validBytes(body) or equal(verb,string("POST"))
+    if sends and not validBytes(body) {body=string("")}
+    var b=pxBuf()
+    netText(b,verb) netText(b,url) netText(b,lines) netText(b,toStr(integer(timeout)))
+    if sends {
+        netPutField(b,"1",1)
+        var size=byteCount(body)
+        netPutField(b,byteData(body,size),size)
+    } else {netPutField(b,"0",1) netPutField(b,"",0)}
+    var rbox=androidCall(1,0,load(b),load(b+8))
+    pxBufFree(b)
+    var p=load(rbox) var size=load(rbox+8)
+    if p==0 or size<9 or octet(p)!=0 {
+        var failure=httpError(androidWhy(rbox))
+        androidDone(rbox)
+        return failure
+    }
+    var status=pxBe32(p,size,1) var head=pxBe32(p,size,5)
+    if head>size-9 {head=size-9}
+    var holder=C_calloc(1,8) var block=C_calloc(1,head+1)
+    C_memcpy(block,p+9,head) store(holder,block)
+    var m=map()
+    set(m,string("ok"),tf(status>=200 and status<300))
+    set(m,string("status"),integer(status)) set(m,string("headers"),responseHeaders(holder))
+    if binary {set(m,string("body"),byteList(p+9+head,size-9-head))}
+    else {set(m,string("body"),take(p+9+head,size-9-head))}
+    set(m,string("error"),string(""))
+    C_free(block) C_free(holder) androidDone(rbox)
+    return m
+}
+func androidWsConnect(a,n) {
+    var url=param(a,n,0)
+    if kind(url)!=4 or C_strncmp(url+8,"ws://",5)!=0 and C_strncmp(url+8,"wss://",6)!=0 {return httpError("WebSocket URL required")}
+    var lines=netHeaderText(param(a,n,1))
+    var timeout=optInt(a,n,2,60000)
+    if timeout<=0 {timeout=60000}
+    var b=pxBuf()
+    netText(b,url) netText(b,lines) netText(b,toStr(integer(timeout)))
+    var rbox=androidCall(2,0,load(b),load(b+8))
+    pxBufFree(b)
+    var p=load(rbox)
+    if p==0 or load(rbox+8)!=9 or octet(p)!=0 {
+        var failure=httpError(androidWhy(rbox))
+        androidDone(rbox)
+        return failure
+    }
+    var id=pxBe32(p,9,5)
+    androidDone(rbox)
+    return netToken(id,1)
+}
+func androidWsSend(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 or n<2 {return 2}
+    var v=load(a+8) var flags=1
+    if kind(v)==5 {flags=2} else {v=toStr(v)}
+    var size=byteCount(v) var data=byteData(v,size)
+    var buf=pxBuf()
+    pxPutByte(buf,flags)
+    if size>0 {pxPutN(buf,data,size)}
+    store(b+32,1)
+    var rbox=androidCall(3,load(b+16),load(buf),load(buf+8))
+    store(b+32,0)
+    pxBufFree(buf)
+    var sent=load(rbox)!=0 and octet(load(rbox))==0
+    androidDone(rbox)
+    return tf(sent)
+}
+// Turns a reply of kind byte plus payload into what net.ws_recv returns.
+func wsResult(code0,p,size) {
+    if code0==1 {return wsEvent(string("text"),take(p,size))}
+    if code0==2 {return wsEvent(string("binary"),byteList(p,size))}
+    if code0==3 {return wsEvent(string("close"),string(""))}
+    return 0
+}
+func androidWsRecv(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return wsEvent(string("error"),string("not connected"))}
+    var wait=optInt(a,n,1,0)
+    if wait<=0 {wait=-1}
+    var text=toStr(integer(wait))
+    store(b+32,1)
+    var rbox=androidCall(4,load(b+16),text+8,C_strlen(text+8))
+    store(b+32,0)
+    var p=load(rbox) var out=0
+    if p==0 or load(rbox+8)<1 or octet(p)==255 {out=wsEvent(string("close"),string(""))}
+    else {out=wsResult(octet(p),p+1,load(rbox+8)-1)}
+    androidDone(rbox)
+    return out
+}
+func androidWsClose(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return 2}
+    netBox(load(a),1,1)
+    androidDone(androidCall(5,load(b+16),"",0))
+    return 6
+}
+
+// IOS and macOS WebSocket
+// A connection is 0 input stream, 8 output stream, 16 unread bytes, 24 message so
+// far, 32 message type, 40 closed.
+func wsNap(ms) {C_poll(0,0,ms) return 0}
+func wsStatus(stream) {return nsSend(stream,"streamStatus",0,0,0)}
+func wsWrite(w,p,size) {
+    var pos=0
+    while pos<size {
+        var got=nsSend(load(w+8),"write:maxLength:",p+pos,size-pos,0)
+        if got<=0 {return 0}
+        pos=pos+got
+    }
+    return 1
+}
+// Appends at least one byte to the unread buffer. Returns 1, 0 on timeout, -1 when closed.
+// A negative wait means no limit.
+func wsFill(w,wait) {
+    var waited=0
+    while True {
+        if (nsSend(load(w),"hasBytesAvailable",0,0,0) & 255)!=0 {break}
+        if wsStatus(load(w))>=5 {return -1}
+        if wait>=0 and waited>=wait {return 0}
+        wsNap(5) waited=waited+5
+    }
+    var chunk=C_malloc(65536)
+    var got=nsSend(load(w),"read:maxLength:",chunk,65536,0)
+    if got>0 {pxPutN(load(w+16),chunk,got)}
+    C_free(chunk)
+    if got<=0 {return -1}
+    return 1
+}
+func wsConsume(w,count) {
+    var buf=load(w+16)
+    C_memmove(load(buf),load(buf)+count,load(buf+8)-count)
+    store(buf+8,load(buf+8)-count)
+    return 0
+}
+// Sends one masked frame.
+func wsFrame(w,opcode,p,size) {
+    var b=pxBuf()
+    pxPutByte(b,128 | opcode)
+    if size<126 {pxPutByte(b,128 | size)}
+    elif size<65536 {pxPutByte(b,254) pxPutByte(b,size>>8) pxPutByte(b,size)}
+    else {
+        pxPutByte(b,255) pxPutByte(b,0) pxPutByte(b,0) pxPutByte(b,0) pxPutByte(b,0)
+        pxPutByte(b,size>>24) pxPutByte(b,size>>16) pxPutByte(b,size>>8) pxPutByte(b,size)
+    }
+    var mask=C_calloc(1,8)
+    C_arc4random_buf(mask,4)
+    pxPutN(b,mask,4)
+    var at=load(b+8) var i=0
+    if size>0 {pxPutN(b,p,size)}
+    while i<size {
+        poke(load(b)+at+i,octet(load(b)+at+i) ^ octet(mask+(i & 3)))
+        i=i+1
+    }
+    var ok=wsWrite(w,load(b),load(b+8))
+    C_free(mask) pxBufFree(b)
+    return ok
+}
+func wsBase64(p,size) {
+    var abc="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var out=C_calloc(1,size*2+8) var q=out var i=0
+    while i<size {
+        var v=octet(p+i)<<16
+        if i+1<size {v=v | (octet(p+i+1)<<8)}
+        if i+2<size {v=v | octet(p+i+2)}
+        poke(q,octet(abc+((v>>18) & 63))) poke(q+1,octet(abc+((v>>12) & 63)))
+        if i+1<size {poke(q+2,octet(abc+((v>>6) & 63)))} else {poke(q+2,61)}
+        if i+2<size {poke(q+3,octet(abc+(v & 63)))} else {poke(q+3,61)}
+        q=q+4 i=i+3
+    }
+    return out
+}
+func wsFree(w) {
+    if load(w)!=0 {nsSend(load(w),"close",0,0,0) nsSend(load(w),"release",0,0,0)}
+    if load(w+8)!=0 {nsSend(load(w+8),"close",0,0,0) nsSend(load(w+8),"release",0,0,0)}
+    pxBufFree(load(w+16)) pxBufFree(load(w+24)) C_free(w)
+    return 0
+}
+// Opens both streams to host:port and waits until connected.
+func wsOpen(w,host,port,secure,wait) {
+    var pool=C_objc_autoreleasePoolPush()
+    var input=0 var output=0
+    C_objc_msgSend(nsClass("NSStream"),C_sel_registerName("getStreamsToHostWithName:port:inputStream:outputStream:"),nsString(host),port,address(input),address(output))
+    if input!=0 {store(w,nsSend(input,"retain",0,0,0))}
+    if output!=0 {store(w+8,nsSend(output,"retain",0,0,0))}
+    C_objc_autoreleasePoolPop(pool)
+    if load(w)==0 or load(w+8)==0 {return 0}
+    if secure {
+        // The system then checks the certificate and the host name.
+        pool=C_objc_autoreleasePoolPush()
+        var level=nsString("kCFStreamSocketSecurityLevelNegotiatedSSL")
+        var key=nsString("kCFStreamPropertySocketSecurityLevel")
+        nsSend(load(w),"setProperty:forKey:",level,key,0)
+        nsSend(load(w+8),"setProperty:forKey:",level,key,0)
+        C_objc_autoreleasePoolPop(pool)
+    }
+    nsSend(load(w),"open",0,0,0) nsSend(load(w+8),"open",0,0,0)
+    var waited=0
+    while wsStatus(load(w+8))<2 and waited<wait {wsNap(5) waited=waited+5}
+    var status=wsStatus(load(w+8))
+    return status>=2 and status<5
+}
+// Sends the upgrade request and checks the server's answer.
+func wsHandshake(w,head,key,wait) {
+    if not wsWrite(w,head,C_strlen(head)) {return 0}
+    var end=0 var waited=0
+    var buf=load(w+16)
+    while end==0 {
+        var i=0
+        while i+3<load(buf+8) {
+            if C_strncmp(load(buf)+i,"\r\n\r\n",4)==0 {end=i+4 break}
+            i=i+1
+        }
+        if end==0 {
+            var got=wsFill(w,100)
+            if got<0 or load(buf+8)>65536 {return 0}
+            if got==0 {waited=waited+100}
+            if waited>=wait {return 0}
+        }
+    }
+    var reply=C_calloc(1,end+1)
+    C_memcpy(reply,load(buf),end)
+    wsConsume(w,end)
+    // The accept value proves the server understood this very request.
+    var joined=C_calloc(1,128)
+    C_memcpy(joined,key,24)
+    C_memcpy(joined+24,"258EAFA5-E914-47DA-95CA-C5AB0DC85B11",36)
+    var hash0=C_calloc(1,64) var length0=C_calloc(1,8)
+    pxDigest(joined,60,hash0,length0,2,0)
+    var expected=wsBase64(hash0,20)
+    var ok=C_strncmp(reply,"HTTP/1.1 101",12)==0 and C_strstr(reply,expected)!=0
+    C_free(expected) C_free(length0) C_free(hash0) C_free(joined) C_free(reply)
+    return ok
+}
+func appleWsConnect(a,n) {
+    var url=param(a,n,0)
+    if kind(url)!=4 or C_strncmp(url+8,"ws://",5)!=0 and C_strncmp(url+8,"wss://",6)!=0 {return httpError("WebSocket URL required")}
+    var lines=netHeaderText(param(a,n,1))
+    var wait=optInt(a,n,2,60000)
+    if wait<=0 {wait=60000}
+    var secure=octet(url+8+2)==115
+    var p=url+8+5
+    if secure {p=p+1}
+    // Split into host, port and path.
+    var size=C_strlen(p)
+    var host=C_calloc(1,size+1)
+    var i=0 var h=0
+    if octet(p)==91 {
+        i=1
+        while i<size and octet(p+i)!=93 {poke(host+h,octet(p+i)) h=h+1 i=i+1}
+        i=i+1
+    } else {
+        while i<size and octet(p+i)!=58 and octet(p+i)!=47 and octet(p+i)!=63 {poke(host+h,octet(p+i)) h=h+1 i=i+1}
+    }
+    var port=80
+    if secure {port=443}
+    var written=0
+    if i<size and octet(p+i)==58 {
+        i=i+1 port=0 written=1
+        while i<size and octet(p+i)>=48 and octet(p+i)<=57 and port<100000 {port=port*10+octet(p+i)-48 i=i+1}
+    }
+    if h==0 or port<1 or port>65535 or C_strpbrk(p,"\r\n ")!=0 {C_free(host) return httpError("invalid URL")}
+    var random0=C_calloc(2,8)
+    C_arc4random_buf(random0,16)
+    var key=wsBase64(random0,16)
+    C_free(random0)
+    var b=pxBuf()
+    pxPut(b,"GET ")
+    if i>=size or octet(p+i)!=47 {pxPutByte(b,47)}
+    pxPutN(b,p+i,size-i)
+    pxPut(b," HTTP/1.1\r\nHost: ") pxPut(b,host)
+    if written {pxPutByte(b,58) pxPutInt(b,port)}
+    pxPut(b,"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")
+    pxPut(b,key)
+    pxPut(b,"\r\n")
+    var start=0 var j=0 var total=C_strlen(lines+8)
+    while j<total {
+        if octet(lines+8+j)==10 {pxPutN(b,lines+8+start,j-start) pxPut(b,"\r\n") start=j+1}
+        j=j+1
+    }
+    pxPut(b,"\r\n") pxPutByte(b,0)
+    var w=C_calloc(6,8)
+    store(w+16,pxBuf()) store(w+24,pxBuf())
+    var state=netBegin()
+    var ok=wsOpen(w,host,port,secure,wait)
+    if ok {ok=wsHandshake(w,load(b),key,wait)}
+    netEnd(state)
+    pxBufFree(b) C_free(host) C_free(key)
+    if not ok {wsFree(w) return httpError("WebSocket connection failed")}
+    return netToken(w,1)
+}
+func appleWsSend(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 or n<2 {return 2}
+    var v=load(a+8) var flags=1
+    if kind(v)==5 {flags=2} else {v=toStr(v)}
+    var size=byteCount(v) var data=byteData(v,size)
+    var w=load(b+16)
+    if load(w+40) {return tf(0)}
+    store(b+32,1) var state=netBegin()
+    var ok=wsFrame(w,flags,data,size)
+    netEnd(state) store(b+32,0)
+    return tf(ok)
+}
+// Reads frames until one message is complete. Returns 1 text, 2 binary, 3 closed, 0 timeout.
+func wsReceive(w,wait) {
+    var buf=load(w+16) var message=load(w+24)
+    while True {
+        var have=load(buf+8) var p=load(buf)
+        var need=2 var size=0 var at=2
+        if have>=2 {
+            size=octet(p+1) & 127
+            if size==126 {at=4} elif size==127 {at=10}
+            need=at
+            if have>=at {
+                if size==126 {size=octet(p+2)*256+octet(p+3)}
+                elif size==127 {
+                    size=0
+                    var k=2
+                    while k<10 {size=size*256+octet(p+k) k=k+1}
+                }
+                if (octet(p+1) & 128) or size<0 or size>67108864 or load(message+8)+size>67108864 {return 3}
+                need=at+size
+            }
+        }
+        if have>=need and have>=2 {
+            var last=octet(p) & 128 var opcode=octet(p) & 15
+            if opcode==8 {wsFrame(w,8,p+at,size) return 3}
+            if opcode==9 {wsFrame(w,10,p+at,size)}
+            elif opcode!=10 {
+                if opcode!=0 {store(message+8,0) store(w+32,opcode)}
+                if size>0 {pxPutN(message,p+at,size)}
+            }
+            wsConsume(w,need)
+            if last and opcode<8 {
+                if load(w+32)==2 {return 2}
+                return 1
+            }
+        } else {
+            var got=wsFill(w,wait)
+            if got==0 {return 0}
+            if got<0 {return 3}
+        }
+    }
+    return 0
+}
+func appleWsRecv(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return wsEvent(string("error"),string("not connected"))}
+    var w=load(b+16) var wait=optInt(a,n,1,0)
+    if wait<=0 {wait=-1}
+    if load(w+40) {return wsEvent(string("close"),string(""))}
+    store(b+32,1) var state=netBegin()
+    var got=wsReceive(w,wait)
+    netEnd(state) store(b+32,0)
+    if got==3 {store(w+40,1)}
+    var message=load(w+24)
+    var out=wsResult(got,load(message),load(message+8))
+    if got!=0 {store(message+8,0)}
+    return out
+}
+func appleWsClose(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return 2}
+    netBox(load(a),1,1)
+    var w=load(b+16)
+    if not load(w+40) {wsFrame(w,8,"",0)}
+    wsFree(w)
+    return 6
+}

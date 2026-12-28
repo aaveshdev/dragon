@@ -1,0 +1,642 @@
+import "file"
+import "os"
+// Native ABI signature inference and optional header declarations.
+// Types: "I" int64_t | "F" double | "S" const char* | "B" int | "L" DgnListStr*   (list/map/any values are not supported)
+
+var CN_PARTS = ""
+var CN_OUT = []
+var CN_INDENT = 0
+var CN_TMP = 0
+var CN_SCOPE = {}      // "v:name" -> type
+var CN_SIGS = {}       // "f:name" -> [params [[pname, ptype]], ret]
+var CN_FN = ""
+var CN_RET = "I"
+var CN_OWNED = {}      // "o:tmp" -> type
+var CN_FLAG = {}       // "o:_name" -> type  (variables with an _owned flag)
+var CN_GFREE = {}      // "o:_name" -> type  (freeable globals)
+
+func cn_tn(t) {
+    if t == "I" { return "Int" }
+    if t == "F" { return "Float" }
+    if t == "S" { return "Str" }
+    if t == "B" { return "Bool" }
+    if t == "L" { return "StrList" }
+    return "Value"
+}
+
+func cn_ctype(t) {
+    if t == "I" { return "int64_t" }
+    if t == "F" { return "double" }
+    if t == "S" { return "const char*" }
+    if t == "B" { return "int" }
+    if t == "L" { return "DgnListStr*" }
+    return "DgnValue*"
+}
+
+func cn_freeable(t) { return t == "S" or t == "L" }
+func cn_free_fn(t) {
+    if t == "L" { return "__dgn_list_free" }
+    return "free"
+}
+
+func cn_ann(s) {
+    var t = s.trim()
+    if t == "int" or t == "i32" or t == "i64" or t == "long" { return "I" }
+    if t == "float" or t == "double" or t == "f64" or t == "f32" or t == "number" { return "F" }
+    if t == "str" or t == "string" { return "S" }
+    if t == "bool" { return "B" }
+    if t == "strlist" { return "L" }
+    if t == "list" or t.starts_with("list[") or t == "map" or t == "dict" or t == "any" or t == "value" or t == "object" { return "V" }
+    return null
+}
+
+func cn_plain(name) {
+    var out = ""
+    var i = 0
+    while i < len(name) {
+        var ch = name[i]
+        var k = ord(ch)
+        var ok = k == 95 or (k >= 48 and k <= 57) or (k >= 65 and k <= 90) or (k >= 97 and k <= 122) or k >= 128
+        if ok { out = out + ch } else { out = out + "_" }
+        i = i + 1
+    }
+    return out
+}
+
+func cn_ind() { return g_indent_str(CN_INDENT) }
+func cn_line(s) { CN_OUT.push(cn_ind() + s + "\n") }
+func cn_fresh() {
+    CN_TMP = CN_TMP + 1
+    return "_t" + str(CN_TMP)
+}
+func cn_owned_has(k) { return CN_OWNED["o:" + k] != null }
+func cn_owned_take(k) {
+    var t = CN_OWNED["o:" + k]
+    if t != null { CN_OWNED.remove("o:" + k) }
+    return t
+}
+
+func cn_copy_scope(sc) {
+    var r = {}
+    for k in sc.keys() { r[k] = sc[k] }
+    return r
+}
+
+func cn_whole(n) { return n == floor_int(n) and n >= -9223372036854775808.0 and n < 9223372036854775808.0 }
+func cn_num_text(n) {
+    if cn_whole(n) { return str(floor_int(n)) + "LL" }
+    return g_f17(n)
+}
+
+func cn_is_num_lit(e) {
+    if e[0] == "Int" or e[0] == "Number" { return True }
+    if e[0] == "Unary" and e[2] == "-" { return e[3][0] == "Int" or e[3][0] == "Number" }
+    return False
+}
+
+// Builtin tables
+func cn_codes(types) { return types.join("") }
+
+func cn_string_method(method, count) {
+    var k = method + "/" + str(count)
+    if k == "length/0" or k == "len/0" { return "len" }
+    if k == "byte_length/0" { return "byte_length" }
+    if k == "index_of/1" or k == "indexOf/1" or k == "find/1" { return "index_of" }
+    if k == "byte_index_of/1" { return "byte_index_of" }
+    if k == "char_at/1" { return "char_at" }
+    if k == "substr/2" { return "substr" }
+    if k == "substring/2" { return "__substring" }
+    if k == "upper/0" { return "upper" }
+    if k == "lower/0" { return "lower" }
+    if k == "reverse/0" { return "reverse" }
+    if k == "trim/0" { return "trim" }
+    if k == "contains/1" { return "contains" }
+    if k == "starts_with/1" or k == "starts_with/2" { return "starts_with" }
+    if k == "ends_with/1" { return "ends_with" }
+    if k == "replace/2" { return "replace" }
+    if k == "split/1" { return "split" }
+    return null
+}
+
+func cn_math_call(name, types) {
+    for t in types { if t != "I" and t != "F" { return null } }
+    var n = len(types)
+    var f = null
+    if n == 1 {
+        if name == "sin" { f = "sin" } elif name == "cos" { f = "cos" } elif name == "sqrt" { f = "sqrt" }
+        elif name == "abs" { f = "fabs" } elif name == "floor" { f = "floor" } elif name == "ceil" { f = "ceil" }
+        elif name == "round" { f = "round" } elif name == "log" { f = "log" }
+    } elif n == 2 {
+        if name == "pow" { f = "pow" } elif name == "min" { f = "fmin" } elif name == "max" { f = "fmax" }
+    }
+    if f == null { return null }
+    return ["F", f]
+}
+
+func cn_json_call(name, types) {
+    if name != "encode" or len(types) != 1 { return null }
+    var t = types[0]
+    if t == "S" { return ["S", "__dgn_lib_json_encode_str"] }
+    if t == "I" { return ["S", "__dgn_lib_json_encode_int"] }
+    if t == "B" { return ["S", "__dgn_lib_json_encode_bool"] }
+    if t == "F" { return ["S", "__dgn_lib_json_encode_float"] }
+    if t == "L" { return ["S", "__dgn_lib_json_encode_strlist"] }
+    return null
+}
+
+func cn_base64_call(name, types) {
+    if len(types) != 1 or types[0] != "S" { return null }
+    if name == "encode" { return ["S", "__dgn_lib_base64_encode"] }
+    if name == "decode" { return ["S", "__dgn_lib_base64_decode"] }
+    return null
+}
+
+func cn_builtin(name, types) {
+    var c = cn_codes(types)
+    var k = name + ":" + c
+    var num2 = (c == "II" or c == "IF" or c == "FI" or c == "FF")
+    if k == "sqrt:I" or k == "sqrt:F" { return ["F", "sqrt"] }
+    if k == "abs:I" { return ["I", "llabs"] }
+    if k == "abs:F" { return ["F", "fabs"] }
+    if k == "floor:I" or k == "floor:F" { return ["F", "floor"] }
+    if k == "ceil:I" or k == "ceil:F" { return ["F", "ceil"] }
+    if name == "pow" and num2 { return ["F", "pow"] }
+    if k == "min:II" { return ["I", "__dgn_lib_min_i"] }
+    if k == "max:II" { return ["I", "__dgn_lib_max_i"] }
+    if k == "min:FF" { return ["F", "__dgn_lib_min_f"] }
+    if k == "max:FF" { return ["F", "__dgn_lib_max_f"] }
+    if k == "len:S" { return ["I", "__dgn_lib_utf8_len"] }
+    if k == "byte_length:S" { return ["I", "__dgn_lib_byte_length"] }
+    if k == "byte_index_of:SS" { return ["I", "__dgn_lib_byte_index_of"] }
+    if k == "len:L" { return ["I", "__dgn_list_len"] }
+    if k == "__substring:SII" { return ["S", "__dgn_lib_substring"] }
+    if k == "substr:SII" { return ["S", "__dgn_lib_substr"] }
+    if k == "index_of:SS" { return ["I", "__dgn_lib_index_of"] }
+    if k == "upper:S" { return ["S", "__dgn_lib_upper"] }
+    if k == "lower:S" { return ["S", "__dgn_lib_lower"] }
+    if k == "reverse:S" { return ["S", "__dgn_lib_reverse"] }
+    if k == "trim:S" { return ["S", "__dgn_lib_trim"] }
+    if k == "contains:SS" { return ["B", "__dgn_lib_contains"] }
+    if k == "starts_with:SS" { return ["B", "__dgn_lib_starts_with"] }
+    if k == "starts_with:SSI" { return ["B", "__dgn_lib_starts_with_at"] }
+    if k == "ends_with:SS" { return ["B", "__dgn_lib_ends_with"] }
+    if k == "replace:SSS" { return ["S", "__dgn_lib_replace"] }
+    if k == "split:SS" { return ["L", "__dgn_lib_split"] }
+    if k == "char_at:SI" { return ["S", "__dgn_lib_char_at"] }
+    if k == "parse_int:S" { return ["I", "atoll"] }
+    if k == "parse_float:S" { return ["F", "atof"] }
+    if k == "file_write:SS" { return ["B", "__dgn_file_write"] }
+    if k == "file_append:SS" { return ["B", "__dgn_file_append"] }
+    if k == "file_read:S" { return ["S", "__dgn_file_read"] }
+    if k == "file_exists:S" { return ["B", "__dgn_file_exists"] }
+    if k == "file_delete:S" { return ["B", "__dgn_file_delete"] }
+    if k == "json_escape:S" { return ["S", "__dgn_json_escape"] }
+    return null
+}
+
+// Collection
+// Functions of a library that only its own code calls.
+var CN_HIDE = {}
+func cn_collect_fns(ast, out) {
+    var t = ast[0]
+    if t == "FuncDef" and CN_HIDE[ast[2]] != null { return null }
+    if t == "Block" or t == "Multi" { for s in ast[2] { cn_collect_fns(s, out) } }
+    elif t == "FuncDef" { out.push([ast[2], ast[3], cn_strip_marker(ast[5])]) }
+}
+
+func cn_ret_marker(body) {
+    if body[0] != "Block" or len(body[2]) == 0 { return null }
+    var first = body[2][0]
+    if first[0] == "Expr" and first[2][0] == "String" {
+        var m = first[2][2]
+        if m.starts_with("__dgn_ret:") { return m.substring(10, len(m)) }
+    }
+    return null
+}
+
+func cn_strip_marker(body) {
+    if cn_ret_marker(body) != null { return ["Block", body[1], body[2].slice(1, len(body[2]))] }
+    return body
+}
+
+func cn_collect_ann(ast, out) {
+    var t = ast[0]
+    if t == "FuncDef" and CN_HIDE[ast[2]] != null { return null }
+    if t == "Block" or t == "Multi" { for s in ast[2] { cn_collect_ann(s, out) } }
+    elif t == "FuncDef" {
+        var m = cn_ret_marker(ast[5])
+        if m != null {
+            var ty = cn_ann(m)
+            if ty != null { out["f:" + ast[2]] = ty }
+        }
+    }
+}
+
+func cn_literal(e) {
+    var t = e[0]
+    if t == "Int" { return ["I", g_int_lit(e[2])] }
+    if t == "Number" {
+        if cn_whole(e[2]) { return ["I", str(floor_int(e[2])) + "LL"] }
+        return ["F", g_f17(e[2])]
+    }
+    if t == "String" { return ["S", "\"" + g_esc(e[2]) + "\""] }
+    if t == "Bool" {
+        if e[2] { return ["B", "1"] }
+        return ["B", "0"]
+    }
+    if t == "List" and len(e[2]) == 0 { return ["L", "NULL"] }
+    return null
+}
+
+// list of [name, type, init text]
+func cn_collect_globals(ast, out) {
+    var t = ast[0]
+    if t == "Block" or t == "Multi" { for s in ast[2] { cn_collect_globals(s, out) } }
+    elif t == "ConstDecl" {
+        var lit = cn_literal(ast[3])
+        if lit != null { out.push([ast[2], lit[0], lit[1]]) }
+    } elif t == "Expr" {
+        var e = ast[2]
+        if e[0] == "Assign" and e[2][0] == "Var" {
+            var lit2 = cn_literal(e[3])
+            if lit2 != null { out.push([e[2][2], lit2[0], lit2[1]]) }
+            else { raise "--native --lib: top-level global '" + e[2][2] + "' must be initialized with a literal (number, string, or bool) — expressions aren't supported for module-level state." }
+        }
+    }
+}
+
+// Type inference
+func cn_scope_get(scope, name) {
+    var t = scope["v:" + name]
+    if t == null { raise "--native --lib: reference to undeclared variable '" + name + "'" }
+    return t
+}
+
+func cn_arg_types(args, scope) {
+    var r = []
+    for a in args { r.push(cn_infer(a, scope)) }
+    return r
+}
+
+func cn_infer(e, scope) {
+    var tag = e[0]
+    var fn_name = CN_FN
+    if tag == "Int" { return "I" }
+    if tag == "Number" {
+        if cn_whole(e[2]) { return "I" }
+        return "F"
+    }
+    if tag == "String" { return "S" }
+    if tag == "Bool" { return "B" }
+    if tag == "Var" { return cn_scope_get(scope, e[2]) }
+    if tag == "GetAttr" {
+        var rt = cn_infer(e[2], scope)
+        if e[3] == "length" and (rt == "S" or rt == "L") { return "I" }
+        raise "--native --lib: in '" + fn_name + "', unsupported property '." + e[3] + "' on " + cn_tn(rt)
+    }
+    if tag == "List" {
+        if len(e[2]) == 0 { return "L" }
+        for item in e[2] {
+            var it = cn_infer(item, scope)
+            if it != "S" {
+                raise "--native --lib: in '" + fn_name + "', list literals only support str elements right now, found a " + cn_tn(it) + " element -- convert it to a string first"
+            }
+        }
+        return "L"
+    }
+    if tag == "Index" {
+        var lt = cn_infer(e[2], scope)
+        var it2 = cn_infer(e[3], scope)
+        if lt != "L" { raise "--native --lib: in '" + fn_name + "', indexing with [] is only supported on a strlist, not " + cn_tn(lt) }
+        if it2 != "I" { raise "--native --lib: in '" + fn_name + "', a list index must be an int, not " + cn_tn(it2) }
+        return "S"
+    }
+    if tag == "Binary" {
+        var op = e[2]
+        var lt2 = cn_infer(e[3], scope)
+        var rt2 = cn_infer(e[4], scope)
+        if op == "+" and (lt2 == "S" or rt2 == "S") { return "S" }
+        if op == "+" and lt2 == "L" and rt2 == "L" { return "L" }
+        if op == "+" or op == "-" or op == "*" or op == "%" {
+            if lt2 == "S" or rt2 == "S" { raise "--native --lib: in '" + fn_name + "', operator '" + op + "' mixes a string with a non-string operand" }
+            if lt2 == "L" or rt2 == "L" {
+                raise "--native --lib: in '" + fn_name + "', operator '" + op + "' isn't supported on a strlist (only '+' between two strlists, for concatenation, is)"
+            }
+            if lt2 == "F" or rt2 == "F" { return "F" }
+            return "I"
+        }
+        if op == "/" { return "F" }
+        if op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">=" or op == "&&" or op == "||" or op == "and" or op == "or" { return "B" }
+        raise "--native --lib: in '" + fn_name + "', unsupported operator '" + op + "'"
+    }
+    if tag == "Unary" {
+        var op2 = e[2]
+        var it3 = cn_infer(e[3], scope)
+        if op2 == "-" and (it3 == "I" or it3 == "F") { return it3 }
+        if op2 == "!" or op2 == "not" { return "B" }
+        raise "--native --lib: in '" + fn_name + "', unsupported unary operator '" + op2 + "' on " + cn_tn(it3)
+    }
+    if tag == "Ternary" {
+        cn_infer(e[2], scope)
+        var tt = cn_infer(e[3], scope)
+        var et = cn_infer(e[4], scope)
+        if tt != et { raise "--native --lib: in '" + fn_name + "', the two branches of a ternary have different types (" + cn_tn(tt) + " vs " + cn_tn(et) + ")" }
+        return tt
+    }
+    if tag == "Call" { return cn_infer_call(e, scope) }
+    if tag == "Assign" {
+        if e[2][0] != "Var" { raise "--native --lib: in '" + fn_name + "', assignment target must be a plain variable" }
+        var vname = e[2][2]
+        var et2 = cn_infer(e[3], scope)
+        var vt = scope["v:" + vname]
+        if vt != null {
+            var okk = vt == et2 or (vt == "F" and et2 == "I" and cn_is_num_lit(e[3]))
+            if not okk { raise "--native --lib: in '" + fn_name + "', assigning a " + cn_tn(et2) + " value to '" + vname + "' which is " + cn_tn(vt) }
+            return vt
+        }
+        scope["v:" + vname] = et2
+        return et2
+    }
+    if tag == "PreOp" or tag == "PostOp" {
+        var it4 = cn_infer(e[3], scope)
+        var is_incdec = e[2] == "++" or e[2] == "--"
+        if is_incdec and it4 == "I" { return it4 }
+        raise "--native --lib: in '" + fn_name + "', '" + e[2] + "' requires an int variable"
+    }
+    raise "--native --lib: in '" + fn_name + "', this expression form isn't supported in native-lib mode (only numbers, strings, bools, variables, arithmetic, comparisons, calls to other top-level functions or the supported builtins, and simple assignment)"
+}
+
+func cn_infer_call(e, scope) {
+    var fn_name = CN_FN
+    var callee = e[2]
+    var args = e[3]
+    if callee[0] == "GetAttr" {
+        var recv = callee[2]
+        var method = callee[3]
+        if recv[0] == "Var" and recv[2] == "json" {
+            var jt = cn_arg_types(args, scope)
+            var jr = cn_json_call(method, jt)
+            if jr == null { raise "--native --lib: in '" + fn_name + "', unsupported json." + method + "() signature; only encode(str/int/bool/float/strlist) is supported" }
+            return jr[0]
+        }
+        if recv[0] == "Var" and recv[2] == "base64" {
+            var bt = cn_arg_types(args, scope)
+            var br = cn_base64_call(method, bt)
+            if br == null { raise "--native --lib: in '" + fn_name + "', unsupported base64." + method + "() signature" }
+            return br[0]
+        }
+        if recv[0] == "Var" and recv[2] == "math" {
+            var mt = cn_arg_types(args, scope)
+            var mr = cn_math_call(method, mt)
+            if mr == null { raise "--native --lib: in '" + fn_name + "', unsupported math." + method + "() signature" }
+            return mr[0]
+        }
+        var rtype = cn_infer(recv, scope)
+        if rtype == "S" {
+            var bi = cn_string_method(method, len(args))
+            if bi != null {
+                var ats = ["S"]
+                for a in args { ats.push(cn_infer(a, scope)) }
+                var br2 = cn_builtin(bi, ats)
+                if br2 == null { raise "--native --lib: in '" + fn_name + "', invalid arguments for string method '." + method + "()'" }
+                return br2[0]
+            }
+            raise "--native --lib: in '" + fn_name + "', unsupported string method '." + method + "()'"
+        }
+        if rtype != "L" { raise "--native --lib: in '" + fn_name + "', '." + method + "()' is only supported on a string or strlist, got " + cn_tn(rtype) }
+        if recv[0] != "Var" { raise "--native --lib: in '" + fn_name + "', mutating list method '." + method + "()' requires a variable receiver" }
+        if method == "push" {
+            if len(args) != 1 { raise "--native --lib: in '" + fn_name + "', list.push(item) takes exactly 1 argument" }
+            var at = cn_infer(args[0], scope)
+            if at != "S" { raise "--native --lib: in '" + fn_name + "', list.push(item) expects a str argument, got " + cn_tn(at) }
+            return "I"
+        }
+        if method == "pop" {
+            if len(args) != 0 { raise "--native --lib: in '" + fn_name + "', list.pop() takes no arguments" }
+            return "S"
+        }
+        raise "--native --lib: in '" + fn_name + "', unsupported list method '." + method + "()' -- only .push(item) and .pop() are supported (use len(list) for length and list[i] for indexing)"
+    }
+    if callee[0] != "Var" { raise "--native --lib: in '" + fn_name + "', only calling a plain function name is supported" }
+    var name = callee[2]
+    var ats2 = cn_arg_types(args, scope)
+    var sig = CN_SIGS["f:" + name]
+    if sig != null {
+        if len(sig[0]) != len(ats2) {
+            raise "--native --lib: in '" + fn_name + "', call to '" + name + "' passes " + str(len(ats2)) + " argument(s), expected " + str(len(sig[0]))
+        }
+        var i = 0
+        while i < len(ats2) {
+            var pt = sig[0][i][1]
+            var at2 = ats2[i]
+            var okp = pt == at2 or (pt == "F" and at2 == "I" and cn_is_num_lit(args[i]))
+            if not okp {
+                raise "--native --lib: in '" + fn_name + "', call to '" + name + "' argument " + str(i + 1) + " has type " + cn_tn(at2) + ", expected " + cn_tn(pt)
+            }
+            i = i + 1
+        }
+        return sig[1]
+    }
+    var bi2 = cn_builtin(name, ats2)
+    if bi2 != null { return bi2[0] }
+    raise "--native --lib: in '" + fn_name + "', call to unknown function '" + name + "' (not a top-level function in this file, and not one of the supported builtins: sqrt, abs, floor, ceil, pow, min, max, len)"
+}
+
+// returns the common return type of the body (or null)
+func cn_infer_ret(body, scope) {
+    CN_RETSEEN = null
+    cn_infer_stmt(body, scope)
+    return CN_RETSEEN
+}
+var CN_RETSEEN = null
+
+func cn_infer_stmt(s, scope) {
+    var fn_name = CN_FN
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { cn_infer_stmt(x, scope) } }
+    elif tag == "ConstDecl" {
+        var t = cn_infer(s[3], scope)
+        scope["v:" + s[2]] = t
+    }
+    elif tag == "Expr" { cn_infer(s[2], scope) }
+    elif tag == "Return" {
+        if s[2] == null {
+            raise "--native --lib: '" + fn_name + "' has a bare 'return' with no value -- every path in a native-lib function must return a value (there's no null/void value representable across the C ABI here)"
+        }
+        var rt = cn_infer(s[2], scope)
+        if CN_RETSEEN == null { CN_RETSEEN = rt }
+        elif CN_RETSEEN != rt {
+            raise "--native --lib: '" + fn_name + "' returns both " + cn_tn(CN_RETSEEN) + " and " + cn_tn(rt) + " on different paths -- every return in a native-lib function must agree on one type"
+        }
+    }
+    elif tag == "IfChain" {
+        for br in s[2] {
+            if br[0] != null { cn_infer(br[0], scope) }
+            cn_infer_stmt(br[1], scope)
+        }
+    }
+    elif tag == "While" {
+        cn_infer(s[2], scope)
+        cn_infer_stmt(s[3], scope)
+    }
+    elif tag == "DoWhile" {
+        cn_infer_stmt(s[2], scope)
+        cn_infer(s[3], scope)
+    }
+    elif tag == "CFor" {
+        if s[2] != null { cn_infer(s[2], scope) }
+        if s[3] != null { cn_infer(s[3], scope) }
+        if s[4] != null { cn_infer(s[4], scope) }
+        cn_infer_stmt(s[5], scope)
+    }
+    elif tag == "For" {
+        if s[3] != null {
+            raise "--native --lib: in '" + fn_name + "', 'for index, value in ...' isn't supported yet -- use 'for value in ...' and track the index yourself with a counter variable"
+        }
+        var it = cn_infer(s[4], scope)
+        if it != "L" { raise "--native --lib: in '" + fn_name + "', 'for x in ...' only supports iterating a strlist right now, not " + cn_tn(it) }
+        scope["v:" + s[2]] = "S"
+        cn_infer_stmt(s[5], scope)
+    }
+    elif tag == "Break" or tag == "Continue" { }
+    else {
+        raise "--native --lib: '" + fn_name + "' uses a statement form not supported in native-lib mode (supported: if/else, while, do-while, C-style for, return, variable declarations, assignment, break, continue) -- classes, try/catch, switch, closures, and each-loops over collections aren't representable as plain C here"
+    }
+}
+
+// names assigned somewhere in the statement
+func cn_sorted_keys(m, prefix) {
+    var r = []
+    for k in m.keys() { r.push(k.substring(len(prefix), len(k))) }
+    r.sort()
+    return r
+}
+func cn_resolve(ast, strict) {
+    var globals = []
+    cn_collect_globals(ast, globals)
+    var fns = []
+    cn_collect_fns(ast, fns)
+    if len(fns) == 0 { raise "--native --lib: no top-level functions found to export." }
+    CN_SIGS = {}
+    var bodies = {}
+    var names = []
+    for f in fns {
+        var name = f[0]
+        if CN_SIGS["f:" + name] != null { raise "--native --lib: duplicate top-level function name '" + name + "'" }
+        var ps = []
+        for p in f[1] {
+            if p[0].starts_with("...") {
+                raise "--native --lib: rest parameters ('" + p[0] + "' in function '" + name + "') aren't supported -- a C function needs a fixed parameter list"
+            }
+            var pt = null
+            if p[1] != null { pt = cn_ann(p[1]) }
+            if pt == null {
+                raise "--native --lib: parameter '" + p[0].trim() + "' of function '" + name + "' has no type annotation -- every exported function's parameters need an explicit ': type' (int, float, str, or bool), since guessing wrong here would silently corrupt the caller's ABI"
+            }
+            if pt == "V" { raise "--native --lib: list/map/any parameters or results need the full runtime" }
+            ps.push([p[0].trim(), pt])
+        }
+        CN_SIGS["f:" + name] = [ps, "I"]
+        bodies["f:" + name] = f[2]
+        names.push(name)
+    }
+    var ann = {}
+    cn_collect_ann(ast, ann)
+    for ak in ann.keys() { if ann[ak] == "V" { raise "--native --lib: list/map/any parameters or results need the full runtime" } }
+    names.sort()
+    var resolved = {}
+    var last_err = {}
+    var progressed = True
+    while progressed {
+        progressed = False
+        for name2 in names {
+            var scope = {}
+            for p2 in CN_SIGS["f:" + name2][0] { scope["v:" + p2[0]] = p2[1] }
+            var own = {}
+            g_collect_var_decls(bodies["f:" + name2], own)
+            for g in globals {
+                if scope["v:" + g[0]] == null and own[g_mangle(g[0])] == null { scope["v:" + g[0]] = g[1] }
+            }
+            CN_FN = name2
+            var rty = null
+            var failed = null
+            try { rty = cn_infer_ret(bodies["f:" + name2], scope) } catch (problem) { failed = str(problem) }
+            if failed != null { last_err["e:" + name2] = failed }
+            elif rty == null {
+                if strict { raise "--native --lib: function '" + name2 + "' has no 'return' statement -- every exported function must return a value" }
+            } else {
+                if resolved["r:" + name2] != rty {
+                    resolved["r:" + name2] = rty
+                    CN_SIGS["f:" + name2][1] = rty
+                    progressed = True
+                }
+                last_err.remove("e:" + name2)
+            }
+        }
+    }
+    for an in cn_sorted_keys(ann, "f:") {
+        var inferred = resolved["r:" + an]
+        if CN_SIGS["f:" + an] == null { continue }
+        if strict and inferred != null and inferred != ann["f:" + an] {
+            raise "--native --lib: '" + an + "' is annotated '-> " + cn_tn(ann["f:" + an]) + "' but returns " + cn_tn(inferred)
+        }
+        if inferred == null or not strict {
+            resolved["r:" + an] = ann["f:" + an]
+            CN_SIGS["f:" + an][1] = ann["f:" + an]
+        }
+    }
+    if strict {
+        for name3 in names {
+            if resolved["r:" + name3] == null {
+                var msg = last_err["e:" + name3]
+                if msg == null { msg = "--native --lib: could not resolve a return type for '" + name3 + "' (likely a call cycle with an unresolvable function)" }
+                raise msg
+            }
+        }
+    }
+    return [bodies, globals, names]
+}
+func cn_params_text(sig, prefix) {
+    if len(sig[0]) == 0 { return "void" }
+    var v = []
+    for p in sig[0] { v.push(cn_ctype(p[1]) + " " + prefix + cn_plain(p[0])) }
+    return v.join(", ")
+}
+func cn_header(ast, lib_name) {
+    var rs = cn_resolve(ast, False)
+    var names = rs[2]
+    var guard = "DGN_" + cn_plain(lib_name).upper() + "_H"
+    var out = []
+    out.push("#ifndef " + guard + "\n#define " + guard + "\n\n")
+    out.push("#include <stdint.h>\n\n")
+    out.push("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+    out.push("/* Free a string returned by any function below. Required -- this library\n")
+    out.push("   may be linked against a different CRT than your program, so you must not\n")
+    out.push("   call your own free() on a pointer it returned. */\n")
+    out.push("void dgn_free_string(char* s);\n\n")
+    var uses_strlist = False
+    for n in names {
+        var s = CN_SIGS["f:" + n]
+        if s[1] == "L" { uses_strlist = True }
+        for p in s[0] { if p[1] == "L" { uses_strlist = True } }
+    }
+    if uses_strlist {
+        out.push("/* Opaque -- use dgn_strlist_len/dgn_strlist_get to read one, never access\n")
+        out.push("   fields directly (its layout is a private implementation detail). */\n")
+        out.push("typedef struct DgnListStr DgnListStr;\n\n")
+        out.push("/* Free a strlist returned by any function below (same free()-vs-different-CRT\n")
+        out.push("   reasoning as dgn_free_string -- never call your own free() on one). */\n")
+        out.push("void dgn_free_strlist(DgnListStr* l);\n")
+        out.push("int64_t dgn_strlist_len(DgnListStr* l);\n")
+        out.push("/* Returns a BORROWED pointer into the list -- do not free it separately;\n")
+        out.push("   it's only valid as long as the list itself hasn't been freed. */\n")
+        out.push("const char* dgn_strlist_get(DgnListStr* l, int64_t idx);\n\n")
+    }
+    for n2 in names {
+        var s2 = CN_SIGS["f:" + n2]
+        out.push(cn_ctype(s2[1]) + " " + n2 + "(" + cn_params_text(s2, "") + ");\n")
+    }
+    out.push("\n#ifdef __cplusplus\n}\n#endif\n\n")
+    out.push("#endif /* " + guard + " */\n")
+    return out.join("")
+}

@@ -1,0 +1,8 @@
+import "avr/native"
+import "MAX7219.h"
+func setup() {
+    MAX7219_begin(11,13,10)
+    MAX7219_intensity(2)
+    for (var i=0;i<8;i++) { MAX7219_row(i,128>>i) }
+}
+func loop() {}

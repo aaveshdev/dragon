@@ -1,0 +1,14 @@
+import "avr/native"
+import "FAT32.h"
+func setup() {
+ Serial.begin(9600)
+ if FAT32.begin(10) and FAT32.open("LOG.TXT") {
+  var c=FAT32.read()
+  while c>=0 {
+   Serial.write(c)
+   c=FAT32.read()
+  }
+  FAT32.close()
+ }
+}
+func loop() {}

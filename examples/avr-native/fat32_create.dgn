@@ -1,0 +1,14 @@
+import "avr/native"
+import "FAT32.h"
+func setup() {
+ Serial.begin(9600)
+ // Test card only: this creates a new file and appends data.
+ if FAT32.begin(10) and FAT32.create("DRAGON.TXT") {
+  FAT32.append(68)
+  FAT32.append(71)
+  FAT32.append(78)
+  FAT32.append(10)
+  FAT32.close()
+ }
+}
+func loop() {}

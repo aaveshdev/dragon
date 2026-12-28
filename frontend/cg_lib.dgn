@@ -1,0 +1,39 @@
+import "file"
+import "os"
+// Imports of a library: every module becomes part of one file.
+
+func cl_flatten(ast, base_dir, visited) {
+    var stmts = [ast]
+    if ast[0] == "Block" or ast[0] == "Multi" { stmts = ast[2] }
+    var merged = []
+    for s in stmts {
+        if s[0] != "Import" {
+            merged.push(s)
+            continue
+        }
+        var module = s[2]
+        if s[3] != null {
+            raise "--native --lib: 'import \"" + module + "\" as ...' isn't supported -- --native --lib has no qualified-call syntax (no module.function()), so an aliased import's functions wouldn't be reachable under that alias anyway. Use a bare 'import \"" + module + "\";' instead; its functions/globals merge directly into this file's own namespace."
+        }
+        if g_is_builtin_module(module) {
+            merged.push(s)
+            continue
+        }
+        var c1 = ca_join(base_dir, module + ".dgn")
+        var c2 = ca_join(ca_join(base_dir, "dgn_modules"), module + ".dgn")
+        var mpath = c2
+        if file.exists(c1) { mpath = c1 }
+        var canon = ca_norm(mpath)
+        if visited[canon] != null { continue }
+        var mast = g_load_user_module(module, base_dir)
+        if mast == null {
+            raise "--native --lib: couldn't find module '" + module + "' -- looked for " + c1 + " and " + c2 + " relative to the entry file's directory (" + base_dir + ")"
+        }
+        visited[canon] = 1
+        var mbase = ca_parent(mpath)
+        var fl = cl_flatten(mast, mbase, visited)
+        for ms in fl[2] { merged.push(ms) }
+    }
+    return ["Block", ast[1], merged]
+}
+

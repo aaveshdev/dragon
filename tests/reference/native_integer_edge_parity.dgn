@@ -1,0 +1,15 @@
+var max = 1
+var i = 0
+while i < 63 {
+    max = max * 2
+    i += 1
+}
+max = max - 1
+var min = max + 1
+showln(min % -1)
+showln(min / -1 > 0)
+showln(1 << 64)
+showln(1 << 70)
+showln(1 << -1)
+showln(-8 >> 65)
+showln(-8 >> -1)

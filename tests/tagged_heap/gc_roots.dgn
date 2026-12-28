@@ -1,0 +1,17 @@
+class Box {
+    func init(v) { this.v = v }
+    func get() { return this.v }
+}
+func main() {
+    keep = []
+    for i in range(0, 2000) { keep.push(Box("item" + str(i))) }
+    m = {a: Box("x"), b: [1, 2, 3]}
+    gc()
+    junk = []
+    for i in range(0, 5000) { junk.push("junk" + str(i) + "zzzz") }
+    gc()
+    bad = 0
+    for i in range(0, 2000) { if (keep[i].get() != "item" + str(i)) { bad = bad + 1 } }
+    showln("bad=" + str(bad) + " " + m.a.get() + " " + str(m.b))
+}
+main()

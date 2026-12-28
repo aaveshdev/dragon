@@ -1,0 +1,206 @@
+// Hosted Linux module bindings. Raw addresses belong to the caller.
+// No privileged operations or changes to the freestanding backend.
+func argWord(a,n,i) {return un(param(a,n,i))}
+func m_hw_alloc(a,n) {
+    var size=argWord(a,n,0) var align=optInt(a,n,1,16)
+    if align<16 {align=16}
+    if size<0 or size>2000000000 or align>1073741824 or (align & (align-1))!=0 {return 1}
+    var p=0
+    if C_posix_memalign(address(p),align,size)!=0 {return 1}
+    C_memset(p,0,size) return integer(p)
+}
+func m_hw_free(a,n) {C_hw_free(argWord(a,n,0)) return 0}
+func m_hw_memcpy(a,n) {
+    if n>=3 and un(load(a+16))>0 {C_memmove(un(load(a)),un(load(a+8)),un(load(a+16)))}
+    return 0
+}
+func m_hw_memset(a,n) {
+    if n>=3 and un(load(a+16))>0 {C_memset(un(load(a)),un(load(a+8)),un(load(a+16)))}
+    return 0
+}
+func m_hw_peek8(a,n) {if n==0 {return 0} return integer(octet(un(load(a))))}
+func m_hw_peek16(a,n) {if n==0 {return 0} var p=un(load(a)) return integer(octet(p)+octet(p+1)*256)}
+func m_hw_peek32(a,n) {if n==0 {return 0} return integer(u32(un(load(a))))}
+func m_hw_peek64(a,n) {if n==0 {return 0} return integer(load(un(load(a))))}
+func m_hw_poke8(a,n) {if n>=2 {poke(un(load(a)),un(load(a+8)))} return 0}
+func m_hw_poke16(a,n) {
+    if n>=2 {var p=un(load(a)) var v=un(load(a+8)) poke(p,v) poke(p+1,v>>8)}
+    return 0
+}
+func m_hw_poke32(a,n) {if n>=2 {store32(un(load(a)),un(load(a+8)))} return 0}
+func m_hw_poke64(a,n) {if n>=2 {store(un(load(a)),un(load(a+8)))} return 0}
+func m_hw_peek_str(a,n) {if n<2 {return 0} return take(un(load(a)),un(load(a+8)))}
+func m_hw_poke_str(a,n) {
+    if n<2 or kind(load(a+8))!=4 {return 0}
+    var p=load(a+8)+8 var size=C_strlen(p)
+    C_memcpy(un(load(a)),p,size) return integer(size)
+}
+func m_hw_inflate(a,n) {
+    var cap=argWord(a,n,3) var size=argWord(a,n,1)
+    if n<4 or size<3 or cap<0 {return -1}
+    if C_uncompress(un(load(a+16)),address(cap),un(load(a)),size)!=0 {return -1}
+    return integer(cap)
+}
+func m_hw_pbkdf2_sha1(a,n) {
+    var pn=argWord(a,n,1) var sn=argWord(a,n,3)
+    if n<5 or pn<0 or pn>200 or sn<0 or sn>64 {return -1}
+    if C_PKCS5_PBKDF2_HMAC(un(load(a)),pn,un(load(a+16)),sn,4096,C_EVP_sha1(),32,un(load(a+32)))!=1 {return -1}
+    return 1
+}
+func pngDiff(x) {if x<0 {return -x} return x}
+func m_hw_png_unfilter(a,n) {
+    var p=argWord(a,n,0) var row=argWord(a,n,1) var rows=argWord(a,n,2) var stride=argWord(a,n,3)
+    if n<4 or stride<1 or row<0 {return -1}
+    var prev=0
+    while rows>0 {
+        var t=octet(p) p=p+1 var i=0
+        while i<row {
+            var l=0 var u=0 var ul=0 var pred=0
+            if i>=stride {l=octet(p+i-stride)}
+            if prev!=0 {u=octet(prev+i) if i>=stride {ul=octet(prev+i-stride)}}
+            if t==1 {pred=l} elif t==2 {pred=u} elif t==3 {pred=(l+u)>>1}
+            elif t==4 {
+                var dl=pngDiff(u-ul) var du=pngDiff(l-ul) var dul=pngDiff(l+u-2*ul)
+                if dl<=du and dl<=dul {pred=l} elif du<=dul {pred=u} else {pred=ul}
+            }
+            poke(p+i,octet(p+i)+pred) i=i+1
+        }
+        prev=p p=p+row rows=rows-1
+    }
+    return 0
+}
+
+// DGN_DISK is an existing image file. Never create or extend it.
+func diskOpen() {
+    var path=C_getenv("DGN_DISK")
+    if path==0 {return 0}
+    return C_fopen(path,"r+b")
+}
+func diskSize(f) {
+    if f==0 or C_fseek(f,0,2)!=0 {return 0}
+    return C_ftell(f)/512
+}
+func m_disk_size(a,n) {
+    var f=diskOpen() var sectors=diskSize(f)
+    if f!=0 {C_fclose(f)} return integer(sectors)
+}
+func diskTransfer(sec,count,buf,write) {
+    if sec<0 or count<0 or buf==0 {return 0}
+    var f=diskOpen()
+    if f==0 {return 0}
+    var ok=0
+    if sec<=diskSize(f)-count and C_fseek(f,sec*512,0)==0 {
+        if write {ok=C_fwrite(buf,512,count,f)==count}
+        else {ok=C_fread(buf,512,count,f)==count}
+    }
+    return C_fclose(f)==0 and ok
+}
+func m_disk_read_to(a,n) {return tf(diskTransfer(argWord(a,n,0),argWord(a,n,1),argWord(a,n,2),0))}
+func m_disk_write_from(a,n) {return tf(diskTransfer(argWord(a,n,0),argWord(a,n,1),argWord(a,n,2),1))}
+func m_disk_read(a,n) {
+    var count=argWord(a,n,1)
+    if count<=0 or count>4096 {return 0}
+    var buf=strbuf(count*512)
+    if not diskTransfer(un(load(a)),count,buf+8,0) {return 0}
+    var i=0
+    while i<count*512 {if octet(buf+8+i)==0 {poke(buf+8+i,32)} i=i+1}
+    return buf
+}
+func m_disk_write(a,n) {
+    if n<2 or kind(load(a+8))!=4 or un(load(a))<0 {return 2}
+    var p=load(a+8)+8 var size=C_strlen(p) var count=(size+511)/512
+    if count==0 {return 6}
+    var buf=alloc(count*512) C_memset(buf,32,count*512) C_memcpy(buf,p,size)
+    return tf(diskTransfer(un(load(a)),count,buf,1))
+}
+
+// Linux codec hooks. The historical standalone runtime had weak symbols
+// for these hooks. The host convention here is BGRA and capacity in pixels.
+func hostImage(a,n,read) {
+    var p=argWord(a,n,0) var size=argWord(a,n,1) var dest=argWord(a,n,2)
+    if p==0 or size<=0 or dest==0 {return -1}
+    var loader=C_gdk_pixbuf_loader_new()
+    if loader==0 {return -1}
+    var ok=C_gdk_pixbuf_loader_write(loader,p,size,0)
+    var closed=C_gdk_pixbuf_loader_close(loader,0)
+    var pix=C_gdk_pixbuf_loader_get_pixbuf(loader)
+    if not ok or not closed or pix==0 {C_g_object_unref(loader) return -1}
+    var w=C_gdk_pixbuf_get_width(pix) var h=C_gdk_pixbuf_get_height(pix)
+    if not read {store32(dest,w) store32(dest+4,h)}
+    else {
+        var channels=C_gdk_pixbuf_get_n_channels(pix)
+        if w*h>argWord(a,n,3) or channels<3 {C_g_object_unref(loader) return -1}
+        var stride=C_gdk_pixbuf_get_rowstride(pix) var src=C_gdk_pixbuf_get_pixels(pix)
+        var y=0
+        while y<h {
+            var q=src+y*stride var i=0
+            while i<w {
+                var alpha=255 if channels==4 {alpha=octet(q+3)}
+                store32(dest,octet(q+2)+(octet(q+1)<<8)+(octet(q)<<16)+(alpha<<24))
+                q=q+channels dest=dest+4 i=i+1
+            }
+            y=y+1
+        }
+    }
+    C_g_object_unref(loader) return 1
+}
+func m_hw_img_info(a,n) {return hostImage(a,n,0)}
+func m_hw_img_decode(a,n) {return hostImage(a,n,1)}
+func m_hw_webp_info(a,n) {
+    var p=argWord(a,n,0) var size=argWord(a,n,1) var dest=argWord(a,n,2)
+    if p==0 or size<=0 or dest==0 or C_WebPGetInfo(p,size,dest,dest+4)==0 {return -1}
+    return 1
+}
+func m_hw_webp_decode(a,n) {
+    var cap=argWord(a,n,3) var w=argWord(a,n,4)
+    if cap<=0 or cap>536870911 or w<=0 or w>cap or argWord(a,n,1)<=0 {return -1}
+    if C_WebPDecodeBGRAInto(un(load(a)),un(load(a+8)),un(load(a+16)),cap*4,w*4)==0 {return -1}
+    return 1
+}
+// libsndfile virtual I/O. The handle owns its source bytes, cursor and
+// callbacks until close. No memfd, writable directory or temporary pathname.
+func audioLength(h) {return load(h+16)}
+func audioTell(h) {return load(h+24)}
+func audioSeek(delta,origin,h) {
+    var base=0
+    if origin==1 {base=audioTell(h)}
+    elif origin==2 {base=audioLength(h)}
+    elif origin!=0 {return -1}
+    if delta<0-base or delta>audioLength(h)-base {return -1}
+    store(h+24,base+delta) return base+delta
+}
+func audioRead(dst,n,h) {
+    var pos=audioTell(h) var available=audioLength(h)-pos
+    if n>available {n=available}
+    if n<=0 {return 0}
+    C_memcpy(dst,load(h+8)+pos,n) store(h+24,pos+n) return n
+}
+func audioWrite(src,n,h) {return 0}
+func m_hw_aud_open(a,n) {
+    var data=argWord(a,n,0) var size=argWord(a,n,1) var info=argWord(a,n,2)
+    if data==0 or size<=0 or size>2000000000 or info==0 {return 1}
+    var handle=raw(72) var src=raw(size)
+    C_memcpy(src,data,size) store(handle+8,src) store(handle+16,size)
+    var io=handle+32
+    store(io,code("r:audioLength")) store(io+8,code("r:audioSeek"))
+    store(io+16,code("r:audioRead")) store(io+24,code("r:audioWrite")) store(io+32,code("r:audioTell"))
+    var meta=alloc(64) var s=C_sf_open_virtual(io,16,meta,handle)
+    if s==0 {C_free(src) C_free(handle) return 1}
+    store32(info,u32(meta+8)) store32(info+4,u32(meta+12))
+    store(handle,s) return integer(handle)
+}
+func m_hw_aud_read(a,n) {
+    var p=argWord(a,n,0) var frames=argWord(a,n,2)
+    if p==0 or frames<=0 {return 1}
+    return integer(C_sf_readf_short(load(p),un(load(a+8)),frames))
+}
+func m_hw_aud_seek(a,n) {
+    var p=argWord(a,n,0)
+    if p==0 or n<2 or C_sf_seek(load(p),un(load(a+8)),0)<0 {return -1}
+    return 1
+}
+func m_hw_aud_close(a,n) {
+    var p=argWord(a,n,0)
+    if p!=0 {C_sf_close(load(p)) C_free(load(p+8)) C_free(p)}
+    return 1
+}

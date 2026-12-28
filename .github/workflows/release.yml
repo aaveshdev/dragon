@@ -1,134 +1,164 @@
 name: Release
 
+# Builds the compiler for every system, checks each archive on that system and
+# puts them in a draft release. The version is DIRECT_VERSION in machine/cli.dgn.
+
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Release version (e.g. v1.2.0) -- tags the release and names every artifact"
-        required: true
-        type: string
+      tests:
+        description: Run the test suites first
+        type: boolean
+        default: true
+      publish:
+        description: Create the draft release
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
 
-env:
-  BIN_NAME: dragon
+concurrency:
+  group: release
 
 jobs:
   build:
-    name: Build (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+    name: Compilers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(python3 tools/release.py --version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Dragon $version" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PUBLISH" = true ] && git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::v$version is already released. Raise DIRECT_VERSION in machine/cli.dgn."
+            exit 1
+          fi
+          if [ ! -f dragon ]; then
+            echo "::error::The repository needs the Linux compiler in a file named dragon. It builds the new one."
+            exit 1
+          fi
+          chmod +x dragon
+      - name: Libraries the tests use
+        if: inputs.tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2 libcurl4 libsqlite3-0 libcairo2 libfreetype6 libwebp7 libsndfile1 libgdk-pixbuf-2.0-0
+          python3 -m pip install --break-system-packages pillow websockets
+      - name: Build, compare and test
+        if: inputs.tests
+        run: python3 tools/release.py --build-only
+      - name: Build and compare
+        if: ${{ !inputs.tests }}
+        run: python3 tools/release.py --build-only --no-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compilers
+          path: release/bin
+          if-no-files-found: error
+
+  # Only a Mac can link a macOS program.
+  macos:
+    name: Link for macOS
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: compilers
+          path: bin
+      - name: Link
+        run: |
+          mkdir linked
+          link() {
+            clang -arch "$1" -mmacosx-version-min=11.0 -o "linked/dragon-macos-$2" -Xlinker -force_load -Xlinker "bin/dragon-macos-$2.a"
+            codesign --force --sign - "linked/dragon-macos-$2"
+            lipo -archs "linked/dragon-macos-$2"
+          }
+          link arm64 arm64
+          link x86_64 x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compilers-macos
+          path: linked
+          if-no-files-found: error
+
+  pack:
+    name: Archives
+    needs: [build, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: compilers*
+          path: release/bin
+          merge-multiple: true
+      - run: python3 tools/release.py --skip-build --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archives
+          path: |
+            release/*.zip
+            release/install.sh
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  check:
+    name: Check ${{ matrix.system }}
+    needs: [build, pack]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x86_64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            use_cross: false
-          - name: linux-aarch64
-            os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            use_cross: true
-          - name: windows-x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            use_cross: false
-          - name: windows-arm64
-            os: windows-latest
-            target: aarch64-pc-windows-msvc
-            use_cross: false
-          - name: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            use_cross: false
-          - name: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            use_cross: false
-
+          - { system: Linux_x86_64_gnu, runner: ubuntu-24.04, python: python3 }
+          - { system: Linux_aarch64_gnu, runner: ubuntu-24.04-arm, python: python3 }
+          - { system: Windows_x86_64, runner: windows-latest, python: python }
+          - { system: Windows_aarch64, runner: windows-11-arm, python: python }
+          - { system: MacOS_x86_64, runner: macos-15-intel, python: python3 }
+          - { system: MacOS_aarch64, runner: macos-15, python: python3 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          targets: ${{ matrix.target }}
-
-      - name: Install cross
-        if: matrix.use_cross
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
-
-      - name: Cache cargo/target
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Build (cross)
-        if: matrix.use_cross
-        run: cross build --release --target ${{ matrix.target }}
-
-      - name: Build (cargo)
-        if: ${{ !matrix.use_cross }}
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
+          name: archives
+          path: archives
+      - name: Unpack, install and use it
         shell: bash
-        run: |
-          set -euo pipefail
-          stage="dragon-${{ inputs.version }}-${{ matrix.name }}"
-          mkdir -p "$stage"
-          cp "target/${{ matrix.target }}/release/${BIN_NAME}" "$stage/"
-          [ -f "target/${{ matrix.target }}/release/libdragon_lib.so" ] && cp "target/${{ matrix.target }}/release/libdragon_lib.so" "$stage/"
-          [ -f "target/${{ matrix.target }}/release/libdragon_lib.dylib" ] && cp "target/${{ matrix.target }}/release/libdragon_lib.dylib" "$stage/"
-          [ -f README.md ] && cp README.md "$stage/"
-          [ -f ANDROID_DEVELOPMENT.md ] && cp ANDROID_DEVELOPMENT.md "$stage/"
-          [ -f LICENSE ] && cp LICENSE "$stage/"
-          tar -czf "${stage}.tar.gz" "$stage"
-          echo "ASSET=${stage}.tar.gz" >> "$GITHUB_ENV"
+        env:
+          ARCHIVE: archives/Dragon_v${{ needs.build.outputs.version }}_${{ matrix.system }}.zip
+          PYTHONUTF8: 1
+        run: ${{ matrix.python }} tools/ci/check_release.py "$ARCHIVE"
 
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $stage = "dragon-${{ inputs.version }}-${{ matrix.name }}"
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/$env:BIN_NAME.exe" -Destination $stage
-          $dll_path = "target/${{ matrix.target }}/release/dragon_lib.dll"
-          if (Test-Path $dll_path) { Copy-Item $dll_path -Destination $stage }
-          foreach ($f in @("README.md", "ANDROID_DEVELOPMENT.md", "LICENSE")) {
-            if (Test-Path $f) { Copy-Item $f -Destination $stage }
-          }
-          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
-          echo "ASSET=$stage.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: ${{ env.ASSET }}
-          if-no-files-found: error
-
-  release:
-    name: Publish release
-    needs: [build]
-    runs-on: ubuntu-latest
+  publish:
+    name: Draft release
+    needs: [build, check]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
-
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.version }}
-          name: Dragon ${{ inputs.version }}
-          files: dist/*
-          fail_on_unmatched_files: true
-          generate_release_notes: true
+          name: archives
+          path: archives
+      - name: Create it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" archives/* --draft --target "$GITHUB_SHA" --title "Dragon v$VERSION" --generate-notes

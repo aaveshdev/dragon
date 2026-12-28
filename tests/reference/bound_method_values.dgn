@@ -1,0 +1,39 @@
+class A {
+    func init() { this.x = 7 }
+    func m(y) { return this.x + y }
+}
+var a = new A()
+var f = a.m
+showln(f(1))
+var o = {"g": func(q) { return q * 2 }}
+var h = o.g
+showln(h(4), o.g(5))
+import "math"
+var s = math.sqrt
+showln(s(9))
+var l = [1]
+var p = l.push
+p(5)
+showln(l)
+import "json" as lj
+var m = {"z": 1, "a": 2}
+m.remove("z")
+m["z"] = 99
+f = lj.encode
+showln(lj.encode(m))
+showln(f(m))
+var m2 = {"a": 1}
+showln(f(m2))
+var l2 = [3, 1, 2]
+var f = l2.push
+f(9)
+showln(l2)
+var s = "hello"
+var u = s.upper
+showln(u())
+var mm = {"a": 1}
+var k = mm.keys
+showln(k())
+showln(typeof(f))
+var g = s.substring
+showln(g(1, 3))

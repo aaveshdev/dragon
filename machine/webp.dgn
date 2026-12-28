@@ -1,0 +1,1398 @@
+// WebP for the targets without libwebp: lossy (VP8 key frames), lossless (VP8L),
+// the alpha plane, and animation. Ported from the WebP specification (RFC 6386 and
+// RFC 9649); the probability and quantiser tables are those of libwebp (BSD licence).
+
+// Tables, written as hexadecimal
+func pxNib(c) {if c>=97 {return c-87} return c-48}
+func pxHexByte(t,i) {return (pxNib(octet(t+2*i))<<4) | pxNib(octet(t+2*i+1))}
+func pxCoeffUpdate() {return "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb0f6ffffffffffffffffffdff1fcfffffffffffffffff9fdfdfffffffffffffffffff4fcffffffffffffffffeafefefffffffffffffffffdfffffffffffffffffffffff6feffffffffffffffffeffdfefffffffffffffffffefffefffffffffffffffffff8fefffffffffffffffffbfffefffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffbfefefffffffffffffffffefffefffffffffffffffffffefdfffefffffffffffffafffefffefffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd9ffffffffffffffffffffe1fcf1fdfffffeffffffffeafaf1fafdfffdfefffffffffeffffffffffffffffffdffefeffffffffffffffffeefdfefefffffffffffffffff8fefffffffffffffffff9fefffffffffffffffffffffffffffffffffffffffffffdfffffffffffffffffff7fefffffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffcfffffffffffffffffffffffffffffffffffffffffffffefefffffffffffffffffdfffffffffffffffffffffffffffffffffffffffffffffefdfffffffffffffffffafffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbafbfaffffffffffffffffeafbf4fefffffffffffffffbfbf3fdfefffefffffffffffdfeffffffffffffffffecfdfefffffffffffffffffbfdfdfefefffffffffffffffefefffffffffffffffffefefefffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffefefffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8fffffffffffffffffffffafefcfefffffffffffffff8fef9fdfffffffffffffffffdfdfffffffffffffffff6fdfdfffffffffffffffffcfefbfefefffffffffffffffefcfffffffffffffffff8fefdfffffffffffffffffdfffefefffffffffffffffffbfefffffffffffffffff5fbfefffffffffffffffffdfdfefffffffffffffffffffbfdfffffffffffffffffcfdfefffffffffffffffffffefffffffffffffffffffffcfffffffffffffffffff9fffefffffffffffffffffffffefffffffffffffffffffffdfffffffffffffffffafffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffff"}
+func pxCoeffDefault() {return "808080808080808080808080808080808080808080808080808080808080808080fd88feffe4db8080808080bd81f2ffe3d5ffdb8080806a7ee3fcd6d1ffff8080800162f8ffece2ffff808080b585eefeddeaff9a8080804e86caf7c6b4ffdb80808001b9f9fff3ff8080808080b896f7ffece080808080804d6ed8ffece680808080800165fbfff1ff8080808080aa8bf1fcecd1ffff8080802574c4f3e4ffffff80808001ccfefff5ff8080808080cfa0faffee8080808080806667e7ffd3ab80808080800198fcfff0ff8080808080b187f3ffeae180808080805081d3ffc2e080808080800101ff8080808080808080f601ff8080808080808080ff80808080808080808080c623eddfc1bba2a0919b3e832dc6ddacb0dc9dfcdd01442f92d095a7dda2ffdf800195f1ffdde0ffff808080b88deafddedcffc78080805163b5f2b0bef9caffff800181e8fdd6c5f2c4ffff806379d2fac9c6ffca808080175ba3f2aabbf7d2ffff8001c8f6ffeaff80808080806db2f1ffe7f5ffff8080802c82c9fdcdc0ffff8080800184effbdbd1ffa58080805e88e1fbdabeffff8080801664aef5baa1ffc780808001b6f9ffe8eb80808080807c8ff1ffe3ea8080808080234db5fbc1d3ffcd808080019df7ffece7ffff808080798debffe1e3ffff8080802d63bcfbc3d9ffe08080800101fbffd5ff8080808080cb01f8ffff8080808080808901b1ffe0ff8080808080fd09f8fbcfd0ffc0808080af0de0f3c1b9f9c6ffff804911abdda1b3eca7ffea80015ff7fdd4b7ffff808080ef5af4fad3d1ffff8080809b4dc3f8bcc3ffff8080800118effbdadbffcd808080c933dbffc4ba8080808080452ebeefc9daffe480808001bffbffff808080808080dfa5f9ffd5ff80808080808d7cf8ffff8080808080800110f8ffff808080808080be24e6ffecff80808080809501ff808080808080808001e2ff8080808080808080f7c0ff8080808080808080f080ff80808080808080800186fcffff808080808080d53efaffff808080808080375dff8080808080808080808080808080808080808080808080808080808080808080808080808080808080ca18d5ebbabfdca0f0afff7e26b6e8a9b8e4aeffbb803d2e8adb97b2f0aaffd8800170e6fac7bff79fffff80a66de4fcd3d7ffae808080274da2e8acb4f5b2ffff800134dcf6c6c7f9dcffff807c4abff3b7c1faddffff80184782db9aaaf3b6ffff8001b6e1f9dbf0ffe08080809596e2fcd8cdffab8080801c6caaf2b7c2fedfffff800151e6fccccbffc08080807b66d1f7bcc4ffe9808080145f99f3a4adffcb80808001def8ffd8d58080808080a8aff6fcebcdffff8080802f74d7ffd3d4ffff8080800179ecfdd4d6ffff8080808d54d5fcc9caffdb8080802a50a0f0a2b9ffcd8080800101ff8080808080808080f401ff8080808080808080ee01ff8080808080808080"}
+// Sub-block mode probabilities, indexed by the mode above and the mode to the left.
+func pxBModeProba() {return "e7783059737178987098b3407eaa762e465faf458f505552489b67383a0aabdabd110d98721a11a32cc3150aad791850c31a3e2c405590470a26abd590221aaa2e371388a021ce473f14087272d00c09e251280b60b6541d102486b7598962656aa59448bb64829d6f204b504266a7634a3e28ea80293509b2f18d1a086b4a2b1a9249a631179d412669a033341f7380684f0c1bd9ff5711075744472c72330fba172f290e6eb6b71511c2422d1966c5bd171216585893962a2e2dc4cd2b61b775552623b33d2735c8571a152be8ab3822336872661d5d4d271c55ab3aa55a6240221674ce17222ba6496b36201a3301512b1f44196a1640ab24e1722213156684bc104c7c3e124e5f5539323033c165239fd76f592e6f3c941facdbe415126f70714d55b3ff267872282a01c4f5d10a196d582b1d8ca6d5252b9a3d3f1e9b432d4401d16450082b9a01331a478e4e4e10ff8022c5ab29280566d3b70401dd333211a8d1c01719528a1f24ab1ba6262ce543573aa952731a3bb33f3b5ab43ba65d499a282815748fd12227af2f0f10b722df312db72e1121b706620f20b7392e16188001361125412049731c801780cd2803097333c01206df572509733b4d40152f68372cda09363582e2405a46cd2829171a39363970b8052926a6d51e221a8598740a2086271335dd1a722049ff1f0941ea020f0176494b200c33c0ffa02b33581f2343665537ba553815176f3bcd2d25c03726467c49660122627d622a58685575af525f543559806471652d4b4f7b2f338051ab0139110547663935293126210d7939491a0155290a438a4d6e5a2f727315020a66ffa61706651d100a558065c41a39120a6666d522142b75140f24a38044011a663d472522351ff3c0453c472649771cde25442d8022012f0bf5ab3e1113469255373e46252b259a64a355a0013f095c881c4020c9554b0f090940ffb8771056061c0540ff19f8013808118489ff3774803a0f145287391a7928a4321f899a851923da33672c83837b1f069e5628408794e02db780161a1183f09a0e01d12d10155b40de0701c53815279b3c8a1766d5530c0d36c0ff442f1c551a555580802092ab120b073f90ab0404f6231b0a92aeab0c1a80be502363b4507e362d557e2f57b033291420654b808b769274805538290fb0ec5525093e471e117776ff11128a65263c8a37462b1a8e9224131eabff611b148a2d3d3edb0151bc4020291475978e1415a370130c3dc380300418"}
+func pxDcStep(q) {if q<0 {q=0} if q>127 {q=127} return pxHexByte("0405060708090a0a0b0c0d0e0f101111121314141515161617171819191a1b1c1d1e1f20212223242525262728292a2b2c2d2e2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4c4d4e4f505152535455565758595b5d5f6062646566686a6c6e707274767a7c7e80828486888a8c8f9194979a9d",q)}
+func pxAcStep(q) {
+    if q<0 {q=0} if q>127 {q=127}
+    var t="000400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003c003e00400042004400460048004a004c004e00500052005400560058005a005c005e00600062006400660068006a006c006e0070007200740077007a007d0080008300860089008c008f009200950098009b009e00a100a400a700aa00ad00b100b500b900bd00c100c500c900cd00d100d500d900dd00e100e500ea00ef00f500f900fe01030108010d01120117011c"
+    return (pxHexByte(t,2*q)<<8) | pxHexByte(t,2*q+1)
+}
+func pxBand(n) {return pxHexByte("0001020306040506060606060606060700",n)}
+func pxZig(n) {return pxHexByte("0001040805020306090c0d0a070b0e0f",n)}
+func pxPlaneCode(i) {return pxHexByte("1807171928062729161a262a38053739151b363a252b48044749141c353b464a242c58454b343c035759131d565a232d444c555b333d68026769121e666a222e545c434d656b323e78017779535d111f646c424e767a212f757b313f636d525e00747c414f1020626e30737d515f40727e616f50717f6070",i)}
+func pxClip(x,lo,hi) {if x<lo {return lo} if x>hi {return hi} return x}
+
+// Lossy: the boolean decoder
+// 0 next byte, 8 end, 16 window, 24 range, 32 bits shifted, 40 ran past the end.
+func pxBoolByte(b) {
+    if load(b)>=load(b+8) {store(b+40,load(b+40)+1) return 0}
+    var c=octet(load(b)) store(b,load(b)+1)
+    return c
+}
+func pxBoolInit(b,p,size) {
+    store(b,p) store(b+8,p+size) store(b+24,255) store(b+32,0) store(b+40,0)
+    var first=pxBoolByte(b)
+    store(b+16,(first<<8) | pxBoolByte(b))
+    return 0
+}
+func pxBool(b,prob) {
+    var range0=load(b+24) var value=load(b+16)
+    var split=1+(((range0-1)*prob)>>8) var big=split<<8 var bit=0
+    if value>=big {bit=1 range0=range0-split value=value-big} else {range0=split}
+    var count=load(b+32)
+    while range0<128 {
+        value=value<<1 range0=range0<<1 count=count+1
+        if count==8 {count=0 value=value | pxBoolByte(b)}
+    }
+    store(b+16,value) store(b+24,range0) store(b+32,count)
+    return bit
+}
+func pxLit(b,n) {var v=0 while n>0 {v=(v<<1) | pxBool(b,128) n=n-1} return v}
+func pxSignedLit(b,n) {var v=pxLit(b,n) if pxBool(b,128) {return 0-v} return v}
+func pxMaybe(b,n) {if pxBool(b,128) {return pxSignedLit(b,n)} return 0}
+
+// Lossy: decoder state
+// d is a block of 80 words. 0..55 first-partition reader; then:
+//  48 width, 56 height, 64 macroblocks across, 72 down,
+//  80 use segments, 88 update map, 96 absolute values, 104 quantisers[4], 136 filter strengths[4],
+//  168 segment probabilities[3], 192 simple filter, 200 level, 208 sharpness,
+//  216 use deltas, 224 reference delta, 232 4x4 mode delta, 240 partitions, 248 token readers,
+//  256 dequantisers (4 segments of y1dc,y1ac,y2dc,y2ac,uvdc,uvac), 448 coefficient probabilities,
+//  456 use skip, 464 skip probability, 472 Y, 480 U, 488 V, 496 Y stride, 504 UV stride,
+//  512 top non-zero flags, 520 left flags, 528 top modes, 536 left modes,
+//  544 filter info per macroblock, 552 coefficients, 560 plane bases[3]
+func pxSegmentHeader(d) {
+    var b=d
+    store(d+80,pxBool(b,128))
+    var i=0
+    while i<3 {store(d+168+8*i,255) i=i+1}
+    if not load(d+80) {return 0}
+    store(d+88,pxBool(b,128))
+    if pxBool(b,128) {
+        store(d+96,pxBool(b,128))
+        i=0
+        while i<4 {store(d+104+8*i,pxMaybe(b,7)) i=i+1}
+        i=0
+        while i<4 {store(d+136+8*i,pxMaybe(b,6)) i=i+1}
+    }
+    if load(d+88) {
+        i=0
+        while i<3 {if pxBool(b,128) {store(d+168+8*i,pxLit(b,8))} i=i+1}
+    }
+    return 0
+}
+func pxFilterHeader(d) {
+    var b=d
+    store(d+192,pxBool(b,128))
+    store(d+200,pxLit(b,6))
+    store(d+208,pxLit(b,3))
+    store(d+216,pxBool(b,128))
+    if load(d+216) and pxBool(b,128) {
+        var i=0
+        while i<4 {
+            if pxBool(b,128) {var v=pxSignedLit(b,6) if i==0 {store(d+224,v)}}
+            i=i+1
+        }
+        i=0
+        while i<4 {
+            if pxBool(b,128) {var w=pxSignedLit(b,6) if i==0 {store(d+232,w)}}
+            i=i+1
+        }
+    }
+    return 0
+}
+func pxPartitions(d,p,size) {
+    var b=d
+    var last=(1<<pxLit(b,2))-1
+    store(d+240,last+1)
+    if size<3*last {return 0}
+    var at=p+3*last var left=size-3*last var i=0
+    while i<=last {
+        var n=left
+        if i<last {
+            n=octet(p+3*i) | (octet(p+3*i+1)<<8) | (octet(p+3*i+2)<<16)
+            if n>left {n=left}
+        }
+        var r=C_calloc(6,8)
+        pxBoolInit(r,at,n)
+        store(load(d+248)+8*i,r)
+        at=at+n left=left-n i=i+1
+    }
+    return 1
+}
+func pxQuant(d) {
+    var b=d
+    var base=pxLit(b,7)
+    var y1=pxMaybe(b,4) var y2dc=pxMaybe(b,4) var y2ac=pxMaybe(b,4)
+    var uvdc=pxMaybe(b,4) var uvac=pxMaybe(b,4)
+    var s=0
+    while s<4 {
+        var q=base
+        if load(d+80) {
+            q=load(d+104+8*s)
+            if not load(d+96) {q=q+base}
+        }
+        var m=d+256+48*s
+        store(m,pxDcStep(q+y1))
+        store(m+8,pxAcStep(q))
+        store(m+16,pxDcStep(q+y2dc)*2)
+        var ac=(pxAcStep(q+y2ac)*101581)>>16
+        if ac<8 {ac=8}
+        store(m+24,ac)
+        var uv=q+uvdc
+        if uv>117 {uv=117}
+        store(m+32,pxDcStep(uv))
+        store(m+40,pxAcStep(q+uvac))
+        s=s+1
+    }
+    return 0
+}
+func pxProbabilities(d) {
+    var b=d var t=load(d+448) var update=pxCoeffUpdate() var base=pxCoeffDefault()
+    var i=0
+    while i<1056 {
+        if pxBool(b,pxHexByte(update,i)) {poke(t+i,pxLit(b,8))}
+        else {poke(t+i,pxHexByte(base,i))}
+        i=i+1
+    }
+    store(d+456,pxBool(b,128))
+    if load(d+456) {store(d+464,pxLit(b,8))}
+    return 0
+}
+
+// Lossy: per macroblock
+// The block record m is 0 segment, 8 skip, 16 is4x4, 24 chroma mode, 32.. sixteen modes.
+func pxModes(d,m,mx) {
+    var b=d
+    var seg=0
+    if load(d+88) {
+        if not pxBool(b,load(d+168)) {seg=pxBool(b,load(d+176))}
+        else {seg=pxBool(b,load(d+184))+2}
+    }
+    store(m,seg)
+    var skip=0
+    if load(d+456) {skip=pxBool(b,load(d+464))}
+    store(m+8,skip)
+    var four=not pxBool(b,145)
+    store(m+16,four)
+    var top=load(d+528)+4*mx var left=load(d+536)
+    var i=0
+    if not four {
+        var mode=0
+        if pxBool(b,156) {if pxBool(b,128) {mode=1} else {mode=3}}
+        else {if pxBool(b,163) {mode=2}}
+        store(m+32,mode)
+        while i<4 {poke(top+i,mode) poke(left+i,mode) i=i+1}
+    } else {
+        var t=pxBModeProba()
+        while i<16 {
+            var x=i & 3 var y=i>>2
+            var at=(octet(top+x)*10+octet(left+y))*9
+            var mode2=pxSubMode(b,t,at)
+            store(m+32+8*i,mode2)
+            poke(top+x,mode2) poke(left+y,mode2)
+            i=i+1
+        }
+    }
+    var uv=0
+    if pxBool(b,142) {
+        if not pxBool(b,114) {uv=2}
+        elif pxBool(b,183) {uv=1}
+        else {uv=3}
+    }
+    store(m+24,uv)
+    return 0
+}
+// 0 DC, 1 TM, 2 VE, 3 HE, 4 RD, 5 VR, 6 LD, 7 VL, 8 HD, 9 HU
+func pxSubMode(b,t,at) {
+    if not pxBool(b,pxHexByte(t,at)) {return 0}
+    if not pxBool(b,pxHexByte(t,at+1)) {return 1}
+    if not pxBool(b,pxHexByte(t,at+2)) {return 2}
+    if not pxBool(b,pxHexByte(t,at+3)) {
+        if not pxBool(b,pxHexByte(t,at+4)) {return 3}
+        if not pxBool(b,pxHexByte(t,at+5)) {return 4}
+        return 5
+    }
+    if not pxBool(b,pxHexByte(t,at+6)) {return 6}
+    if not pxBool(b,pxHexByte(t,at+7)) {return 7}
+    if not pxBool(b,pxHexByte(t,at+8)) {return 8}
+    return 9
+}
+func pxLargeValue(br,p) {
+    if not pxBool(br,octet(p+3)) {
+        if not pxBool(br,octet(p+4)) {return 2}
+        return 3+pxBool(br,octet(p+5))
+    }
+    if not pxBool(br,octet(p+6)) {
+        if not pxBool(br,octet(p+7)) {return 5+pxBool(br,159)}
+        var v=7+2*pxBool(br,165)
+        return v+pxBool(br,145)
+    }
+    var bit1=pxBool(br,octet(p+8))
+    var group3=2*bit1+pxBool(br,octet(p+9+bit1))
+    var extra="ad948c00"
+    if group3==1 {extra="b09b8c8700"}
+    elif group3==2 {extra="b49d8d868200"}
+    elif group3==3 {extra="fefef3e6c4b1998c85828100"}
+    var v2=0 var i=0
+    while i<12 {
+        var pr=pxHexByte(extra,i)
+        if pr==0 {break}
+        v2=v2+v2+pxBool(br,pr)
+        i=i+1
+    }
+    return v2+3+(8<<group3)
+}
+// Reads one block of tokens. spec is 0 reader, 8 probabilities of this type,
+// 16 DC step, 24 AC step. Returns the position after the last token.
+func pxCoeffs(spec,ctx,n,out) {
+    var br=load(spec) var probs=load(spec+8)
+    var p=probs+pxBand(n)*33+ctx*11
+    while n<16 {
+        if not pxBool(br,octet(p)) {return n}
+        while not pxBool(br,octet(p+1)) {
+            n=n+1
+            if n==16 {return 16}
+            p=probs+pxBand(n)*33
+        }
+        var next=probs+pxBand(n+1)*33
+        var v=1
+        if not pxBool(br,octet(p+2)) {p=next+11}
+        else {v=pxLargeValue(br,p) p=next+22}
+        if pxBool(br,128) {v=0-v}
+        var dq=load(spec+16)
+        if n>0 {dq=load(spec+24)}
+        store(out+8*pxZig(n),v*dq)
+        n=n+1
+    }
+    return 16
+}
+func pxWht(dc,out) {
+    var tmp=C_calloc(16,8) var i=0
+    while i<4 {
+        var a0=load(dc+8*i)+load(dc+8*(12+i))
+        var a1=load(dc+8*(4+i))+load(dc+8*(8+i))
+        var a2=load(dc+8*(4+i))-load(dc+8*(8+i))
+        var a3=load(dc+8*i)-load(dc+8*(12+i))
+        store(tmp+8*i,a0+a1) store(tmp+8*(8+i),a0-a1)
+        store(tmp+8*(4+i),a3+a2) store(tmp+8*(12+i),a3-a2)
+        i=i+1
+    }
+    i=0
+    while i<4 {
+        var q=tmp+32*i
+        var d0=load(q)+3
+        var b0=d0+load(q+24)
+        var b1=load(q+8)+load(q+16)
+        var b2=load(q+8)-load(q+16)
+        var b3=d0-load(q+24)
+        var dst=out+i*512
+        store(dst,(b0+b1)>>3) store(dst+128,(b3+b2)>>3)
+        store(dst+256,(b0-b1)>>3) store(dst+384,(b3-b2)>>3)
+        i=i+1
+    }
+    C_free(tmp)
+    return 0
+}
+// All coefficients of one macroblock: 24 blocks of 16 words. Returns whether any is set.
+func pxResiduals(d,m,mx,br,spec) {
+    var c=load(d+552)
+    C_memset(c,0,3072)
+    var top=load(d+512)+9*mx var left=load(d+520)
+    var q=d+256+48*load(m) var probs=load(d+448)
+    var any=0 var first=0 var type0=3
+    store(spec,br)
+    if not load(m+16) {
+        var dc=C_calloc(16,8)
+        store(spec+8,probs+264) store(spec+16,load(q+16)) store(spec+24,load(q+24))
+        var nz=pxCoeffs(spec,octet(top+8)+octet(left+8),0,dc)
+        poke(top+8,nz>0) poke(left+8,nz>0)
+        if nz>0 {pxWht(dc,c)}
+        C_free(dc)
+        first=1 type0=0
+    }
+    store(spec+8,probs+264*type0) store(spec+16,load(q)) store(spec+24,load(q+8))
+    var i=0
+    while i<16 {
+        var x=i & 3 var y=i>>2
+        var got=pxCoeffs(spec,octet(top+x)+octet(left+y),first,c+128*i)
+        poke(top+x,got>first) poke(left+y,got>first)
+        if got>1 or load(c+128*i)!=0 {any=1}
+        i=i+1
+    }
+    store(spec+8,probs+528) store(spec+16,load(q+32)) store(spec+24,load(q+40))
+    while i<24 {
+        var k=i-16
+        var cx=4+((k>>2)*2)+(k & 1) var cy=4+((k>>2)*2)+((k>>1) & 1)
+        var have=pxCoeffs(spec,octet(top+cx)+octet(left+cy),0,c+128*i)
+        poke(top+cx,have>0) poke(left+cy,have>0)
+        if have>1 or load(c+128*i)!=0 {any=1}
+        i=i+1
+    }
+    return any
+}
+func pxMul1(a) {return ((a*20091)>>16)+a}
+func pxMul2(a) {return (a*35468)>>16}
+// Inverse transform of one 4x4 block, added to the prediction at dst.
+func pxTransform(coef,dst,stride) {
+    var tmp=C_calloc(16,8) var i=0
+    while i<4 {
+        var s0=load(coef+8*i) var s4=load(coef+8*(4+i)) var s8=load(coef+8*(8+i)) var s12=load(coef+8*(12+i))
+        var a=s0+s8 var b=s0-s8
+        var c=pxMul2(s4)-pxMul1(s12)
+        var e=pxMul1(s4)+pxMul2(s12)
+        var t=tmp+32*i
+        store(t,a+e) store(t+8,b+c) store(t+16,b-c) store(t+24,a-e)
+        i=i+1
+    }
+    i=0
+    while i<4 {
+        var dc=load(tmp+8*i)+4
+        var v4=load(tmp+8*(4+i)) var v8=load(tmp+8*(8+i)) var v12=load(tmp+8*(12+i))
+        var a2=dc+v8 var b2=dc-v8
+        var c2=pxMul2(v4)-pxMul1(v12)
+        var e2=pxMul1(v4)+pxMul2(v12)
+        var row=dst+i*stride
+        poke(row,pxClamp(octet(row)+((a2+e2)>>3)))
+        poke(row+1,pxClamp(octet(row+1)+((b2+c2)>>3)))
+        poke(row+2,pxClamp(octet(row+2)+((b2-c2)>>3)))
+        poke(row+3,pxClamp(octet(row+3)+((a2-e2)>>3)))
+        i=i+1
+    }
+    C_free(tmp)
+    return 0
+}
+
+// Lossy: prediction
+func pxFillBlock(dst,stride,size,v) {
+    var y=0
+    while y<size {C_memset(dst+y*stride,v,size) y=y+1}
+    return 0
+}
+// Whole-block prediction for luma (16) and chroma (8). edges is 1 if there is no
+// column to the left, 2 if there is no row above.
+func pxPredictBlock(dst,stride,size,mode,edges) {
+    var y=0 var x=0
+    if mode==2 {while y<size {C_memcpy(dst+y*stride,dst-stride,size) y=y+1} return 0}
+    if mode==3 {while y<size {C_memset(dst+y*stride,octet(dst+y*stride-1),size) y=y+1} return 0}
+    if mode==1 {
+        var corner=octet(dst-stride-1)
+        while y<size {
+            var l=octet(dst+y*stride-1)
+            x=0
+            while x<size {poke(dst+y*stride+x,pxClamp(octet(dst-stride+x)+l-corner)) x=x+1}
+            y=y+1
+        }
+        return 0
+    }
+    var shift=4
+    if size==16 {shift=5}
+    var sum=0 var v=128
+    if edges==0 {
+        while x<size {sum=sum+octet(dst-stride+x)+octet(dst+x*stride-1) x=x+1}
+        v=(sum+size)>>shift
+    } elif edges!=3 {
+        while x<size {
+            if edges==1 {sum=sum+octet(dst-stride+x)} else {sum=sum+octet(dst+x*stride-1)}
+            x=x+1
+        }
+        v=(sum+(size>>1))>>(shift-1)
+    }
+    return pxFillBlock(dst,stride,size,v)
+}
+func pxAvg2(a,b) {return (a+b+1)>>1}
+func pxAvg3(a,b,c) {return (a+2*b+c+2)>>2}
+// e holds the edge of a 4x4 block: 0..3 left (top to bottom), 4 corner, 5..12 above.
+func pxEdge(e,i) {return octet(e+i)}
+func pxSubPixel(e,mode,x,y) {
+    if mode==1 {return pxClamp(octet(e+5+x)+octet(e+y)-octet(e+4))}
+    if mode==2 {return pxAvg3(octet(e+4+x),octet(e+5+x),octet(e+6+x))}
+    if mode==3 {
+        var a=4
+        if y>0 {a=y-1}
+        var c=y+1
+        if c>3 {c=3}
+        return pxAvg3(octet(e+a),octet(e+y),octet(e+c))
+    }
+    if mode==6 {
+        var k=x+y
+        if k==6 {return pxAvg3(octet(e+11),octet(e+12),octet(e+12))}
+        return pxAvg3(octet(e+5+k),octet(e+6+k),octet(e+7+k))
+    }
+    // The down-right family walks one line: left upwards, the corner, then above.
+    if mode==4 {var j=x-y return pxAvg3(pxLine(e,j-1),pxLine(e,j),pxLine(e,j+1))}
+    if mode==5 {
+        var z=2*x-y
+        if z>=0 {
+            var h=x-(y>>1)
+            if (z & 1)==0 {return pxAvg2(pxLine(e,h),pxLine(e,h+1))}
+            return pxAvg3(pxLine(e,h-1),pxLine(e,h),pxLine(e,h+1))
+        }
+        return pxAvg3(pxLine(e,z),pxLine(e,z+1),pxLine(e,z+2))
+    }
+    if mode==8 {
+        var z2=2*y-x
+        if z2>=0 {
+            var g=y-(x>>1)
+            if (z2 & 1)==0 {return pxAvg2(pxLine(e,0-g),pxLine(e,0-g-1))}
+            return pxAvg3(pxLine(e,1-g),pxLine(e,0-g),pxLine(e,0-g-1))
+        }
+        return pxAvg3(pxLine(e,0-z2-2),pxLine(e,0-z2-1),pxLine(e,0-z2))
+    }
+    if mode==7 {
+        var n=x+(y>>1)
+        if y==2 and x==3 {return pxAvg3(octet(e+9),octet(e+10),octet(e+11))}
+        if y==3 and x==3 {return pxAvg3(octet(e+10),octet(e+11),octet(e+12))}
+        if (y & 1)==0 {return pxAvg2(octet(e+5+n),octet(e+6+n))}
+        return pxAvg3(octet(e+5+n),octet(e+6+n),octet(e+7+n))
+    }
+    var u=x+2*y
+    if u>5 {return octet(e+3)}
+    if u==5 {return pxAvg3(octet(e+2),octet(e+3),octet(e+3))}
+    var k2=u>>1
+    if (u & 1)==0 {return pxAvg2(octet(e+k2),octet(e+k2+1))}
+    return pxAvg3(octet(e+k2),octet(e+k2+1),octet(e+k2+2))
+}
+// Position 0 is the corner, 1.. runs right along the row above, -1.. down the left column.
+func pxLine(e,i) {
+    if i>=0 {if i>4 {i=4} return octet(e+4+i)}
+    var y=0-i-1
+    if y>3 {y=3}
+    return octet(e+y)
+}
+func pxSubBlock(dst,stride,mode,above,e) {
+    var i=0
+    while i<4 {poke(e+i,octet(dst+i*stride-1)) i=i+1}
+    poke(e+4,octet(dst-stride-1))
+    C_memcpy(e+5,dst-stride,4)
+    C_memcpy(e+9,above,4)
+    var y=0
+    if mode==0 {
+        var sum=4
+        i=0
+        while i<4 {sum=sum+octet(e+i)+octet(e+5+i) i=i+1}
+        return pxFillBlock(dst,stride,4,sum>>3)
+    }
+    while y<4 {
+        var x=0
+        while x<4 {poke(dst+y*stride+x,pxSubPixel(e,mode,x,y)) x=x+1}
+        y=y+1
+    }
+    return 0
+}
+func pxReconstruct(d,m,mx,my,any) {
+    var ys=load(d+496) var cs=load(d+504)
+    var y0=load(d+472)+my*16*ys+mx*16
+    var c=load(d+552)
+    var edges=0
+    if mx==0 {edges=1}
+    if my==0 {edges=edges | 2}
+    var i=0
+    if load(m+16) {
+        var e=C_calloc(16,1)
+        while i<16 {
+            var x=i & 3 var y=i>>2
+            var dst=y0+y*4*ys+x*4
+            // The four pixels above and to the right. Beyond the block they come from
+            // the macroblock row above, and past the right edge they repeat.
+            var above=dst-ys+4
+            if x==3 {
+                above=y0-ys+16
+                if my>0 and mx==load(d+64)-1 {
+                    var four=C_calloc(4,1)
+                    C_memset(four,octet(y0-ys+15),4)
+                    pxSubBlock(dst,ys,load(m+32+8*i),four,e)
+                    C_free(four)
+                    if any {pxTransform(c+128*i,dst,ys)}
+                    i=i+1
+                    continue
+                }
+            }
+            pxSubBlock(dst,ys,load(m+32+8*i),above,e)
+            if any {pxTransform(c+128*i,dst,ys)}
+            i=i+1
+        }
+        C_free(e)
+    } else {
+        pxPredictBlock(y0,ys,16,load(m+32),edges)
+        while any and i<16 {
+            pxTransform(c+128*i,y0+(i>>2)*4*ys+(i & 3)*4,ys)
+            i=i+1
+        }
+    }
+    var plane=0
+    while plane<2 {
+        var u=load(d+480+8*plane)+my*8*cs+mx*8
+        pxPredictBlock(u,cs,8,load(m+24),edges)
+        var k=0
+        while any and k<4 {
+            pxTransform(c+128*(16+4*plane+k),u+(k>>1)*4*cs+(k & 1)*4,cs)
+            k=k+1
+        }
+        plane=plane+1
+    }
+    return 0
+}
+
+// Lossy: loop filter
+func pxSclip(x) {if x<-128 {return -128} if x>127 {return 127} return x}
+func pxSclip2(x) {if x<-16 {return -16} if x>15 {return 15} return x}
+func pxFilter2(p,s) {
+    var p1=octet(p-2*s) var p0=octet(p-s) var q0=octet(p) var q1=octet(p+s)
+    var a=3*(q0-p0)+pxSclip(p1-q1)
+    poke(p-s,pxClamp(p0+pxSclip2((a+3)>>3)))
+    poke(p,pxClamp(q0-pxSclip2((a+4)>>3)))
+    return 0
+}
+func pxFilter4(p,s) {
+    var p1=octet(p-2*s) var p0=octet(p-s) var q0=octet(p) var q1=octet(p+s)
+    var a=3*(q0-p0)
+    var a1=pxSclip2((a+4)>>3) var a2=pxSclip2((a+3)>>3)
+    var a3=(a1+1)>>1
+    poke(p-2*s,pxClamp(p1+a3)) poke(p-s,pxClamp(p0+a2))
+    poke(p,pxClamp(q0-a1)) poke(p+s,pxClamp(q1-a3))
+    return 0
+}
+func pxFilter6(p,s) {
+    var p2=octet(p-3*s) var p1=octet(p-2*s) var p0=octet(p-s)
+    var q0=octet(p) var q1=octet(p+s) var q2=octet(p+2*s)
+    var a=pxSclip(3*(q0-p0)+pxSclip(p1-q1))
+    var a1=(27*a+63)>>7 var a2=(18*a+63)>>7 var a3=(9*a+63)>>7
+    poke(p-3*s,pxClamp(p2+a3)) poke(p-2*s,pxClamp(p1+a2)) poke(p-s,pxClamp(p0+a1))
+    poke(p,pxClamp(q0-a1)) poke(p+s,pxClamp(q1-a2)) poke(p+2*s,pxClamp(q2-a3))
+    return 0
+}
+func pxEdgeWeak(p,s,limit) {
+    return 4*pxAbs(octet(p-s)-octet(p))+pxAbs(octet(p-2*s)-octet(p+s))<=limit
+}
+func pxInterior(p,s,limit) {
+    var p3=octet(p-4*s) var p2=octet(p-3*s) var p1=octet(p-2*s) var p0=octet(p-s)
+    var q0=octet(p) var q1=octet(p+s) var q2=octet(p+2*s) var q3=octet(p+3*s)
+    return pxAbs(p3-p2)<=limit and pxAbs(p2-p1)<=limit and pxAbs(p1-p0)<=limit and pxAbs(q3-q2)<=limit and pxAbs(q2-q1)<=limit and pxAbs(q1-q0)<=limit
+}
+// Filters size pixels along one edge. s crosses the edge, v follows it.
+// f is 0 edge limit, 8 interior limit, 16 high-variance threshold, 24 simple, 32 inner edge.
+func pxFilterEdge(p,s,v,size,f) {
+    var limit=2*load(f)+1
+    while size>0 {
+        if pxEdgeWeak(p,s,limit) {
+            if load(f+24) {pxFilter2(p,s)}
+            elif pxInterior(p,s,load(f+8)) {
+                var high=pxAbs(octet(p-2*s)-octet(p-s))>load(f+16) or pxAbs(octet(p+s)-octet(p))>load(f+16)
+                if high {pxFilter2(p,s)}
+                elif load(f+32) {pxFilter4(p,s)}
+                else {pxFilter6(p,s)}
+            }
+        }
+        p=p+v size=size-1
+    }
+    return 0
+}
+// One direction of one macroblock. across is 1 for vertical edges, otherwise the stride.
+func pxFilterSide(d,mx,my,vertical,level,f) {
+    var ys=load(d+496) var cs=load(d+504)
+    var y0=load(d+472)+my*16*ys+mx*16
+    var across=1 var along=ys var cacross=1 var calong=cs var at=mx
+    if not vertical {across=ys along=1 cacross=cs calong=1 at=my}
+    var u=load(d+480)+my*8*cs+mx*8 var v=load(d+488)+my*8*cs+mx*8
+    var limit=load(level) var inner=load(level+24)
+    if at>0 {
+        store(f,limit+4) store(f+32,0)
+        pxFilterEdge(y0,across,along,16,f)
+        if not load(f+24) {pxFilterEdge(u,cacross,calong,8,f) pxFilterEdge(v,cacross,calong,8,f)}
+    }
+    if inner {
+        store(f,limit) store(f+32,1)
+        var k=4
+        while k<16 {pxFilterEdge(y0+k*across,across,along,16,f) k=k+4}
+        if not load(f+24) {
+            pxFilterEdge(u+4*cacross,cacross,calong,8,f)
+            pxFilterEdge(v+4*cacross,cacross,calong,8,f)
+        }
+    }
+    return 0
+}
+// Strength for one macroblock: 0 limit, 8 interior limit, 16 threshold, 24 inner edges.
+func pxStrength(d,m,any,out) {
+    var level=load(d+200)
+    if load(d+80) {
+        level=load(d+136+8*load(m))
+        if not load(d+96) {level=level+load(d+200)}
+    }
+    if load(d+216) {
+        level=level+load(d+224)
+        if load(m+16) {level=level+load(d+232)}
+    }
+    level=pxClip(level,0,63)
+    store(out+24,load(m+16) or any)
+    if level==0 {store(out,0) return 0}
+    var inner=level var sharp=load(d+208)
+    if sharp>0 {
+        if sharp>4 {inner=inner>>2} else {inner=inner>>1}
+        if inner>9-sharp {inner=9-sharp}
+    }
+    if inner<1 {inner=1}
+    store(out,2*level+inner)
+    store(out+8,inner)
+    var high=0
+    if level>=40 {high=2} elif level>=15 {high=1}
+    store(out+16,high)
+    return 0
+}
+func pxLoopFilter(d) {
+    if load(d+200)==0 {return 0}
+    var f=C_calloc(5,8)
+    store(f+24,load(d+192))
+    var my=0
+    while my<load(d+72) {
+        var mx=0
+        while mx<load(d+64) {
+            var s=load(d+544)+32*(my*load(d+64)+mx)
+            if load(s)!=0 {
+                store(f+8,load(s+8)) store(f+16,load(s+16))
+                pxFilterSide(d,mx,my,1,s,f)
+                pxFilterSide(d,mx,my,0,s,f)
+            }
+            mx=mx+1
+        }
+        my=my+1
+    }
+    C_free(f)
+    return 0
+}
+
+// Lossy: colour conversion
+func pxYuvClip(v) {if v<0 {return 0} if v>16383 {return 255} return v>>6}
+func pxYuvPut(q,y,u,v) {
+    var l=(y*19077)>>8
+    poke(q,pxYuvClip(l+((v*26149)>>8)-14234))
+    poke(q+1,pxYuvClip(l-((u*6419)>>8)-((v*13320)>>8)+8708))
+    poke(q+2,pxYuvClip(l+((u*33050)>>8)-17685))
+    poke(q+3,255)
+    return 0
+}
+// The interpolated chroma for output column x from the two chroma rows t (farther
+// for the lower line) and c. near selects the row the output line lies next to.
+func pxChroma(t,c,x,len0,near) {
+    var last=(len0-1)>>1
+    if x==0 or ((len0 & 1)==0 and x==len0-1) {
+        var i=0
+        if x>0 {i=last}
+        if near==0 {return (3*octet(t+i)+octet(c+i)+2)>>2}
+        return (3*octet(c+i)+octet(t+i)+2)>>2
+    }
+    var j=(x+1)>>1
+    var tl=octet(t+j-1) var tt=octet(t+j) var l=octet(c+j-1) var cur=octet(c+j)
+    var avg=tl+tt+l+cur+8
+    var diag12=(avg+2*(tt+l))>>3
+    var diag03=(avg+2*(tl+cur))>>3
+    var odd=x & 1
+    if near==0 {
+        if odd {return (diag12+tl)>>1}
+        return (diag03+tt)>>1
+    }
+    if odd {return (diag03+l)>>1}
+    return (diag12+cur)>>1
+}
+// Converts one output line using chroma rows t and c.
+func pxColourLine(d,img,line,t,c,near) {
+    var w=load(d+48) var cs=load(d+504)
+    var y=load(d+472)+line*load(d+496)
+    var u=load(d+480) var v=load(d+488)
+    var q=load(img+24)+line*w*4 var x=0
+    while x<w {
+        pxYuvPut(q+4*x,octet(y+x),pxChroma(u+t*cs,u+c*cs,x,w,near),pxChroma(v+t*cs,v+c*cs,x,w,near))
+        x=x+1
+    }
+    return 0
+}
+func pxColours(d,img) {
+    var h=load(d+56)
+    pxColourLine(d,img,0,0,0,0)
+    var line=1 var k=1
+    while line+1<h {
+        pxColourLine(d,img,line,k-1,k,0)
+        pxColourLine(d,img,line+1,k-1,k,1)
+        line=line+2 k=k+1
+    }
+    if (h & 1)==0 and h>1 {
+        var last=(h-1)>>1
+        pxColourLine(d,img,h-1,last,last,0)
+    }
+    return 0
+}
+
+// A plane with one pixel of margin: 127 above, 129 to the left.
+func pxPlane(d,slot,width,height) {
+    var stride=width+16
+    var base=C_malloc(stride*(height+2))
+    C_memset(base,127,stride*2)
+    var y=0
+    while y<height {
+        C_memset(base+stride*(y+2),129,stride)
+        y=y+1
+    }
+    store(d+560+8*slot,base)
+    store(d+472+8*slot,base+stride*2+8)
+    return stride
+}
+func pxVp8Rows(d) {
+    var mw=load(d+64) var mh=load(d+72)
+    var m=C_calloc(20,8) var spec=C_calloc(4,8)
+    var my=0
+    while my<mh {
+        C_memset(load(d+520),0,9)
+        C_memset(load(d+536),0,4)
+        var br=load(load(d+248)+8*(my % load(d+240)))
+        var mx=0
+        while mx<mw {
+            pxModes(d,m,mx)
+            var skip=load(m+8) var any=0
+            if not skip {any=pxResiduals(d,m,mx,br,spec)}
+            else {
+                var top=load(d+512)+9*mx var left=load(d+520)
+                C_memset(top,0,8) C_memset(left,0,8)
+                if not load(m+16) {poke(top+8,0) poke(left+8,0)}
+            }
+            pxReconstruct(d,m,mx,my,any)
+            pxStrength(d,m,any,load(d+544)+32*(my*mw+mx))
+            mx=mx+1
+        }
+        // Damaged data: the first partition ran far past its end.
+        if load(d+40)>2 {C_free(m) C_free(spec) return 0}
+        my=my+1
+    }
+    C_free(m) C_free(spec)
+    return 1
+}
+func pxVp8(p,size) {
+    if size<10 {return 0}
+    var tag=octet(p) | (octet(p+1)<<8) | (octet(p+2)<<16)
+    var first=tag>>5
+    if (tag & 1)!=0 or ((tag>>1) & 7)>3 or (tag & 16)==0 {return 0}
+    if octet(p+3)!=157 or octet(p+4)!=1 or octet(p+5)!=42 {return 0}
+    var w=pxLe16(p,size,6) & 16383 var h=pxLe16(p,size,8) & 16383
+    if first>size-10 {return 0}
+    var img=pxPicture(w,h)
+    if img==0 {return 0}
+    var d=C_calloc(80,8)
+    store(d+48,w) store(d+56,h)
+    var mw=(w+15)>>4 var mh=(h+15)>>4
+    store(d+64,mw) store(d+72,mh)
+    store(d+248,C_calloc(8,8))
+    store(d+448,C_malloc(1056))
+    pxBoolInit(d,p+10,first)
+    pxBool(d,128) pxBool(d,128)
+    pxSegmentHeader(d)
+    pxFilterHeader(d)
+    var ok=pxPartitions(d,p+10+first,size-10-first)
+    if ok {
+        pxQuant(d)
+        pxBool(d,128)
+        pxProbabilities(d)
+        store(d+496,pxPlane(d,0,mw*16,mh*16))
+        store(d+504,pxPlane(d,1,mw*8,mh*8))
+        pxPlane(d,2,mw*8,mh*8)
+        store(d+512,C_calloc(mw,9)) store(d+520,C_calloc(1,9))
+        store(d+528,C_calloc(mw,4)) store(d+536,C_calloc(1,4))
+        store(d+544,C_calloc(mw*mh,32))
+        store(d+552,C_malloc(3072))
+        ok=pxVp8Rows(d)
+    }
+    if ok {
+        pxLoopFilter(d)
+        pxColours(d,img)
+    }
+    var i=0
+    while i<8 {C_free(load(load(d+248)+8*i)) i=i+1}
+    C_free(load(d+248)) C_free(load(d+448))
+    C_free(load(d+512)) C_free(load(d+520)) C_free(load(d+528)) C_free(load(d+536))
+    C_free(load(d+544)) C_free(load(d+552))
+    C_free(load(d+560)) C_free(load(d+568)) C_free(load(d+576))
+    C_free(d)
+    if not ok {return pxDrop(img)}
+    return img
+}
+
+// Lossless
+// The reader s is the one inflate uses: bits come least significant first.
+// A code is 0 the only symbol (or -1), then a canonical table.
+func pxCode(lengths,n) {
+    var used=0 var only=-1 var i=0
+    while i<n {if load(lengths+8*i)!=0 {used=used+1 only=i} i=i+1}
+    if used==0 {return 0}
+    var t=C_calloc(17+used,8)
+    store(t,-1)
+    if used==1 {store(t,only) return t}
+    if pxTree(t+8,lengths,n)!=0 {C_free(t) return 0}
+    return t
+}
+func pxRead(s,t) {
+    var only=load(t)
+    if only>=0 {return only}
+    return pxSymbol(s,t+8)
+}
+func pxLengthCode(s,lengths,n) {
+    var meta=C_calloc(19,8)
+    var count=4+pxBits(s,4)
+    var order="111200010203040510060708090a0b0c0d0e0f"
+    var i=0
+    while i<count {store(meta+8*pxHexByte(order,i),pxBits(s,3)) i=i+1}
+    var t=pxCode(meta,19)
+    C_free(meta)
+    if t==0 {return 0}
+    var limit=n
+    if pxBits(s,1) {limit=2+pxBits(s,2+2*pxBits(s,3))}
+    var prev=8 var symbol=0 var ok=limit<=n
+    while ok and symbol<n and limit>0 {
+        limit=limit-1
+        var c=pxRead(s,t)
+        if c<0 {ok=0}
+        elif c<16 {
+            store(lengths+8*symbol,c)
+            symbol=symbol+1
+            if c!=0 {prev=c}
+        } else {
+            var extra=2 var off=3 var v=0
+            if c==16 {v=prev} elif c==17 {extra=3} else {extra=7 off=11}
+            var repeat0=off+pxBits(s,extra)
+            if symbol+repeat0>n {ok=0}
+            while ok and repeat0>0 {store(lengths+8*symbol,v) symbol=symbol+1 repeat0=repeat0-1}
+        }
+    }
+    C_free(t)
+    return ok
+}
+// Reads one prefix code for an alphabet of n symbols.
+func pxReadCode(s,n) {
+    var lengths=C_calloc(n,8) var ok=1
+    if pxBits(s,1) {
+        var two=pxBits(s,1)
+        var width=1
+        if pxBits(s,1) {width=8}
+        var a=pxBits(s,width)
+        if a<n {store(lengths+8*a,1)} else {ok=0}
+        if two {
+            var b=pxBits(s,8)
+            if b<n {store(lengths+8*b,1)} else {ok=0}
+        }
+    } else {ok=pxLengthCode(s,lengths,n)}
+    var t=0
+    if ok and load(s+64)==0 {t=pxCode(lengths,n)}
+    C_free(lengths)
+    return t
+}
+func pxPrefixValue(s,code) {return pxDistBase(code)+pxBits(s,pxDistExtra(code))}
+// The five codes of every group. g is 0 count, 8 table of codes.
+func pxGroups(s,count,greens) {
+    var all=C_calloc(count*5,8) var i=0
+    while i<count*5 {
+        var n=256
+        if i % 5==0 {n=greens} elif i % 5==4 {n=40}
+        var t=pxReadCode(s,n)
+        if t==0 {
+            while i>0 {i=i-1 C_free(load(all+8*i))}
+            C_free(all)
+            return 0
+        }
+        store(all+8*i,t)
+        i=i+1
+    }
+    return all
+}
+func pxFreeGroups(all,count) {
+    var i=0
+    while i<count*5 {C_free(load(all+8*i)) i=i+1}
+    C_free(all)
+    return 0
+}
+// Image data: z is 0 width, 8 height, 16 cache bits, 24 meta image (or 0),
+// 32 meta bits, 40 groups, 48 pixels, 56 colour cache.
+func pxPixels(s,z) {
+    var w=load(z) var total=w*load(z+8) var out=load(z+48)
+    var cbits=load(z+16) var cache=load(z+56) var meta=load(z+24) var mb=load(z+32)
+    var mw=(w+(1<<mb)-1)>>mb
+    var at=0
+    while at<total {
+        var group=load(z+40)
+        if meta!=0 {
+            var code=(u32(meta+4*(((at/w)>>mb)*mw+((at % w)>>mb)))>>8) & 65535
+            group=group+40*code
+        }
+        var g=pxRead(s,load(group))
+        if g<0 or load(s+64)!=0 {return 0}
+        if g<256 {
+            var r=pxRead(s,load(group+8))
+            var b=pxRead(s,load(group+16))
+            var a=pxRead(s,load(group+24))
+            var v=(a<<24) | (r<<16) | (g<<8) | b
+            store32(out+4*at,v)
+            if cbits {store32(cache+4*(((v*506832829) & 4294967295)>>(32-cbits)),v)}
+            at=at+1
+        } elif g<280 {
+            var n=pxPrefixValue(s,g-256)
+            var dsym=pxRead(s,load(group+32))
+            if dsym<0 {return 0}
+            var dist=pxPrefixValue(s,dsym)
+            if dist>120 {dist=dist-120}
+            else {
+                var pc=pxPlaneCode(dist-1)
+                dist=(pc>>4)*w+8-(pc & 15)
+                if dist<1 {dist=1}
+            }
+            if dist>at or n>total-at {return 0}
+            while n>0 {
+                var c=u32(out+4*(at-dist))
+                store32(out+4*at,c)
+                if cbits {store32(cache+4*(((c*506832829) & 4294967295)>>(32-cbits)),c)}
+                at=at+1 n=n-1
+            }
+        } else {
+            if not cbits or g-280>=(1<<cbits) {return 0}
+            var hit=u32(cache+4*(g-280))
+            store32(out+4*at,hit)
+            store32(cache+4*(((hit*506832829) & 4294967295)>>(32-cbits)),hit)
+            at=at+1
+        }
+    }
+    return load(s+64)==0
+}
+// Decodes one entropy-coded image of w by h pixels. level0 allows a meta image.
+func pxLlStream(s,w,h,level0) {
+    var cbits=0
+    if pxBits(s,1) {
+        cbits=pxBits(s,4)
+        if cbits<1 or cbits>11 {return 0}
+    }
+    var meta=0 var mb=0 var count=1
+    if level0 and pxBits(s,1) {
+        mb=pxBits(s,3)+2
+        var mw=(w+(1<<mb)-1)>>mb var mh=(h+(1<<mb)-1)>>mb
+        meta=pxLlStream(s,mw,mh,0)
+        if meta==0 {return 0}
+        var i=0
+        while i<mw*mh {
+            var code=(u32(meta+4*i)>>8) & 65535
+            if code+1>count {count=code+1}
+            i=i+1
+        }
+    }
+    var greens=280
+    if cbits {greens=280+(1<<cbits)}
+    var all=0
+    if count<=16384 {all=pxGroups(s,count,greens)}
+    var out=0
+    if all!=0 {
+        var z=C_calloc(8,8)
+        store(z,w) store(z+8,h) store(z+16,cbits) store(z+24,meta) store(z+32,mb) store(z+40,all)
+        out=C_calloc(w*h,4)
+        store(z+48,out)
+        if cbits {store(z+56,C_calloc(1<<cbits,4))}
+        if not pxPixels(s,z) {C_free(out) out=0}
+        C_free(load(z+56)) C_free(z)
+        pxFreeGroups(all,count)
+    }
+    C_free(meta)
+    return out
+}
+// Channel arithmetic on packed ARGB pixels.
+func pxAddArgb(a,b) {
+    var ag=(a & 4278255360)+(b & 4278255360)
+    var rb=(a & 16711935)+(b & 16711935)
+    return (ag & 4278255360) | (rb & 16711935)
+}
+func pxAvgArgb(a,b) {return (((a ^ b) & 4278124286)>>1)+(a & b)}
+func pxChannel(v,shift) {return (v>>shift) & 255}
+func pxSelect(l,t,tl) {
+    var pl=0 var pt=0 var k=0
+    while k<32 {
+        pl=pl+pxAbs(pxChannel(t,k)-pxChannel(tl,k))
+        pt=pt+pxAbs(pxChannel(l,k)-pxChannel(tl,k))
+        k=k+8
+    }
+    if pt<=pl {return t}
+    return l
+}
+func pxClampedFull(l,t,tl) {
+    var out=0 var k=0
+    while k<32 {
+        out=out | (pxClamp(pxChannel(l,k)+pxChannel(t,k)-pxChannel(tl,k))<<k)
+        k=k+8
+    }
+    return out
+}
+func pxClampedHalf(a,b) {
+    var out=0 var k=0
+    while k<32 {
+        var x=pxChannel(a,k)
+        out=out | (pxClamp(x+(x-pxChannel(b,k))/2)<<k)
+        k=k+8
+    }
+    return out
+}
+func pxPredicted(mode,p,x,w) {
+    var l=u32(p-4) var t=u32(p-4*w) var tl=u32(p-4*w-4) var tr=u32(p-4*w+4)
+    if mode==1 {return l}
+    if mode==2 {return t}
+    if mode==3 {return tr}
+    if mode==4 {return tl}
+    if mode==5 {return pxAvgArgb(pxAvgArgb(l,tr),t)}
+    if mode==6 {return pxAvgArgb(l,tl)}
+    if mode==7 {return pxAvgArgb(l,t)}
+    if mode==8 {return pxAvgArgb(tl,t)}
+    if mode==9 {return pxAvgArgb(t,tr)}
+    if mode==10 {return pxAvgArgb(pxAvgArgb(l,tl),pxAvgArgb(t,tr))}
+    if mode==11 {return pxSelect(l,t,tl)}
+    if mode==12 {return pxClampedFull(l,t,tl)}
+    if mode==13 {return pxClampedHalf(pxAvgArgb(l,t),tl)}
+    return 4278190080
+}
+func pxUndoPredictor(out,w,h,data,sb) {
+    var tw=(w+(1<<sb)-1)>>sb
+    var y=0
+    while y<h {
+        var x=0
+        while x<w {
+            var p=out+4*(y*w+x)
+            var guess=4278190080
+            if y==0 {if x>0 {guess=u32(p-4)}}
+            elif x==0 {guess=u32(p-4*w)}
+            else {guess=pxPredicted((u32(data+4*((y>>sb)*tw+(x>>sb)))>>8) & 15,p,x,w)}
+            store32(p,pxAddArgb(u32(p),guess))
+            x=x+1
+        }
+        y=y+1
+    }
+    return 0
+}
+func pxSigned8(v) {if v>=128 {return v-256} return v}
+func pxDelta(t,c) {return (pxSigned8(t)*pxSigned8(c))>>5}
+func pxUndoColour(out,w,h,data,sb) {
+    var tw=(w+(1<<sb)-1)>>sb
+    var y=0
+    while y<h {
+        var x=0
+        while x<w {
+            var m=u32(data+4*((y>>sb)*tw+(x>>sb)))
+            var v=u32(out+4*(y*w+x))
+            var g=(v>>8) & 255
+            var r=(((v>>16) & 255)+pxDelta(m & 255,g)) & 255
+            var b=((v & 255)+pxDelta((m>>8) & 255,g)+pxDelta((m>>16) & 255,r)) & 255
+            store32(out+4*(y*w+x),(v & 4278255360) | (r<<16) | b)
+            x=x+1
+        }
+        y=y+1
+    }
+    return 0
+}
+func pxUndoGreen(out,n) {
+    var i=0
+    while i<n {
+        var v=u32(out+4*i)
+        var g=(v>>8) & 255
+        store32(out+4*i,(v & 4278255360) | (((v & 16711935)+(g<<16)+g) & 16711935))
+        i=i+1
+    }
+    return 0
+}
+// t is one transform: 0 kind, 8 width it restores, 16 data, 24 block bits, 32 colours.
+func pxUndoIndex(src,h,t) {
+    var w=load(t+8) var wb=load(t+24) var palette=load(t+16) var n=load(t+32)
+    var sw=(w+(1<<wb)-1)>>wb
+    var bits=8>>wb var mask=(1<<wb)-1
+    var out=C_calloc(w*h,4)
+    var y=0
+    while y<h {
+        var x=0
+        while x<w {
+            var packed=(u32(src+4*(y*sw+(x>>wb)))>>8) & 255
+            var i=(packed>>((x & mask)*bits)) & ((1<<bits)-1)
+            if i<n {store32(out+4*(y*w+x),u32(palette+4*i))}
+            x=x+1
+        }
+        y=y+1
+    }
+    C_free(src)
+    return out
+}
+func pxReadTransform(s,t,w,h) {
+    var type0=pxBits(s,2)
+    store(t,type0) store(t+8,w)
+    if type0==0 or type0==1 {
+        var sb=pxBits(s,3)+2
+        store(t+24,sb)
+        store(t+16,pxLlStream(s,(w+(1<<sb)-1)>>sb,(h+(1<<sb)-1)>>sb,0))
+        if load(t+16)==0 {return -1}
+    } elif type0==3 {
+        var n=pxBits(s,8)+1
+        var palette=pxLlStream(s,n,1,0)
+        if palette==0 {return -1}
+        var i=1
+        while i<n {store32(palette+4*i,pxAddArgb(u32(palette+4*i),u32(palette+4*i-4))) i=i+1}
+        var wb=0
+        if n<=2 {wb=3} elif n<=4 {wb=2} elif n<=16 {wb=1}
+        store(t+16,palette) store(t+24,wb) store(t+32,n)
+        w=(w+(1<<wb)-1)>>wb
+    }
+    return w
+}
+// The transforms and pixels of a lossless image of w by h; returns ARGB words.
+func pxLosslessBody(s,w,h) {
+    var all=C_calloc(4,40)
+    var count=0 var seen=0 var width=w var ok=1
+    while ok and pxBits(s,1) {
+        var t=all+40*count
+        var next=-1
+        if count<4 {next=pxReadTransform(s,t,width,h)}
+        if next<0 or (seen & (1<<load(t)))!=0 {ok=0}
+        else {seen=seen | (1<<load(t)) width=next count=count+1}
+    }
+    var out=0
+    if ok and load(s+64)==0 {out=pxLlStream(s,width,h,1)}
+    var i=count-1
+    while out!=0 and i>=0 {
+        var u=all+40*i
+        var type1=load(u) var across=load(u+8)
+        if type1==0 {pxUndoPredictor(out,across,h,load(u+16),load(u+24))}
+        elif type1==1 {pxUndoColour(out,across,h,load(u+16),load(u+24))}
+        elif type1==2 {pxUndoGreen(out,across*h)}
+        else {out=pxUndoIndex(out,h,u)}
+        i=i-1
+    }
+    i=0
+    while i<4 {C_free(load(all+40*i+16)) i=i+1}
+    C_free(all)
+    return out
+}
+func pxBitReader(p,size) {
+    var s=C_calloc(9,8)
+    store(s,p) store(s+8,size)
+    return s
+}
+func pxVp8l(p,size) {
+    if size<5 or octet(p)!=47 {return 0}
+    var s=pxBitReader(p+1,size-1)
+    var w=pxBits(s,14)+1 var h=pxBits(s,14)+1
+    pxBits(s,1)
+    var img=0
+    if pxBits(s,3)==0 {img=pxPicture(w,h)}
+    if img!=0 {
+        var argb=pxLosslessBody(s,w,h)
+        if argb==0 {img=pxDrop(img)}
+        else {
+            var i=0
+            while i<w*h {
+                var v=u32(argb+4*i)
+                pxPixel(img,i,(v>>16) & 255,(v>>8) & 255,v & 255,v>>24)
+                i=i+1
+            }
+            C_free(argb)
+        }
+    }
+    C_free(s)
+    return img
+}
+
+// Alpha plane
+func pxAlphaPlane(p,size,img) {
+    if size<1 {return 0}
+    var head=octet(p)
+    var packing=head & 3 var filter=(head>>2) & 3
+    if packing>1 or (head>>6)!=0 {return 0}
+    var w=load(img) var h=load(img+8)
+    var a=C_calloc(w,h)
+    var ok=1
+    if packing==0 {
+        if size-1<w*h {ok=0} else {C_memcpy(a,p+1,w*h)}
+    } else {
+        var s=pxBitReader(p+1,size-1)
+        var argb=pxLosslessBody(s,w,h)
+        if argb==0 {ok=0}
+        else {
+            var i=0
+            while i<w*h {poke(a+i,u32(argb+4*i)>>8) i=i+1}
+            C_free(argb)
+        }
+        C_free(s)
+    }
+    var y=0
+    while ok and y<h {
+        var x=0
+        while x<w {
+            var at=y*w+x var guess=0
+            if filter!=0 {
+                if y==0 {if x>0 {guess=octet(a+at-1)}}
+                elif x==0 {guess=octet(a+at-w)}
+                elif filter==1 {guess=octet(a+at-1)}
+                elif filter==2 {guess=octet(a+at-w)}
+                else {guess=pxClamp(octet(a+at-1)+octet(a+at-w)-octet(a+at-w-1))}
+            }
+            poke(a+at,octet(a+at)+guess)
+            x=x+1
+        }
+        y=y+1
+    }
+    var k=0
+    while ok and k<w*h {poke(load(img+24)+4*k+3,octet(a+k)) k=k+1}
+    C_free(a)
+    return ok
+}
+
+// Container
+// Finds a chunk in [at,end). Returns the offset of its header, or -1.
+func pxChunk(p,at,end,name) {
+    while at+8<=end {
+        if pxTag(p,end,at,name) {return at}
+        var n=pxLe32(p,end,at+4)
+        at=at+8+n+(n & 1)
+    }
+    return -1
+}
+func pxChunkSize(p,at,end) {
+    var n=pxLe32(p,end,at+4)
+    if n>end-at-8 {n=end-at-8}
+    return n
+}
+// One still picture stored in the chunks of [at,end).
+func pxWebpStill(p,at,end) {
+    var c=pxChunk(p,at,end,"VP8L")
+    if c>=0 {return pxVp8l(p+c+8,pxChunkSize(p,c,end))}
+    c=pxChunk(p,at,end,"VP8 ")
+    if c<0 {return 0}
+    var img=pxVp8(p+c+8,pxChunkSize(p,c,end))
+    var a=pxChunk(p,at,end,"ALPH")
+    if img!=0 and a>=0 {
+        if not pxAlphaPlane(p+a+8,pxChunkSize(p,a,end),img) {return pxDrop(img)}
+    }
+    return img
+}
+func pxIsWebp(p,size) {return size>=20 and pxTag(p,size,0,"RIFF") and pxTag(p,size,8,"WEBP")}
+func pxLe24(p,size,i) {return pxLe16(p,size,i) | (pxByte(p,size,i+2)<<16)}
+// Width and height without decoding the pixels; 0 when the file is not readable.
+func pxWebpSize(p,size,out) {
+    if not pxIsWebp(p,size) {return 0}
+    var w=0 var h=0
+    if pxTag(p,size,12,"VP8X") {w=pxLe24(p,size,24)+1 h=pxLe24(p,size,27)+1}
+    elif pxTag(p,size,12,"VP8 ") {w=pxLe16(p,size,26) & 16383 h=pxLe16(p,size,28) & 16383}
+    elif pxTag(p,size,12,"VP8L") and pxByte(p,size,20)==47 {
+        var bits=pxLe32(p,size,21)
+        w=(bits & 16383)+1 h=((bits>>14) & 16383)+1
+    }
+    if w<1 or h<1 {return 0}
+    store(out,w) store(out+8,h)
+    return 1
+}
+// Draws src onto the canvas at (left,top), blending by alpha when blend is set.
+func pxPlace(canvas,src,left,top,blend) {
+    var y=0
+    while y<load(src+8) {
+        var x=0
+        while x<load(src) {
+            if left+x<load(canvas) and top+y<load(canvas+8) {
+                var from=load(src+24)+4*(y*load(src)+x)
+                var to=load(canvas+24)+4*((top+y)*load(canvas)+left+x)
+                var a=octet(from+3)
+                if not blend or a==255 or octet(to+3)==0 {C_memcpy(to,from,4)}
+                elif a!=0 {
+                    var below=(octet(to+3)*(256-a))>>8
+                    var total=a+below
+                    var k=0
+                    while k<3 {
+                        poke(to+k,(octet(from+k)*a+octet(to+k)*below)/total)
+                        k=k+1
+                    }
+                    poke(to+3,total)
+                }
+            }
+            x=x+1
+        }
+        y=y+1
+    }
+    return 0
+}
+func pxEraseRect(canvas,left,top,w,h) {
+    var y=top
+    while y<top+h and y<load(canvas+8) {
+        var n=w
+        if left+n>load(canvas) {n=load(canvas)-left}
+        if n>0 {C_memset(load(canvas+24)+4*(y*load(canvas)+left),0,4*n)}
+        y=y+1
+    }
+    return 0
+}
+// The canvas after showing frame index of an animation; 0 if there is no such frame.
+// info, when given, receives the frame's duration in milliseconds.
+func pxAnimFrame(p,size,upto,info) {
+    var wh=C_calloc(2,8)
+    var known=pxWebpSize(p,size,wh)
+    var canvas=0
+    if known {canvas=pxPicture(load(wh),load(wh+8))}
+    C_free(wh)
+    if canvas==0 {return 0}
+    var at=12 var n=0
+    var oldx=0 var oldy=0 var oldw=0 var oldh=0
+    while n<=upto {
+        var c=pxChunk(p,at,size,"ANMF")
+        if c<0 {return pxDrop(canvas)}
+        var len0=pxChunkSize(p,c,size)
+        if len0<16 {return pxDrop(canvas)}
+        var f=c+8
+        var left=2*pxLe24(p,size,f) var top=2*pxLe24(p,size,f+3)
+        var flags=pxByte(p,size,f+15)
+        if oldw>0 {pxEraseRect(canvas,oldx,oldy,oldw,oldh)}
+        var img=pxWebpStill(p,f+16,f+len0)
+        if img==0 {return pxDrop(canvas)}
+        pxPlace(canvas,img,left,top,(flags & 2)==0)
+        oldw=0
+        if flags & 1 {oldx=left oldy=top oldw=load(img) oldh=load(img+8)}
+        pxDrop(img)
+        if info!=0 {store(info,pxLe24(p,size,f+12))}
+        at=c+8+len0+(len0 & 1)
+        n=n+1
+    }
+    return canvas
+}
+func pxWebpFrames(p,size) {
+    var at=12 var n=0
+    while 1 {
+        var c=pxChunk(p,at,size,"ANMF")
+        if c<0 {break}
+        var len0=pxChunkSize(p,c,size)
+        at=c+8+len0+(len0 & 1)
+        n=n+1
+    }
+    return n
+}
+func pxWebp(p,size) {
+    if not pxIsWebp(p,size) {return 0}
+    if pxChunk(p,12,size,"ANMF")>=0 {return pxAnimFrame(p,size,0,0)}
+    return pxWebpStill(p,12,size)
+}
+func pxWebpHost(a,n,read) {
+    var p=argWord(a,n,0) var size=argWord(a,n,1) var dest=argWord(a,n,2)
+    if p==0 or size<=0 or dest==0 {return -1}
+    var wh=C_calloc(2,8)
+    var known=pxWebpSize(p,size,wh)
+    var w=load(wh) var h=load(wh+8)
+    C_free(wh)
+    if not known {return -1}
+    if not read {store32(dest,w) store32(dest+4,h) return 1}
+    var cap=argWord(a,n,3) var stride=argWord(a,n,4)
+    if stride==0 {stride=w}
+    var img=pxWebp(p,size)
+    if img==0 {return -1}
+    w=load(img) h=load(img+8)
+    if stride<w or cap<stride*(h-1)+w {pxDrop(img) return -1}
+    var y=0
+    while y<h {
+        var x=0
+        while x<w {
+            var q=load(img+24)+4*(y*w+x)
+            store32(dest+4*(y*stride+x),octet(q+2) | (octet(q+1)<<8) | (octet(q)<<16) | (octet(q+3)<<24))
+            x=x+1
+        }
+        y=y+1
+    }
+    pxDrop(img)
+    return 1
+}
+func pxWebpInfo(a,n) {return pxWebpHost(a,n,0)}
+func pxWebpDecode(a,n) {return pxWebpHost(a,n,1)}

@@ -1,0 +1,104 @@
+// One measurement per run: BENCH names it. tests/speed.py builds and times it.
+import "os"
+
+func fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+func mix(n: int) -> int {
+    var s: int = 1
+    for (var i: int = 0; i < n; i++) { s = (s * 31 + i) & 65535 }
+    return s
+}
+func divide(n: int, d: int) -> int {
+    var a: int = 5
+    for (var i: int = 0; i < n; i++) {
+        a = (a * 31 + i) & 2147483647
+        a = a - floor_int(a / d)
+    }
+    return a
+}
+func spring(n: int) -> float {
+    var x: float = 0
+    var v: float = 1
+    for (var i: int = 0; i < n; i++) {
+        v = v - x * 0.01
+        x = x + v * 0.01
+    }
+    return x
+}
+func sieve(n: int) -> int {
+    var a = fill_list(n + 1, 0)
+    var found: int = 0
+    for (var i: int = 2; i <= n; i++) {
+        if a[i] == 0 {
+            found++
+            for (var j: int = i + i; j <= n; j = j + i) { a[j] = 1 }
+        }
+    }
+    return found
+}
+func sieve_float(n: int) -> int {
+    var a: list[float] = fill_list(n + 1, 0.0)
+    var found: int = 0
+    for (var i: int = 2; i <= n; i++) {
+        if a[i] == 0.0 {
+            found++
+            for (var j: int = i + i; j <= n; j = j + i) { a[j] = 1.0 }
+        }
+    }
+    return found
+}
+class Ball {
+    x: float
+    v: float
+    hits: int
+    func init(x: float, v: float) { this.x = x this.v = v }
+    func step(dt: float) {
+        this.x = this.x + this.v * dt
+        if this.x > 10.0 { this.v = 0.0 - this.v this.hits = this.hits + 1 }
+        if this.x < 0.0 { this.v = 0.0 - this.v this.hits = this.hits + 1 }
+    }
+}
+func balls(n: int) -> int {
+    var all: list[Ball] = []
+    for (var i: int = 0; i < 50; i++) { all.push(Ball(i / 5, 1.0 + i)) }
+    for (var k: int = 0; k < n; k++) { for b in all { b.step(0.01) } }
+    var hits: int = 0
+    for b in all { hits = hits + b.hits }
+    return hits
+}
+func words(n: int) -> int {
+    var seen = {}
+    for (var i: int = 0; i < n; i++) {
+        var key = "k" + str(i % 500)
+        seen[key] = (seen[key] ?? 0) + i
+    }
+    return len(seen)
+}
+func objects(n: int) -> int {
+    var all: list[Ball] = []
+    for (var i: int = 0; i < n; i++) { all.push(Ball(i, 0.5)) }
+    return len(all)
+}
+func texts(n: int) -> int {
+    var all = []
+    for (var i: int = 0; i < n; i++) { all.push("k" + str(i)) }
+    return len(all)
+}
+
+func main() {
+    var name = os.getenv("BENCH")
+    if name == "fib" { showln(fib(35)) }
+    elif name == "mix" { showln(mix(300000000)) }
+    elif name == "divide" { showln(divide(100000000, 7)) }
+    elif name == "spring" { showln(spring(100000000)) }
+    elif name == "sieve" { showln(sieve(10000000)) }
+    elif name == "sieve_float" { showln(sieve_float(10000000)) }
+    elif name == "balls" { showln(balls(2000000)) }
+    elif name == "words" { showln(words(3000000)) }
+    elif name == "objects" { showln(objects(1000000)) }
+    elif name == "texts" { showln(texts(1000000)) }
+    else { showln("empty") }
+}
+main()

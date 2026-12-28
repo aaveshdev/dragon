@@ -1,0 +1,12 @@
+// Repeated dependent integer operations. No summation or modular shortcut.
+func step(n) {
+    var i=0
+    var x=17
+    while i<n {
+        x = (x * 1664525 + 1013904223) & 2147483647
+        x = x ^ (x >> 13)
+        i = i + 1
+    }
+    return x
+}
+showln(step(30000000))

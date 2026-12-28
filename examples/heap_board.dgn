@@ -1,0 +1,18 @@
+import "hw"
+var p=hw.alloc(16,64)
+var q=hw.alloc(80)
+hw.poke8(p,18)
+hw.poke8(p+1,52)
+hw.poke8(p+2,86)
+showln(p & 63,hw.csum(p,3,1),hw.peek8(q))
+hw.poke8(p+7,99)
+var written=hw.poke_str(p,"Aé🙂")
+showln(written,hw.peek8(p+1),hw.peek8(p+6),hw.peek8(p+7),hw.poke_str(p,""))
+hw.free(p)
+hw.free(p)
+hw.free(q)
+showln(hw.heap_used(),hw.alloc(300000))
+var r=hw.alloc(240000,256)
+if r!=0 {showln(hw.peek8(r))}
+hw.free(r)
+showln(hw.alloc(-1),hw.alloc(1,48),hw.heap_used())

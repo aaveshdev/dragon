@@ -1,0 +1,35 @@
+import "file"
+import "os"
+import "time"
+import "json"
+import "math"
+file.write("/tmp/arm32_rt.txt","line one\nline two\n")
+showln(file.exists("/tmp/arm32_rt.txt"), file.exists("/tmp/arm32_nope"))
+showln(len(file.read_all("/tmp/arm32_rt.txt")))
+file.append("/tmp/arm32_rt.txt","three\n")
+showln(file.read_all("/tmp/arm32_rt.txt").split("\n"))
+showln(time.now()>0)
+showln(os.getenv("HOME")!=null, len(os.arch())>0, os.name())
+showln(math.sqrt(2.0), math.pow(2.0,10.0), math.sin(1.0), math.floor(-2.5), math.ceil(2.1), math.atan2(1.0,2.0))
+showln(math.abs(-3), math.max(2,9), math.min(2,9))
+showln(1.0/3.0, 2.0/3.0*3.0, 1e-7, 123456789.125, -0.0001)
+showln(float("3.75")+1, int("42")+1, str(2.5)+"x")
+var m={"a":1,"b":[1,2,{"c":3}]}
+showln(json.encode(m))
+showln(json.decode("{\"x\":[1,2.5,true,null,\"s\"]}"))
+showln("Hello World".upper(), "Hello World".lower(), "abc".replace("b","XX"), "a,b,c".split(","))
+showln("été".length, "日本語".length, "é".upper())
+class P {
+    func init(x) {this.x=x}
+    func get() {return this.x*2}
+}
+showln(P(21).get())
+try { raise "boom" } catch (e) { showln("caught", e) }
+var l=[5,3,9,1]
+l.sort()
+func sq(v) {return v*v}
+showln(l, l.map(sq))
+var big=1
+for (var i=0;i<20;i++) {big=big*7}
+showln(big, big%1000003, big/12345)
+showln(0.1+0.2, 1e21, 1e-5, 100.0, 5e-324)

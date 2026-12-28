@@ -1,0 +1,29 @@
+import "rv32/native"
+import "NativeTCP.h"
+import "MQTT.h"
+import "rv32_link_test.h"
+
+func main() -> void {
+    TCP_config(0xc0a80102)
+    if not MQTT_connect(0, "192.168.1.1", 1883, "dragon") {
+        result(1)
+        return
+    }
+    if not MQTT_subscribe("t/#") or MQTT_poll() != 2 {
+        result(2)
+        return
+    }
+    if not MQTT_publish("hello", "world", 0) or MQTT_poll() != 1 {
+        result(3)
+        return
+    }
+    if MQTT_payloadByte(0) != 79 or MQTT_payloadByte(1) != 75 {
+        result(4)
+        return
+    }
+    if not MQTT_disconnect() {
+        result(5)
+        return
+    }
+    result(66)
+}

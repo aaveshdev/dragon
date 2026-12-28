@@ -1,0 +1,224 @@
+import "json"
+import "dragon/ui" as *
+
+class MusicLibrary {
+    func requestAccess(callback) { Permissions.request("audio", callback) }
+    func hasAccess(callback) { Permissions.check("audio", callback) }
+    func scan(callback, minDurationMs = 10000) {
+        Platform.invoke("media.query", {minDurationMs: minDurationMs}, func(r) {
+            if (r == null) { callback([], "unavailable") } else { callback(r.tracks == null ? [] : r.tracks, r.error) }
+        })
+    }
+    func artwork(albumId, size, callback) {
+        Platform.invoke("media.art", {albumId: albumId, size: size}, func(r) {
+            callback(r == null ? null : r.path)
+        })
+    }
+}
+
+class AudioPlayer {
+    func idle() {
+        return {active: False, playing: False, buffering: False, ended: False, positionMs: 0, durationMs: 0,
+                index: -1, count: 0, mediaId: "", nextIndex: -1, shuffle: False, repeat: "off", speed: 1.0,
+                sleepLeftMs: 0, volume: 1.0, muted: False, kind: "audio", hasVideo: False, subtitle: "", error: "",
+                audioTracks: [], subtitleTracks: [], audioTrack: -1, subtitleTrack: -1, engine: ""}
+    }
+    func same_state(a, b) {
+        if (a.playing != b.playing or a.buffering != b.buffering or a.index != b.index or a.count != b.count) { return False }
+        if (a.mediaId != b.mediaId or a.shuffle != b.shuffle or a.repeat != b.repeat or a.speed != b.speed) { return False }
+        if (a.durationMs != b.durationMs or a.active != b.active or a.ended != b.ended) { return False }
+        if ((a.sleepLeftMs > 0) != (b.sleepLeftMs > 0)) { return False }
+        if (a.volume != b.volume or a.muted != b.muted or a.kind != b.kind or a.hasVideo != b.hasVideo) { return False }
+        if (a.subtitle != b.subtitle or a.error != b.error) { return False }
+        if (a.audioTrack != b.audioTrack or a.subtitleTrack != b.subtitleTrack) { return False }
+        if (a.audioTracks.length != b.audioTracks.length or a.subtitleTracks.length != b.subtitleTracks.length) { return False }
+        d = a.positionMs - b.positionMs
+        if (d < 0) { d = 0 - d }
+        return d < 400 and a.sleepLeftMs / 60000 == b.sleepLeftMs / 60000
+    }
+    func start(everyMs = 500) {
+        if (AudioPlayer.timer != null) { return }
+        AudioPlayer.timer = Timer.periodic(Duration(milliseconds: everyMs), func() { AudioPlayer.refresh() })
+    }
+    func refresh() {
+        Platform.invoke("audio.state", {}, func(r) {
+            if (r == null) { return }
+            r = AudioPlayer.fill(r)
+            cur = AudioPlayer.state.value
+            if (not AudioPlayer.same_state(cur, r)) {
+                AudioPlayer.state.setValue(r)
+                if (r.mediaId != cur.mediaId and AudioPlayer.onTrackChanged != null) { AudioPlayer.onTrackChanged(r) }
+            }
+        })
+    }
+    func fill(r) {
+        d = AudioPlayer.idle()
+        for k in d.keys() { if (r[k] == null) { r[k] = d[k] } }
+        return r
+    }
+    func item_of(t) {
+        return {id: t.id, uri: t.uri, title: t.title, artist: t.artist, album: t.album, albumId: t.albumId,
+                durationMs: t.durationMs, kind: (t.kind == null ? "audio" : t.kind)}
+    }
+    func setQueue(tracks, index = 0, play = True) {
+        items = []
+        for t in tracks { items.push(AudioPlayer.item_of(t)) }
+        AudioPlayer.queue = tracks
+        AudioPlayer.start()
+        Platform.invoke("audio.setQueue", {items: items, index: index, play: play}, func(r) { AudioPlayer.refresh() })
+    }
+    func play() { Platform.invoke("audio.play", {}); AudioPlayer.refresh() }
+    func pause() { Platform.invoke("audio.pause", {}); AudioPlayer.refresh() }
+    func toggle() { Platform.invoke("audio.toggle", {}); AudioPlayer.refresh() }
+    func next() { Platform.invoke("audio.next", {}); AudioPlayer.refresh() }
+    func previous() { Platform.invoke("audio.previous", {}); AudioPlayer.refresh() }
+    func seekTo(ms) { Platform.invoke("audio.seek", {ms: floor_int(ms)}); AudioPlayer.refresh() }
+    func skipTo(index) { Platform.invoke("audio.skipTo", {index: index}); AudioPlayer.refresh() }
+    func setShuffle(on) { Platform.invoke("audio.shuffle", {on: on}); AudioPlayer.refresh() }
+    func setRepeat(mode) { Platform.invoke("audio.repeat", {mode: mode}); AudioPlayer.refresh() }
+    func setSpeed(value) { Platform.invoke("audio.speed", {value: value}); AudioPlayer.refresh() }
+    func setVolume(value) { Platform.invoke("audio.volume", {value: value}); AudioPlayer.refresh() }
+    func setMuted(on) { Platform.invoke("audio.mute", {on: on}); AudioPlayer.refresh() }
+    func stop() { Platform.invoke("audio.stop", {}); AudioPlayer.queue = []; AudioPlayer.refresh() }
+    func setSleepTimer(minutes) { Platform.invoke("audio.sleep", {minutes: minutes}); AudioPlayer.refresh() }
+    func addToQueue(track, next = False) {
+        AudioPlayer.start()
+        Platform.invoke("audio.queue.add", {item: AudioPlayer.item_of(track), next: next}, func(r) { AudioPlayer.refresh() })
+        st = AudioPlayer.state.value
+        if (next and st.index >= 0 and st.index < AudioPlayer.queue.length) {
+            AudioPlayer.queue.insert(st.index + 1, track)
+        } else { AudioPlayer.queue.push(track) }
+    }
+    func removeFromQueue(index) {
+        Platform.invoke("audio.queue.remove", {index: index}, func(r) { AudioPlayer.refresh() })
+        if (index >= 0 and index < AudioPlayer.queue.length) { AudioPlayer.queue.remove_at(index) }
+    }
+    func moveInQueue(from, to) {
+        Platform.invoke("audio.queue.move", {from: from, to: to}, func(r) { AudioPlayer.refresh() })
+        if (from >= 0 and from < AudioPlayer.queue.length and to >= 0 and to < AudioPlayer.queue.length) {
+            t = AudioPlayer.queue.remove_at(from)
+            AudioPlayer.queue.insert(to, t)
+        }
+    }
+    func current() {
+        st = AudioPlayer.state.value
+        if (st.index < 0 or st.index >= AudioPlayer.queue.length) { return null }
+        return AudioPlayer.queue[st.index]
+    }
+    func equalizer(callback) { Platform.invoke("audio.eq.get", {}, callback) }
+    func setEqualizer(options, callback = null) { Platform.invoke("audio.eq.set", options, callback) }
+}
+// Video, importing and subtitles. Android/iOS/Windows answer through their native plugin, the Linux desktop
+// build through the built-in HTML5 engine; a platform that does not know a call answers null and the
+// callbacks below fall back to an empty result.
+class Media {
+    func pick(callback, folder = False) {
+        Platform.invoke("media.pick", {folder: folder, multiple: True}, func(r) {
+            callback(r == null or r.items == null ? [] : r.items)
+        })
+    }
+    func scan(callback, dir = "") {
+        Platform.invoke("media.scan", {dir: dir}, func(r) {
+            callback(r == null or r.items == null ? [] : r.items)
+        })
+    }
+    func enrich(items, callback) {
+        if (items.length == 0) { callback(items); return }
+        Platform.invoke("media.enrich", {items: items}, func(r) {
+            callback(r == null or r.items == null ? items : r.items)
+        })
+    }
+    func pickSubtitle(callback) {
+        Platform.invoke("subtitle.pick", {}, func(r) {
+            callback(r == null ? "" : (r.name == null ? "" : r.name))
+        })
+    }
+    func loadSubtitle(path, callback = null) { Platform.invoke("subtitle.load", {path: path}, callback) }
+    func subtitleOff() { Platform.invoke("subtitle.off", {}); AudioPlayer.refresh() }
+    // embedded tracks (MKV/MP4 with several languages): the native engine lists them in AudioPlayer.state
+    func selectAudioTrack(id) { Platform.invoke("audio.track", {id: id}); AudioPlayer.refresh() }
+    func selectSubtitleTrack(id, name = "") { Platform.invoke("subtitle.track", {id: id, name: name}); AudioPlayer.refresh() }
+    func fullscreen() { Platform.invoke("media.fullscreen", {}) }
+    func surface(key = null) { return NativeView("video", id: "aster-video") }
+}
+AudioPlayer.state = Signal(AudioPlayer.idle())
+AudioPlayer.queue = []
+AudioPlayer.timer = null
+AudioPlayer.onTrackChanged = null
+
+// A ready-made player: picture, play and pause, a position bar, the time and full screen.
+//   VideoPlayer("file or URL", title: "Trailer")
+// Playback goes through AudioPlayer, so one video or track plays at a time.
+class VideoPlayer extends LiveView {
+    func init(source = null, title = "", height = 220, autoplay = False, controls = True, key = null) {
+        super.init(key: key)
+        this.source = source
+        this.title = title
+        this.height = height
+        this.autoplay = autoplay
+        this.controls = controls
+    }
+    func createState() { return VideoPlayerState() }
+}
+class VideoPlayerState extends Live {
+    func onInit() {
+        this.dragging = null
+        this.loaded = null
+        AudioPlayer.start()
+        this.load()
+    }
+    func onWidgetChange(oldWidget) { this.load() }
+    func load() {
+        w = this.widget
+        if (w.source == null or w.source == this.loaded) { return }
+        this.loaded = w.source
+        AudioPlayer.setQueue([{id: w.source, uri: w.source, title: w.title, artist: "", album: "", albumId: "",
+                               durationMs: 0, kind: "video"}], 0, w.autoplay)
+    }
+    func clock(ms) {
+        total = floor_int(ms / 1000)
+        h = floor_int(total / 3600)
+        m = floor_int(total / 60) - h * 60
+        s = total - floor_int(total / 60) * 60
+        tail = (s < 10 ? "0" : "") + str(s)
+        if (h > 0) { return str(h) + ":" + (m < 10 ? "0" : "") + str(m) + ":" + tail }
+        return str(m) + ":" + tail
+    }
+    func drag(value) {
+        this.dragging = value
+        this.update()
+    }
+    func release() {
+        if (this.dragging != null) { AudioPlayer.seekTo(this.dragging) }
+        this.dragging = null
+        this.update()
+    }
+    func bar(st) {
+        me = this
+        cs = Theme.of(this.context).colorScheme
+        length = st.durationMs > 0 ? st.durationMs : 1
+        at = this.dragging ?? st.positionMs
+        if (at > length) { at = length }
+        return Row([
+            IconButton(func() { AudioPlayer.toggle() }, icon: Icon(st.playing ? Icons.pause : Icons.play_arrow),
+                       tooltip: st.playing ? "Pause" : "Play"),
+            Text(this.clock(at), size: 12, color: cs.onSurfaceVariant),
+            Grow(Slider(at, func(v) { me.drag(v) }, min: 0, max: length, onChangeEnd: func() { me.release() })),
+            Text(this.clock(st.durationMs), size: 12, color: cs.onSurfaceVariant),
+            IconButton(func() { Media.fullscreen() }, icon: Icon(Icons.fullscreen), tooltip: "Full screen")
+        ], gap: 4)
+    }
+    func build(ctx) {
+        w = this.widget
+        this.context = ctx
+        me = this
+        return SignalBuilder(AudioPlayer.state, func(c, st, child) {
+            screen = [Pin.fill(Box(color: Colors.black)), Pin.fill(Media.surface())]
+            if (st.buffering) { screen.push(Pin.fill(Box(alignment: Alignment.center, child: Text("Loading", color: Colors.white)))) }
+            if (st.error != "") { screen.push(Pin.fill(Box(alignment: Alignment.center, padding: Insets.all(12), child: Text(st.error, color: Colors.white)))) }
+            parts = [Box(height: w.height, child: Layers(screen, fit: "expand"))]
+            if (w.controls) { parts.push(me.bar(st)) }
+            return Col(parts, mainSize: "min", cross: "stretch")
+        })
+    }
+}

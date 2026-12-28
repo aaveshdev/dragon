@@ -1,0 +1,368 @@
+import "package:dragon_wire" as *
+
+func pg_opt(options, key, fallback) {
+    if options.keys().contains(key) and options[key] != null { return options[key] }
+    return fallback
+}
+
+func pg_int32(n) { return [(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255] }
+func pg_int16(n) { return [(n >> 8) & 255, n & 255] }
+func pg_get16(d, at) { return (d[at] << 8) | d[at + 1] }
+func pg_get32(d, at) { return (d[at] << 24) | (d[at + 1] << 16) | (d[at + 2] << 8) | d[at + 3] }
+
+func pg_cstr(s) {
+    var pgl_out = dw_bytes(s)
+    for pgl_b in pgl_out {
+        if pgl_b == 0 { raise "dragon_postgres: text cannot contain a zero byte" }
+    }
+    pgl_out.push(0)
+    return pgl_out
+}
+
+func pg_zero(d, at) {
+    while at < len(d) and d[at] != 0 { at = at + 1 }
+    return at
+}
+
+func pg_message(kind, body) {
+    var pgl_out = []
+    if kind != "" { pgl_out.push(ord(kind)) }
+    dw_append(pgl_out, pg_int32(len(body) + 4))
+    return dw_append(pgl_out, body)
+}
+
+func pg_error(body) {
+    var pgl_at = 0
+    var pgl_severity = ""
+    var pgl_message = ""
+    var pgl_detail = ""
+    while pgl_at < len(body) and body[pgl_at] != 0 {
+        var pgl_end = pg_zero(body, pgl_at + 1)
+        var pgl_text = dw_text(body, pgl_at + 1, pgl_end)
+        if body[pgl_at] == ord("S") { pgl_severity = pgl_text }
+        if body[pgl_at] == ord("M") { pgl_message = pgl_text }
+        if body[pgl_at] == ord("D") { pgl_detail = pgl_text }
+        pgl_at = pgl_end + 1
+    }
+    var pgl_out = pgl_severity + ": " + pgl_message
+    if pgl_detail != "" { pgl_out = pgl_out + " (" + pgl_detail + ")" }
+    return pgl_out
+}
+
+func pg_text(v) {
+    var pgl_t = typeof(v)
+    if pgl_t == "bool" or pgl_t == "boolean" {
+        if v { return "true" }
+        return "false"
+    }
+    if pgl_t == "int" or pgl_t == "number" or pgl_t == "float" { return str(v) }
+    if pgl_t == "list" or pgl_t == "bytes" or pgl_t == "bytearray" {
+        var pgl_data = []
+        for pgl_b in v { pgl_data.push(int(pgl_b)) }
+        return "\\x" + dw_hex(pgl_data)
+    }
+    if pgl_t != "string" { raise "dragon_postgres: unsupported parameter type " + pgl_t }
+    return v
+}
+
+func pg_ident(s) {
+    var pgl_ok = typeof(s) == "string" and len(s) > 0
+    if pgl_ok {
+        for pgl_ch in s {
+            var pgl_c = ord(pgl_ch)
+            if not ((pgl_c >= 48 and pgl_c <= 57) or (pgl_c >= 65 and pgl_c <= 90) or (pgl_c >= 97 and pgl_c <= 122) or pgl_c == 95) { pgl_ok = False }
+        }
+    }
+    if not pgl_ok { raise "dragon_postgres: '" + str(s) + "' is not a valid table or column name (letters, digits and _ only)" }
+    return "\"" + s + "\""
+}
+
+func pg_value(data, start, end, oid) {
+    if oid == 17 and end - start >= 2 and data[start] == 92 and data[start + 1] == 120 {
+        var pgl_out = []
+        var pgl_i = start + 2
+        while pgl_i + 1 < end {
+            pgl_out.push(dw_unhex_digit(chr(data[pgl_i])) * 16 + dw_unhex_digit(chr(data[pgl_i + 1])))
+            pgl_i = pgl_i + 2
+        }
+        return pgl_out
+    }
+    var pgl_text = dw_text(data, start, end)
+    if oid == 20 or oid == 21 or oid == 23 {
+        if len(pgl_text) <= 18 { return parse_int(pgl_text) }
+        return pgl_text
+    }
+    if oid == 700 or oid == 701 {
+        if pgl_text == "NaN" or pgl_text.contains("Infinity") { return pgl_text }
+        return float(pgl_text)
+    }
+    if oid == 16 { return pgl_text == "t" }
+    return pgl_text
+}
+
+class PostgresDatabase {
+    func init(stream) {
+        this.stream = stream
+        this.depth = 0
+    }
+    func live() {
+        if this.stream == null or this.stream.fd < 0 { raise "dragon_postgres: connection is closed" }
+        return this.stream
+    }
+    func close() {
+        if this.stream != null and this.stream.fd >= 0 {
+            try { this.stream.write(pg_message("X", [])) } catch (pgl_ignored) {}
+            this.stream.close()
+        }
+        this.stream = null
+    }
+    func receive() {
+        var pgl_head = this.stream.read(5)
+        var pgl_size = pg_get32(pgl_head, 1)
+        if pgl_size < 4 or pgl_size > 1073741824 {
+            this.stream.close()
+            raise "dragon_postgres: the server sent an invalid message (is this a PostgreSQL server?)"
+        }
+        return [chr(pgl_head[0]), this.stream.read(pgl_size - 4)]
+    }
+    func request(sql, params) {
+        if params == null { return pg_message("Q", pg_cstr(sql)) }
+        if len(params) > 65535 { raise "dragon_postgres: too many parameters" }
+        var pgl_parse = dw_append([0], pg_cstr(sql))
+        dw_append(pgl_parse, [0, 0])
+        var pgl_bind = [0, 0, 0, 0]
+        dw_append(pgl_bind, pg_int16(len(params)))
+        for pgl_p in params {
+            if pgl_p == null { dw_append(pgl_bind, [255, 255, 255, 255]) }
+            else {
+                var pgl_data = pg_cstr(pg_text(pgl_p))
+                dw_append(pgl_bind, pg_int32(len(pgl_data) - 1))
+                dw_append(pgl_bind, dw_cut(pgl_data, 0, len(pgl_data) - 1))
+            }
+        }
+        dw_append(pgl_bind, [0, 0])
+        var pgl_out = pg_message("P", pgl_parse)
+        dw_append(pgl_out, pg_message("B", pgl_bind))
+        dw_append(pgl_out, pg_message("D", [ord("P"), 0]))
+        dw_append(pgl_out, pg_message("E", [0, 0, 0, 0, 0]))
+        return dw_append(pgl_out, pg_message("S", []))
+    }
+    func run(sql, params) {
+        var pgl_stream = this.live()
+        pgl_stream.write(this.request(sql, params))
+        var pgl_names = []
+        var pgl_kinds = []
+        var pgl_rows = []
+        var pgl_out = {rows: [], changes: 0}
+        var pgl_failure = null
+        var pgl_done = False
+        while not pgl_done {
+            var pgl_message = this.receive()
+            var pgl_kind = pgl_message[0]
+            var pgl_body = pgl_message[1]
+            if pgl_kind == "T" {
+                pgl_names = []
+                pgl_kinds = []
+                pgl_rows = []
+                var pgl_count = pg_get16(pgl_body, 0)
+                var pgl_at = 2
+                var pgl_c = 0
+                while pgl_c < pgl_count {
+                    var pgl_end = pg_zero(pgl_body, pgl_at)
+                    pgl_names.push(dw_text(pgl_body, pgl_at, pgl_end))
+                    pgl_kinds.push(pg_get32(pgl_body, pgl_end + 7))
+                    pgl_at = pgl_end + 19
+                    pgl_c = pgl_c + 1
+                }
+            } elif pgl_kind == "D" {
+                var pgl_count = pg_get16(pgl_body, 0)
+                var pgl_at = 2
+                var pgl_item = {}
+                var pgl_k = 0
+                while pgl_k < pgl_count {
+                    var pgl_size = pg_get32(pgl_body, pgl_at)
+                    pgl_at = pgl_at + 4
+                    if pgl_size == 4294967295 { pgl_item[pgl_names[pgl_k]] = null }
+                    else {
+                        pgl_item[pgl_names[pgl_k]] = pg_value(pgl_body, pgl_at, pgl_at + pgl_size, pgl_kinds[pgl_k])
+                        pgl_at = pgl_at + pgl_size
+                    }
+                    pgl_k = pgl_k + 1
+                }
+                pgl_rows.push(pgl_item)
+            } elif pgl_kind == "C" {
+                var pgl_words = dw_text(pgl_body, 0, len(pgl_body) - 1).split(" ")
+                var pgl_changes = 0
+                if ["INSERT", "UPDATE", "DELETE", "SELECT", "MERGE", "MOVE", "FETCH", "COPY"].contains(pgl_words[0]) and len(pgl_words) > 1 {
+                    pgl_changes = parse_int(pgl_words[len(pgl_words) - 1])
+                }
+                pgl_out = {rows: pgl_rows, changes: pgl_changes}
+                pgl_rows = []
+            } elif pgl_kind == "E" {
+                pgl_failure = pg_error(pgl_body)
+            } elif pgl_kind == "G" {
+                pgl_stream.write(pg_message("f", pg_cstr("COPY is not supported")))
+                if params != null { pgl_stream.write(pg_message("S", [])) }
+            } elif pgl_kind == "H" {
+                pgl_failure = "COPY is not supported"
+            } elif pgl_kind == "Z" {
+                pgl_done = True
+            }
+        }
+        if pgl_failure != null { raise "dragon_postgres: " + pgl_failure }
+        return pgl_out
+    }
+    func exec(sql, params = null) { return {changes: this.run(sql, params)["changes"]} }
+    func query(sql, params = null) { return this.run(sql, params)["rows"] }
+    func one(sql, params = null) {
+        var pgl_rows = this.query(sql, params)
+        if len(pgl_rows) == 0 { return null }
+        return pgl_rows[0]
+    }
+    func value(sql, params = null) {
+        var pgl_r = this.one(sql, params)
+        if pgl_r == null { return null }
+        for pgl_k in pgl_r.keys() { return pgl_r[pgl_k] }
+        return null
+    }
+    func insert(table, values) {
+        var pgl_cols = []
+        var pgl_marks = []
+        var pgl_args = []
+        for pgl_k in values.keys() {
+            pgl_cols.push(pg_ident(pgl_k))
+            pgl_args.push(values[pgl_k])
+            pgl_marks.push("$" + str(len(pgl_args)))
+        }
+        return this.one("INSERT INTO " + pg_ident(table) + " (" + pgl_cols.join(", ") + ") VALUES (" + pgl_marks.join(", ") + ") RETURNING *", pgl_args)
+    }
+    func transaction(fn) {
+        var pgl_level = this.depth
+        var pgl_mark = "dragon_" + str(pgl_level)
+        if pgl_level == 0 { this.exec("BEGIN") } else { this.exec("SAVEPOINT " + pgl_mark) }
+        this.depth = pgl_level + 1
+        var pgl_result = null
+        try {
+            pgl_result = fn()
+        } catch (pgl_err) {
+            this.depth = pgl_level
+            if pgl_level == 0 { this.exec("ROLLBACK") } else { this.exec("ROLLBACK TO SAVEPOINT " + pgl_mark) }
+            raise pgl_err
+        }
+        this.depth = pgl_level
+        if pgl_level == 0 { this.exec("COMMIT") } else { this.exec("RELEASE SAVEPOINT " + pgl_mark) }
+        return pgl_result
+    }
+}
+
+func pg_authenticate(db, options) {
+    var pgl_stream = db.stream
+    var pgl_user = pg_opt(options, "user", "")
+    var pgl_password = pg_opt(options, "password", null)
+    var pgl_nonce = null
+    var pgl_first = ""
+    var pgl_expected = null
+    var pgl_proven = True
+    while True {
+        var pgl_message = db.receive()
+        var pgl_kind = pgl_message[0]
+        var pgl_body = pgl_message[1]
+        if pgl_kind == "E" { raise "dragon_postgres: " + pg_error(pgl_body) }
+        if pgl_kind == "Z" { return null }
+        if pgl_kind != "R" { continue }
+        var pgl_code = pg_get32(pgl_body, 0)
+        if pgl_code == 0 {
+            if not pgl_proven { raise "dragon_postgres: the server did not prove that it knows the password" }
+            continue
+        }
+        if pgl_password == null { raise "dragon_postgres: the server asks for a password and none was given" }
+        if pgl_code == 3 {
+            if pgl_stream.ssl == 0 and not pg_opt(options, "allow_cleartext", False) {
+                raise "dragon_postgres: the server asks for the password in clear text on an unencrypted connection (set allow_cleartext: true to permit it)"
+            }
+            pgl_stream.write(pg_message("p", pg_cstr(pgl_password)))
+        } elif pgl_code == 5 {
+            var pgl_inner = dw_hex(dw_md5(dw_bytes(pgl_password + pgl_user)))
+            var pgl_salted = dw_append(dw_bytes(pgl_inner), dw_cut(pgl_body, 4, 8))
+            pgl_stream.write(pg_message("p", pg_cstr("md5" + dw_hex(dw_md5(pgl_salted)))))
+        } elif pgl_code == 10 {
+            var pgl_offered = False
+            var pgl_at = 4
+            while pgl_at < len(pgl_body) and pgl_body[pgl_at] != 0 {
+                var pgl_end = pg_zero(pgl_body, pgl_at)
+                if dw_text(pgl_body, pgl_at, pgl_end) == "SCRAM-SHA-256" { pgl_offered = True }
+                pgl_at = pgl_end + 1
+            }
+            if not pgl_offered { raise "dragon_postgres: the server offers no supported sign-in method" }
+            pgl_proven = False
+            pgl_nonce = dw_b64_encode(dw_random(18))
+            pgl_first = "n=,r=" + pgl_nonce
+            var pgl_data = dw_bytes("n,," + pgl_first)
+            var pgl_start = pg_cstr("SCRAM-SHA-256")
+            dw_append(pgl_start, pg_int32(len(pgl_data)))
+            pgl_stream.write(pg_message("p", dw_append(pgl_start, pgl_data)))
+        } elif pgl_code == 11 and pgl_nonce != null {
+            var pgl_reply = dw_text(pgl_body, 4, len(pgl_body))
+            var pgl_fields = {}
+            for pgl_part in pgl_reply.split(",") {
+                var pgl_value = []
+                var pgl_i = 2
+                while pgl_i < len(pgl_part) { pgl_value.push(pgl_part[pgl_i]) pgl_i = pgl_i + 1 }
+                if len(pgl_part) >= 2 { pgl_fields[pgl_part[0]] = pgl_value.join("") }
+            }
+            var pgl_full = pgl_fields["r"]
+            if not pgl_full.starts_with(pgl_nonce) or len(pgl_full) <= len(pgl_nonce) { raise "dragon_postgres: bad sign-in reply from the server" }
+            var pgl_rounds = parse_int(pgl_fields["i"])
+            if pgl_rounds == null or pgl_rounds < 1 or pgl_rounds > 1000000 { raise "dragon_postgres: bad sign-in reply from the server" }
+            var pgl_salted = dw_pbkdf2_sha256(dw_bytes(pgl_password), dw_b64_decode(pgl_fields["s"]), pgl_rounds)
+            var pgl_client_key = dw_hmac_sha256(pgl_salted, dw_bytes("Client Key"))
+            var pgl_without_proof = "c=biws,r=" + pgl_full
+            var pgl_signed = dw_bytes(pgl_first + "," + pgl_reply + "," + pgl_without_proof)
+            var pgl_signature = dw_hmac_sha256(dw_sha256(pgl_client_key), pgl_signed)
+            var pgl_proof = dw_b64_encode(dw_xor(pgl_client_key, pgl_signature))
+            pgl_expected = dw_b64_encode(dw_hmac_sha256(dw_hmac_sha256(pgl_salted, dw_bytes("Server Key")), pgl_signed))
+            pgl_stream.write(pg_message("p", dw_bytes(pgl_without_proof + ",p=" + pgl_proof)))
+        } elif pgl_code == 12 and pgl_expected != null {
+            if dw_text(pgl_body, 4, len(pgl_body)) != "v=" + pgl_expected { raise "dragon_postgres: the server did not prove that it knows the password" }
+            pgl_proven = True
+        } else { raise "dragon_postgres: the server asks for a sign-in method this driver does not support" }
+    }
+}
+
+func pg_connect(options) {
+    var pgl_mode = pg_opt(options, "sslmode", null)
+    var pgl_ca = pg_opt(options, "sslrootcert", null)
+    if pgl_mode == null {
+        pgl_mode = "prefer"
+        if pgl_ca != null { pgl_mode = "verify-full" }
+    }
+    if not ["disable", "prefer", "require", "verify-full"].contains(pgl_mode) { raise "dragon_postgres: sslmode must be disable, prefer, require or verify-full" }
+    var pgl_user = pg_opt(options, "user", null)
+    if pgl_user == null { raise "dragon_postgres: user is required" }
+    var pgl_stream = dw_connect(pg_opt(options, "host", "127.0.0.1"), pg_opt(options, "port", 5432), pg_opt(options, "timeout", 10))
+    var pgl_db = PostgresDatabase(pgl_stream)
+    try {
+        if pgl_mode == "prefer" and dw_ssl() == null { pgl_mode = "disable" }
+        if pgl_mode != "disable" {
+            pgl_stream.write(pg_message("", pg_int32(80877103)))
+            var pgl_answer = pgl_stream.read(1)
+            if pgl_answer[0] == ord("S") { pgl_stream.start_tls(pgl_mode == "verify-full", pgl_ca) }
+            elif pgl_mode != "prefer" { raise "dragon_postgres: the server does not accept TLS connections" }
+        }
+        var pgl_startup = pg_int32(196608)
+        dw_append(pgl_startup, pg_cstr("user"))
+        dw_append(pgl_startup, pg_cstr(pgl_user))
+        dw_append(pgl_startup, pg_cstr("database"))
+        dw_append(pgl_startup, pg_cstr(pg_opt(options, "database", pgl_user)))
+        dw_append(pgl_startup, pg_cstr("client_encoding"))
+        dw_append(pgl_startup, pg_cstr("UTF8"))
+        pgl_startup.push(0)
+        pgl_stream.write(pg_message("", pgl_startup))
+        pg_authenticate(pgl_db, options)
+    } catch (pgl_err) {
+        pgl_stream.close()
+        raise pgl_err
+    }
+    pgl_stream.timeout(pg_opt(options, "query_timeout", 0))
+    return pgl_db
+}

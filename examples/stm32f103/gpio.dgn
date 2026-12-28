@@ -1,0 +1,9 @@
+import "arduino"
+// PC13 on suitable STM32F103C8 boards; RAM-loaded, not a flash image.
+pin_mode(45,OUTPUT)
+while True {
+ digital_write(45,HIGH)
+ delay_cycles(500000)
+ digital_write(45,LOW)
+ delay_cycles(500000)
+}

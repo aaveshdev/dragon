@@ -1,0 +1,6 @@
+showln("привет".upper())
+showln("γειά".upper())
+showln("ǆ".upper())
+showln("İ".lower())
+showln("straße".upper())
+showln("ЁЖ".lower())

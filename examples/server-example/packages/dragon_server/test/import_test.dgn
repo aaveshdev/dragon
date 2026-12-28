@@ -1,0 +1,10 @@
+import "package:dragon_server" as *
+
+func main() {
+    var stored = hash_password("correct horse", 1000)
+    if not verify_password("correct horse", stored) or verify_password("wrong", stored) {
+        raise "dragon_server: password check is wrong"
+    }
+    showln("ok")
+}
+main()

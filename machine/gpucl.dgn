@@ -1,0 +1,356 @@
+// gpu.map(f, count, values...) and gpu.sum(f, count, values...). Each becomes a
+// function of the program that calls f for 0, 1, 2 and so on. With --gpu that
+// function first offers the work to the graphics card, in OpenCL C written here.
+var GPU=False
+var GPU_SINGLE=False
+var GP_FUNCS={}
+var GP_LIST={}
+var GP_TEXT={}
+var GP_DOING={}
+var GP_OUT=[]
+var GP_VARS={}
+var GP_GIVES="D"
+var GP_AT=0
+var GP_ALIAS={}
+func gpfail(line,text) {raise "gpu: "+text+" at line "+str(line)}
+
+// Finding the calls
+func gpuProgram(ast) {
+    var names={} var used=False
+    GP_FUNCS={} GP_LIST={} GP_TEXT={} GP_ALIAS={}
+    for st in ast[2] {
+        if st[0]=="Import" and st[2]=="gpu" {names[st[3]==null?"gpu":st[3]]=1 used=True}
+        if st[0]=="Import" and st[2]=="math" {GP_ALIAS[st[3]==null?"math":st[3]]=1}
+        if st[0]=="FuncDef" {GP_FUNCS[st[2]]=GP_FUNCS[st[2]]==null?st:False}
+    }
+    if not used {return ast}
+    if GPU and (WASM or METAL or A32) {raise "--gpu is for 64-bit Linux, Windows, macOS, Android and iOS builds"}
+    var made=[] var out=[]
+    gpwalk(ast,names,made)
+    for text in made {
+        for st in ca_parse_source(text,"gpu")[2] {out.push(st)}
+    }
+    // Without the card nothing of the module is left.
+    for st in ast[2] {
+        if st[0]=="Import" and st[2]=="gpu" and not GPU {continue}
+        out.push(st)
+    }
+    return [ast[0],ast[1],out]
+}
+func gpwalk(node,names,made) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    for child in node {if typeof(child)=="list" {gpwalk(child,names,made)}}
+    if node[0]=="Call" and node[2][0]=="GetAttr" and node[2][2][0]=="Var" and names[node[2][2][2]]!=null {
+        var what=node[2][3] var line=node[1] var args=node[3]
+        if what=="available" or what=="name" {
+            if GPU {return null}
+            // The call turns into a constant.
+            if what=="available" {node[0]="Bool" node[2]=False} else {node[0]="Null" node[2]=null}
+            return null
+        }
+        if what!="map" and what!="sum" {gpfail(line,"there is no gpu."+what)}
+        if len(args)<2 or args[0][0]!="Var" {gpfail(line,"gpu."+what+" takes the name of a function, a count and its other values")}
+        var name=args[0][2] var f=GP_FUNCS[name]
+        if f==null or f==False {gpfail(line,name+" has to be a function at the top level that is defined once")}
+        if len(args)-1!=len(f[3]) {gpfail(line,name+" takes the number of the item and "+str(len(f[3])-1)+" more values")}
+        var maker="__gpu_"+what+"_"+name
+        CN_HIDE[maker]=1
+        for p in f[3] {if gpkind(p[1])=="L" or gpkind(p[1])=="J" {CN_HIDE[name]=1}}
+        if GP_LIST[maker]==null {GP_LIST[maker]=1 made.push(gpmaker(maker,what,f,line))}
+        node[2]=["Var",line,maker]
+        node[3]=args.slice(1,len(args))
+    }
+}
+func gpkind(type) {
+    if type==null {return null}
+    var t=type.replace(" ","")
+    if t=="list[int]" {return "J"}
+    if p_depth(t)==1 {return "L"}
+    var k=cn_ann(t)
+    if k=="F" {return "D"}
+    if k=="I" {return "N"}
+    return null
+}
+func gpmaker(maker,what,f,line) {
+    var given=[] var pass=["i"] var i=0 var kinds=""
+    for p in f[3] {
+        if i>0 {
+            var name="p"+str(i)
+            given.push(name+(p[1]==null?"":": "+p[1])) pass.push(name)
+        }
+        i=i+1
+    }
+    var mark=cn_ret_marker(f[5]) var gives=gpkind(mark)
+    var head="func "+maker+"(n: int"+(len(given)>0?", ":"")+given.join(", ")+")"
+    var call0=f[2]+"("+pass.join(", ")+")"
+    var lines=[]
+    if GPU {
+        if gives!="D" and gives!="N" {gpfail(f[1],"the result of "+f[2]+" has to be declared as float or int")}
+        if gpkind(f[3][0][1])!="N" {gpfail(f[1],"the first parameter of "+f[2]+" is the number of the item and has to be declared as int")}
+        var source=gpsource(f,gives)
+        for p in f[3] {kinds=kinds+gpkind(p[1])}
+        lines.push("    var done = __gpu_card.run("+[mc_quote(source),mc_quote(gives+kinds.substring(1,len(kinds))),GPU_SINGLE?"1":"0","n"].join(", ")+(len(pass)>1?", ":"")+pass.slice(1,len(pass)).join(", ")+")")
+    }
+    if what=="map" {
+        if GPU {lines.push("    if done != null { return done }")}
+        lines.push("    var all"+(gives=="D"?": list[float]":"")+" = []")
+        lines.push("    for (var i: int = 0; i < n; i++) { all.push("+call0+") }\n    return all")
+    } else {
+        lines.push("    var total"+(gives=="D"?": float":(gives=="N"?": int":""))+" = 0")
+        if GPU {lines.push("    if done != null { for one in done { total = total + one } return total }")}
+        lines.push("    for (var i: int = 0; i < n; i++) { total = total + "+call0+" }\n    return total")
+    }
+    return (GPU?"import \"gpu\" as __gpu_card\n":"")+head+" {\n"+lines.join("\n")+"\n}\n"
+}
+
+// OpenCL C
+func gpsource(f,gives) {
+    GP_TEXT={} GP_DOING={}
+    GP_OUT=[]
+    gpfunction(f)
+    var body=[]
+    for part in GP_OUT {body.push(part)}
+    var takes=["global "+gptype(gives)+"* out","global int* bad"] var pass=["bad","i"] var i=0
+    for p in f[3] {
+        if i>0 {
+            var k=gpkind(p[1])
+            if k=="L" or k=="J" {takes.push("global const "+gptype(k=="L"?"D":"N")+"* p"+str(i)) takes.push("long n"+str(i)) pass.push("p"+str(i)) pass.push("n"+str(i))}
+            else {takes.push(gptype(k)+" p"+str(i)) pass.push("p"+str(i))}
+        }
+        i=i+1
+    }
+    return "#pragma OPENCL FP_CONTRACT OFF\n"+
+        "long dg_div(global int* bad,long a,long b){if(b==0){*bad=1;return 0;}if(b==-1)return (long)(0UL-(ulong)a);long q=a/b;return q*b!=a&&(a^b)<0?q-1:q;}\n"+
+        "long dg_rem(global int* bad,long a,long b){if(b==0){*bad=1;return 0;}return b==-1?0:a%b;}\n"+
+        "real dg_quot(global int* bad,real a,real b){if(b==0)*bad=1;return a/b;}\n"+
+        "long dg_at(global int* bad,long i,long n){if(i<0)i+=n;if(i<0||i>=n){*bad=1;return 0;}return i;}\n"+
+        "long dg_int(global int* bad,real x){if(!(x>-9.2e18&&x<9.2e18)){*bad=1;return 0;}return (long)x;}\n"+
+        body.join("")+
+        "kernel void run("+takes.join(",")+"){long i=get_global_id(0);out[i]=f_"+f[2]+"("+pass.join(",")+");}\n"
+}
+func gptype(k) {if k=="N" {return "long"} return "real"}
+// Puts the function and what it calls into GP_OUT, the called ones first.
+func gpfunction(f) {
+    var name=f[2]
+    if GP_TEXT[name]!=null {return null}
+    if GP_DOING[name]!=null {gpfail(f[1],name+" calls itself, which a graphics card cannot do")}
+    GP_DOING[name]=1
+    var gives=gpkind(cn_ret_marker(f[5]))
+    if gives!="D" and gives!="N" {gpfail(f[1],"the result of "+name+" has to be declared as float or int")}
+    var keep=[GP_VARS,GP_GIVES]
+    GP_VARS={} GP_GIVES=gives
+    var takes=["global int* bad"]
+    for p in f[3] {
+        var k=gpkind(p[1])
+        if k==null {gpfail(f[1],"parameter "+p[0]+" of "+name+" has to be declared as int, float, list[float] or list[int]")}
+        GP_VARS["$"+p[0]]=k
+        if k=="L" or k=="J" {takes.push("global const "+gptype(k=="L"?"D":"N")+"* v_"+p[0]) takes.push("long n_"+p[0])}
+        else {takes.push(gptype(k)+" v_"+p[0])}
+    }
+    var params={}
+    for p in f[3] {params["$"+p[0]]=1}
+    var body=cn_strip_marker(f[5]) var text=gpstatement(body) var locals=[]
+    for v in GP_VARS.keys() {if params[v]==null {locals.push(gptype(GP_VARS[v])+" v_"+v.substring(1,len(v))+"=0;")}}
+    GP_OUT.push(gptype(gives)+" f_"+name+"("+takes.join(",")+"){"+locals.join("")+text+"*bad=1;return 0;}\n")
+    GP_VARS=keep[0] GP_GIVES=keep[1]
+    GP_TEXT[name]=gives GP_DOING[name]=null
+}
+func gpstatement(s) {
+    var t=s[0] var line=s[1]
+    if t=="Block" or t=="Multi" {
+        var all=[]
+        for item in s[2] {all.push(gpstatement(item))}
+        return "{"+all.join("")+"}"
+    }
+    if t=="Expr" {
+        var e=s[2]
+        if e[0]=="Assign" or e[0]=="PostOp" or e[0]=="PreOp" {return gpassign(e)+";"}
+        return "(void)"+gpexpr(e)[0]+";"
+    }
+    if t=="ConstDecl" {return gpassign(["Assign",line,["Var",line,s[2]],s[3]])+";"}
+    if t=="Return" {
+        if s[2]==null {gpfail(line,"a result is missing")}
+        return "return "+gpas(s[2],GP_GIVES)+";"
+    }
+    if t=="IfChain" {
+        var text="" var first=True
+        for br in s[2] {
+            if br[0]==null {text=text+"else "+gpblock(br[1])}
+            else {text=text+(first?"":"else ")+"if("+gpcond(br[0])+")"+gpblock(br[1])}
+            first=False
+        }
+        return text
+    }
+    if t=="While" {return "while("+gpcond(s[2])+")"+gpblock(s[3])}
+    if t=="DoWhile" {return "do "+gpblock(s[2])+"while("+gpcond(s[3])+");"}
+    if t=="CFor" {
+        var a=s[2]==null?"":gpassign(s[2])
+        var body=null
+        var b=s[3]==null?"":gpcond(s[3])
+        body=gpblock(s[5])
+        return a+";for(;"+b+";"+(s[4]==null?"":gpassign(s[4]))+")"+body
+    }
+    if t=="Break" {return "break;"}
+    if t=="Continue" {return "continue;"}
+    gpfail(line,t+" cannot run on a graphics card")
+}
+func gpblock(s) {return "{"+gpstatement(s)+"}"}
+func gpassign(e) {
+    var line=e[1] var to=e[2] var v=e[3]
+    if e[0]!="Assign" {
+        if e[0]!="PostOp" and e[0]!="PreOp" {gpfail(line,"only assignments fit here")}
+        to=e[3] v=["Binary",line,e[2]=="++" or e[2]=="INC"?"+":"-",to,["Int",line,1]]
+    }
+    if to[0]!="Var" {gpfail(line,"a function for the graphics card gives its result back and cannot change lists or objects")}
+    var name=to[2] var declared=tdeclared(v)
+    if declared=="F" or declared=="I" {
+        var k=declared=="F"?"D":"N"
+        if GP_VARS["$"+name]!=null and GP_VARS["$"+name]!=k {gpfail(line,name+" is declared with two types")}
+        GP_VARS["$"+name]=k
+        v=v[3][0]
+    } elif declared!=null {gpfail(line,"lists cannot be made on the graphics card")}
+    if GP_VARS["$"+name]==null {
+        if GP_FUNCS[name]!=null {gpfail(line,"cannot assign to "+name)}
+        GP_VARS["$"+name]=gpexpr(v)[1]=="D"?"D":"N"
+    }
+    if GP_VARS["$"+name]=="L" or GP_VARS["$"+name]=="J" {gpfail(line,"cannot assign to the list "+name)}
+    return "v_"+name+"="+gpas(v,GP_VARS["$"+name])
+}
+func gpcond(e) {
+    var got=gpexpr(e)
+    if got[1]=="C" {return got[0]}
+    return "("+got[0]+"!=0)"
+}
+func gpas(e,kind) {
+    var got=gpexpr(e)
+    if got[1]==kind {return got[0]}
+    if kind=="D" and got[1]=="N" {return "(real)"+got[0]}
+    if got[1]=="C" {gpfail(e[1],"a truth value is used as a number")}
+    gpfail(e[1],"a float is used where an int is needed; use floor_int or int")
+}
+// Text and kind: N long, D real, C truth.
+func gpexpr(e) {
+    var t=e[0] var line=e[1]
+    if t=="Int" {
+        if e[2]< -9223372036854775807 {return ["(-9223372036854775807L-1L)","N"]}
+        return ["("+str(e[2])+"L)","N"]
+    }
+    if t=="Number" {
+        if cn_whole(e[2]) {return ["("+str(floor_int(e[2]))+"L)","N"]}
+        return ["((real)"+gpnumber(e[2])+")","D"]
+    }
+    if t=="Bool" {return [e[2]?"1":"0","C"]}
+    if t=="Var" {
+        var k=GP_VARS["$"+e[2]]
+        if k==null {gpfail(line,e[2]+" is not known to the graphics card; pass it as a value")}
+        if k=="L" or k=="J" {gpfail(line,"the list "+e[2]+" can only be read by index")}
+        return ["v_"+e[2],k]
+    }
+    if t=="Unary" {
+        if e[2]=="-" {
+            var v=gpexpr(e[3])
+            if v[1]=="N" {return ["(long)(0UL-(ulong)"+v[0]+")","N"]}
+            if v[1]=="D" {return ["(-"+v[0]+")","D"]}
+        }
+        if e[2]=="not" or e[2]=="!" {return ["(!"+gpcond(e[3])+")","C"]}
+        if e[2]=="+" {return gpexpr(e[3])}
+        gpfail(line,"operator "+e[2]+" cannot be used here")
+    }
+    if t=="Ternary" {
+        var a=gpexpr(e[3]) var b=gpexpr(e[4]) var k=a[1]
+        if a[1]!=b[1] {if a[1]=="C" or b[1]=="C" {gpfail(line,"both results of ?: must be numbers")} k="D"}
+        return ["("+gpcond(e[2])+"?"+(k=="C"?a[0]:gpas(e[3],k))+":"+(k=="C"?b[0]:gpas(e[4],k))+")",k]
+    }
+    if t=="Index" {
+        if e[2][0]!="Var" or GP_VARS["$"+e[2][2]]!="L" and GP_VARS["$"+e[2][2]]!="J" {gpfail(line,"only the lists passed to the function can be read")}
+        var list=e[2][2]
+        return ["v_"+list+"[dg_at(bad,"+gpas(e[3],"N")+",n_"+list+")]",GP_VARS["$"+list]=="L"?"D":"N"]
+    }
+    if t=="Binary" {return gpbinary(e)}
+    if t=="Call" {return gpcall(e)}
+    gpfail(line,t+" cannot run on a graphics card")
+}
+func gpnumber(v) {
+    var text=str(v)
+    if not text.contains(".") and not text.contains("e") {text=text+".0"}
+    return "("+text+")"
+}
+func gpbinary(e) {
+    var op=e[2] var line=e[1]
+    if op=="and" or op=="or" {return ["("+gpcond(e[3])+(op=="and"?"&&":"||")+gpcond(e[4])+")","C"]}
+    var a=gpexpr(e[3]) var b=gpexpr(e[4])
+    if a[1]=="C" or b[1]=="C" {gpfail(line,"truth values cannot be used with "+op)}
+    var both=a[1]=="N" and b[1]=="N"
+    if ["<",">","<=",">=","==","!="].contains(op) {
+        if both {return ["("+a[0]+op+b[0]+")","C"]}
+        return ["("+gpas(e[3],"D")+op+gpas(e[4],"D")+")","C"]
+    }
+    if op=="/" {return ["dg_quot(bad,"+gpas(e[3],"D")+","+gpas(e[4],"D")+")","D"]}
+    if op=="%" {
+        if both {return ["dg_rem(bad,"+a[0]+","+b[0]+")","N"]}
+        return ["fmod("+gpas(e[3],"D")+","+gpas(e[4],"D")+")","D"]
+    }
+    if op=="+" or op=="-" or op=="*" {
+        if both {return ["(long)((ulong)"+a[0]+op+"(ulong)"+b[0]+")","N"]}
+        return ["("+gpas(e[3],"D")+op+gpas(e[4],"D")+")","D"]
+    }
+    if not both {gpfail(line,op+" needs whole numbers")}
+    if op=="<<" {return ["(long)((ulong)"+a[0]+"<<("+b[0]+"&63))","N"]}
+    if op==">>" {return ["("+a[0]+">>("+b[0]+"&63))","N"]}
+    if op=="&" or op=="|" or op=="^" {return ["("+a[0]+op+b[0]+")","N"]}
+    gpfail(line,"operator "+op+" cannot be used here")
+}
+func gpcall(e) {
+    var c=e[2] var args=e[3] var line=e[1] var n=len(args) var name=null
+    if c[0]=="GetAttr" and c[2][0]=="Var" and GP_ALIAS[c[2][2]]!=null {name="math."+c[3]}
+    elif c[0]=="Var" {name=c[2]}
+    else {gpfail(line,"only functions of the program and of math can be called")}
+    if name=="__float" {return [gpas(args[0],"D"),"D"]}
+    if name=="__int" {return [gpas(args[0],"N"),"N"]}
+    var f=GP_FUNCS[name]
+    if f!=null and f!=False {
+        if n!=len(f[3]) {gpfail(line,name+" needs "+str(len(f[3]))+" values")}
+        gpfunction(f)
+        var given=["bad"] var i=0
+        for a in args {
+            var k=gpkind(f[3][i][1])
+            if k=="L" or k=="J" {
+                if a[0]!="Var" or GP_VARS["$"+a[2]]!=k {gpfail(line,name+" needs one of the lists here")}
+                given.push("v_"+a[2]) given.push("n_"+a[2])
+            } else {given.push(gpas(a,k))}
+            i=i+1
+        }
+        return ["f_"+name+"("+given.join(",")+")",GP_TEXT[name]]
+    }
+    if name=="len" and n==1 and args[0][0]=="Var" and (GP_VARS["$"+args[0][2]]=="L" or GP_VARS["$"+args[0][2]]=="J") {return ["n_"+args[0][2],"N"]}
+    if name=="floor_int" and n==1 {
+        if sbinop(args[0],"/") {
+            var a=gpexpr(args[0][3]) var b=gpexpr(args[0][4])
+            if a[1]=="N" and b[1]=="N" {return ["dg_div(bad,"+a[0]+","+b[0]+")","N"]}
+        }
+        if gpexpr(args[0])[1]=="N" {return gpexpr(args[0])}
+        return ["dg_int(bad,floor("+gpas(args[0],"D")+"))","N"]
+    }
+    if name=="int" and n==1 {
+        if gpexpr(args[0])[1]=="N" {return gpexpr(args[0])}
+        return ["dg_int(bad,"+gpas(args[0],"D")+")","N"]
+    }
+    if name=="float" and n==1 {return [gpas(args[0],"D"),"D"]}
+    if (name=="abs" or name=="min" or name=="max") and n==(name=="abs"?1:2) {
+        var all=True
+        for a in args {if gpexpr(a)[1]!="N" {all=False}}
+        if name=="abs" {
+            if all {var v=gpexpr(args[0])[0] return ["("+v+"<0?-"+v+":"+v+")","N"]}
+            return ["fabs("+gpas(args[0],"D")+")","D"]
+        }
+        if all {return [name+"("+gpexpr(args[0])[0]+","+gpexpr(args[1])[0]+")","N"]}
+        return ["f"+name+"("+gpas(args[0],"D")+","+gpas(args[1],"D")+")","D"]
+    }
+    var plain={"sqrt":"sqrt","sin":"sin","cos":"cos","math.sqrt":"sqrt","math.sin":"sin","math.cos":"cos","math.tan":"tan","math.exp":"exp","math.log":"log",
+        "math.floor":"floor","math.ceil":"ceil","math.abs":"fabs","math.trunc":"trunc","math.atan":"atan","math.asin":"asin","math.acos":"acos",
+        "math.sinh":"sinh","math.cosh":"cosh","math.tanh":"tanh","math.log2":"log2","math.log10":"log10","math.cbrt":"cbrt"}
+    if plain[name]!=null and n==1 {return [plain[name]+"("+gpas(args[0],"D")+")","D"]}
+    var two={"pow":"pow","math.pow":"pow","math.atan2":"atan2","math.hypot":"hypot","math.min":"fmin","math.max":"fmax"}
+    if two[name]!=null and n==2 {return [two[name]+"("+gpas(args[0],"D")+","+gpas(args[1],"D")+")","D"]}
+    gpfail(line,name+" is not available on the graphics card")
+}

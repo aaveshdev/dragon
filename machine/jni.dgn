@@ -1,0 +1,87 @@
+// JNI's fixed vtable is accessed directly. Keep all conversions inside
+// the same GC and error boundary as the corresponding public C export.
+func jslot(env,i) {
+    if ptrBytes()==4 {return u32(u32(env)+4*i)}
+    return load(load(env)+8*i)
+}
+func jstringIn(env,s) {
+    if s==0 {return string("")}
+    // JNI returns jint: on ARM64 the upper half of x0 is undefined, so keep the low 32 bits only.
+    var n=cinvoke(jslot(env,164),env,s) & 4294967295
+    if n<0 or n>500000000 {fail("Java string too long")}
+    var dst=strbuf(3*n)
+    var p=cinvoke(jslot(env,165),env,s,0)
+    if p==0 {fail("GetStringChars failed")}
+    var i=0 var q=dst+8 var err=0
+    while i<n {
+        var c=octet(p+i*2)+octet(p+i*2+1)*256 i=i+1
+        if c==0 {err=1 break}
+        if c>=55296 and c<=56319 and i<n {
+            var next=octet(p+i*2)+octet(p+i*2+1)*256
+            if next>=56320 and next<=57343 {
+                c=65536+(c-55296)*1024+next-56320 i=i+1
+            }
+        }
+        if c>=55296 and c<=57343 {c=65533}
+        if c<128 {poke(q,c) q=q+1}
+        else {
+            if c>=65536 {poke(q,240+(c>>18)) q=q+1 poke(q,128+((c>>12) & 63)) q=q+1}
+            elif c>=2048 {poke(q,224+(c>>12)) q=q+1}
+            if c>=2048 {poke(q,128+((c>>6) & 63))} else {poke(q,192+(c>>6))}
+            poke(q+1,128+(c & 63)) q=q+2
+        }
+    }
+    cinvoke(jslot(env,166),env,s,p)
+    if err {fail("Embedded NUL in Java string")}
+    return dst
+}
+func jstringOut(env,p) {
+    if p==0 {p=""}
+    var size=C_strlen(p)
+    // Printable ASCII is identical in UTF-8 and JNI modified UTF-8. Most
+    // generated frame JSON qualifies; let the JVM decode it in bulk.
+    if C_strspn(p," !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")==size {
+        return cinvoke(jslot(env,167),env,p)
+    }
+    var start=alloc(size*2+4)
+    var q=start
+    while octet(p)!=0 {
+        var c=octet(p) p=p+1
+        if c>=128 {
+            if c<224 {c=c & 31} elif c<240 {c=c & 15} else {c=c & 7}
+            while not ascii(p) {c=c*64+(octet(p) & 63) p=p+1}
+            if c>1114111 or c>=55296 and c<=57343 {c=65533}
+        }
+        if c>=65536 {
+            c=c-65536 store32(q,55296+(c>>10)) q=q+2 c=56320+(c & 1023)
+        }
+        store32(q,c) q=q+2
+    }
+    return cinvoke(jslot(env,163),env,start,(q-start)/2)
+}
+func jlistIn(env,arr) {
+    if arr==0 {return list(0)}
+    var count=cinvoke(jslot(env,171),env,arr) & 4294967295
+    var dst=list(count) var i=0
+    while i<count {
+        var item=cinvoke(jslot(env,173),env,arr,i)
+        push(dst,jstringIn(env,item))
+        cinvoke(jslot(env,23),env,item) i=i+1
+    }
+    return dst
+}
+func jlistOut(env,l) {
+    var cls=cinvoke(jslot(env,6),env,"java/lang/String")
+    if cls==0 {return 0}
+    var count=length(l) var arr=cinvoke(jslot(env,172),env,count,cls,0)
+    if arr==0 {return 0}
+    var i=0
+    while i<count {
+        var item=jstringOut(env,cstr(iter(l,i)))
+        if item==0 {return 0}
+        cinvoke(jslot(env,174),env,arr,i,item)
+        cinvoke(jslot(env,23),env,item)
+        i=i+1
+    }
+    return arr
+}

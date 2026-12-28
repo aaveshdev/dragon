@@ -1,0 +1,23 @@
+// Integer arithmetic nested inside a floating expression must still wrap at
+// the signed 64-bit boundary. The outer operation being a double is not a
+// licence to compute the inner one in registers.
+var x = 9223372036854775807
+var i = 0
+while i < 1 { x = (x + 1) + 0.5  i = i + 1 }
+showln(x, typeof(x))
+var y = -9223372036854775808
+i = 0
+while i < 1 { y = (y - 1) - 0.5  i = i + 1 }
+showln(y, typeof(y))
+var z = 4611686018427387904
+i = 0
+while i < 1 { z = (z * 4) + 0.25  i = i + 1 }
+showln(z, typeof(z))
+var w = 9007199254740993
+i = 0
+while i < 2 { w = (w + 0) + 0.0  i = i + 1 }
+showln(w, typeof(w))
+var p = 3037000500
+i = 0
+while i < 1 { p = (p * p) + 0.5  i = i + 1 }
+showln(p, typeof(p))

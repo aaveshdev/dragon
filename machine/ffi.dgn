@@ -1,0 +1,301 @@
+// Foreign calls require a declared signature. The module handle registry
+// retains loaded images and signatures for the lifetime of this application.
+// The C library has a different file name on each system. The common Linux names
+// are accepted everywhere, so one program runs on all of them.
+func ffiSystemName(name) {
+    // Written this way so that no versioned library name ends up inside Android builds.
+    var core=C_strncmp(name,"libc.so",7)==0 and (octet(name+7)==0 or C_strcmp(name+7,".6")==0)
+    var math=C_strncmp(name,"libm.so",7)==0 and (octet(name+7)==0 or C_strcmp(name+7,".6")==0)
+    if not core and not math {return name}
+    if darwinTarget() {return "/usr/lib/libSystem.B.dylib"}
+    if nativeWindows() {return "msvcrt.dll"}
+    if androidTarget() {
+        if core {return "libc.so"}
+        return "libm.so"
+    }
+    return name
+}
+func m_ffi_loadlib(a,n) {
+    var path=param(a,n,0)
+    if kind(path)!=4 {return 0}
+    if W_images==0 {W_images=map()}
+    var old=lookup(W_images,path)
+    if old!=0 {return old}
+    var handle=C_dlopen(ffiSystemName(path+8),2)
+    if handle==0 {return 0}
+    var lib=map()
+    set(lib,string("path"),path) set(lib,string("ptr"),integer(handle))
+    set(lib,string("sigs"),map())
+    set(W_images,path,lib)
+    return lib
+}
+func nativeImage(lib) {
+    if kind(lib)!=6 or W_images==0 or lookup(W_images,lookup(lib,string("path")))!=lib {fail("invalid library")}
+    return un(lookup(lib,string("ptr")))
+}
+func nativeType(s) {
+    if kind(s)!=4 {fail("type name required")}
+    if equal(s,string("float")) or equal(s,string("f32")) {return 1}
+    if equal(s,string("double")) or equal(s,string("f64")) {return 2}
+    if equal(s,string("str")) or equal(s,string("string")) or equal(s,string("char*")) {return 3}
+    if equal(s,string("bool")) {return 4}
+    if equal(s,string("int")) or equal(s,string("i32")) {return 5}
+    if equal(s,string("u32")) {return 6}
+    if equal(s,string("i8")) or equal(s,string("char")) {return 11}
+    if equal(s,string("u8")) or equal(s,string("byte")) {return 12}
+    if equal(s,string("i16")) or equal(s,string("short")) {return 13}
+    if equal(s,string("u16")) {return 14}
+    if equal(s,string("void")) {return 7}
+    if equal(s,string("ptr")) or equal(s,string("pointer")) or equal(s,string("size_t")) or equal(s,string("void*")) {
+        if ptrBytes()==4 {return 10}
+        return 8
+    }
+    if equal(s,string("long")) or equal(s,string("i64")) or equal(s,string("u64")) {return 8}
+    // a name registered with struct.def: passed by value (parameters only)
+    if W_layouts!=0 and index(W_layouts,s)!=0 {return 9}
+    fail("unsupported foreign type")
+}
+// Structs passed by value. Slots of the call buffer: 0-7 integer registers, 8-15 float registers, 16 and up
+// the stack. A struct is placed by the platform's own rule, and the three counters travel packed in one
+// word: gi | fi<<8 | spill<<16.
+func structWord(bytes,at,limit) {
+    var w=0 var j=7
+    while j>=0 {
+        w=w<<8
+        if at+j<limit and at+j<length(bytes) {w=w | (un(iter(bytes,at+j)) & 255)}
+        j=j-1
+    }
+    return w
+}
+func structStack(buf,bytes,size,spill) {
+    var words=(size+7)>>3 var k=0
+    if spill+words>32 {fail("too many foreign arguments")}
+    while k<words {store(buf+(spill+k)*8,structWord(bytes,k*8,size)) k=k+1}
+    return spill+words
+}
+func structCopy(bytes,size) {
+    var p=alloc(size+8) var k=0
+    while k<size and k<length(bytes) {poke(p+k,un(iter(bytes,k)) & 255) k=k+1}
+    return p
+}
+func structArg(buf,v,name,idx,state) {
+    var info=index(W_layouts,name)
+    if info==0 or kind(v)!=6 or not equal(lookup(v,string("__struct_id__")),name) {fail("struct argument expected")}
+    var bytes=lookup(v,string("__bytes__"))
+    if kind(bytes)!=5 {fail("struct argument expected")}
+    var size=un(iter(info,1)) var abi=un(iter(info,2))
+    if length(bytes)!=size {fail("invalid struct storage")}
+    var gi=state & 255 var fi=(state>>8) & 255 var spill=state>>16
+    var words=(size+7)>>3 var k=0
+    if nativeWindows() {
+        if nativeRegisters()==8 {fail("struct arguments are not supported on Windows ARM64")}
+        // Windows x64: sizes 1, 2, 4 and 8 travel in the integer register; anything else as a pointer to a copy.
+        var bits=0
+        if size==1 or size==2 or size==4 or size==8 {bits=structWord(bytes,0,size)} else {bits=structCopy(bytes,size)}
+        if idx<4 {store(buf+(64+idx*8),bits) store(buf+idx*8,bits)}
+        else {
+            if spill>=32 {fail("too many foreign arguments")}
+            store(buf+spill*8,bits) spill=spill+1
+        }
+        return gi+(fi<<8)+(spill<<16)
+    }
+    if nativeRegisters()==8 {
+        // AAPCS64. A homogeneous float aggregate takes one vector register per element; other structs up to
+        // sixteen bytes take integer registers; larger ones are passed as a pointer to a copy.
+        var hfa=(abi>>2) & 15 var nf=(abi>>6) & 7
+        if hfa>0 and fi+nf<=16 {
+            while k<nf {store(buf+fi*8,structWord(bytes,k*hfa,k*hfa+hfa)) fi=fi+1 k=k+1}
+            return gi+(fi<<8)+(spill<<16)
+        }
+        if hfa==0 and size>16 {
+            var ptr=structCopy(bytes,size)
+            if gi<8 {store(buf+gi*8,ptr) gi=gi+1}
+            else {
+                if appleArm() or spill>=32 {fail("struct arguments that do not fit in registers are not supported on this target")}
+                store(buf+spill*8,ptr) spill=spill+1
+            }
+            return gi+(fi<<8)+(spill<<16)
+        }
+        if hfa==0 and gi+words<=8 {
+            while k<words {store(buf+gi*8,structWord(bytes,k*8,size)) gi=gi+1 k=k+1}
+            return gi+(fi<<8)+(spill<<16)
+        }
+        if appleArm() {fail("struct arguments that do not fit in registers are not supported on this target")}
+        if hfa>0 {fi=16} else {gi=8}
+        spill=structStack(buf,bytes,size,spill)
+        return gi+(fi<<8)+(spill<<16)
+    }
+    // System V x86-64 (Linux, Android, macOS): up to sixteen bytes travel in registers, each eight bytes in
+    // an integer or a vector register depending on what it holds; larger structs, or ones that no longer
+    // fit in the registers left, go on the stack.
+    if size<=16 {
+        var needInt=0 var needSse=0
+        while k<words {
+            var cls=abi & 1
+            if k==1 {cls=(abi>>1) & 1}
+            if cls!=0 {needSse=needSse+1} else {needInt=needInt+1}
+            k=k+1
+        }
+        if gi+needInt<=6 and fi+needSse<=16 {
+            k=0
+            while k<words {
+                var sse=abi & 1
+                if k==1 {sse=(abi>>1) & 1}
+                var w=structWord(bytes,k*8,size)
+                if sse!=0 {store(buf+fi*8,w) fi=fi+1} else {store(buf+gi*8,w) gi=gi+1}
+                k=k+1
+            }
+            return gi+(fi<<8)+(spill<<16)
+        }
+    }
+    spill=structStack(buf,bytes,size,spill)
+    return gi+(fi<<8)+(spill<<16)
+}
+func m_ffi_def(a,n) {
+    var lib=param(a,n,0) var sym=param(a,n,1)
+    var ret=nativeType(param(a,n,2)) var types=param(a,n,3)
+    if ret==9 {fail("struct return values are not supported")}
+    // A library that failed to load (null) or a symbol it lacks is ignored here
+    // and the call returns null later, so programs can probe for optional libraries such as audio
+    if kind(lib)!=6 {return 0}
+    if kind(sym)!=4 or kind(types)!=5 or length(types)>16 {fail("ffi.def expects a name and up to sixteen parameter types")}
+    var pc=C_dlsym(nativeImage(lib),sym+8)
+    if pc==0 {return 0}
+    var sig=list(length(types)+2)
+    push(sig,integer(pc)) push(sig,integer(ret))
+    var i=0
+    var stackBytes=0 var fp=0 var gp=0
+    while i<length(types) {
+        var t=nativeType(iter(types,i))
+        if t==7 {fail("void parameter")}
+        if t==9 {
+            // by-value struct: the signature keeps its name; the register choice is made per call
+            var sname=iter(types,i)
+            if appleArm() {
+                // Darwin packs stack arguments by alignment, so a struct that would spill is refused.
+                var sinfo=index(W_layouts,sname) var sabi=un(iter(sinfo,2)) var ssize=un(iter(sinfo,1))
+                if ((sabi>>2) & 15)!=0 {fp=fp+((sabi>>6) & 7)} elif ssize>16 {gp=gp+1} else {gp=gp+((ssize+7)>>3)}
+                if fp>8 or gp>8 {fail("struct arguments that do not fit in registers are not supported on this target")}
+            }
+            push(sig,sname) i=i+1 continue
+        }
+        if appleArm() {
+            // Darwin packs stack arguments to their natural alignment.
+            if t<=2 {fp=fp+1} else {gp=gp+1}
+            if t<=2 and fp>8 or t>2 and gp>8 {
+                if t==1 or t==5 or t==6 {stackBytes=(stackBytes+3) & -4}
+                elif t==13 or t==14 {stackBytes=(stackBytes+1) & -2}
+                elif t!=4 and t!=11 and t!=12 {stackBytes=(stackBytes+7) & -8}
+                var bytes0=8
+                if t==4 or t==11 or t==12 {bytes0=1} elif t==13 or t==14 {bytes0=2} elif t==1 or t==5 or t==6 {bytes0=4}
+                t=t+(stackBytes+1)*16
+                stackBytes=stackBytes+bytes0
+                if stackBytes>128 {fail("foreign argument stack exceeds capacity")}
+            }
+        }
+        push(sig,integer(t)) i=i+1
+    }
+    set(lookup(lib,string("sigs")),sym,sig)
+    return 0
+}
+func m_ffi_symbol_addr(a,n) {
+    if kind(param(a,n,0))!=6 {return 0}
+    return integer(C_dlsym(nativeImage(param(a,n,0)),cstr(param(a,n,1))))
+}
+func m_ffi_call(a,n) {
+    var lib=param(a,n,0) var sym=param(a,n,1)
+    if kind(lib)!=6 {return 0}
+    nativeImage(lib)
+    var sig=lookup(lookup(lib,string("sigs")),sym)
+    if sig==0 {return 0}
+    if kind(sig)!=5 or length(sig)!=n or n>18 {fail("foreign signature missing or argument count mismatch")}
+    var buf=alloc(272)
+    var gi=0 var fi=8 var spill=16 var i=0
+    while i<n-2 {
+        var dsc=iter(sig,i+2) var v=load(a+16+i*8)
+        if kind(dsc)==4 {
+            if ptrBytes()==4 {
+                var info=index(W_layouts,dsc)
+                if kind(v)!=6 or lookup(v,string("__struct_id__"))!=dsc and not equal(lookup(v,string("__struct_id__")),dsc) {fail("struct argument expected")}
+                var bytes=lookup(v,string("__bytes__")) var size=un(iter(info,1))
+                if kind(bytes)!=5 or length(bytes)!=size {fail("invalid struct storage")}
+                var words=(size+3)>>2
+                if un(iter(info,3))>=8 {gi=(gi+1) & -2}
+                if gi+words>32 {fail("too many ARM32 foreign argument words")}
+                var k=0
+                while k<words {
+                    store32(buf+gi*4,structWord(bytes,k*4,k*4+4))
+                    gi=gi+1 k=k+1
+                }
+                i=i+1 continue
+            }
+            var state=structArg(buf,v,dsc,i,gi+(fi<<8)+(spill<<16))
+            gi=state & 255 fi=(state>>8) & 255 spill=state>>16
+            i=i+1 continue
+        }
+        var desc=un(dsc) var ty=desc & 15
+        var bits=un(v) var slot=0
+        if ty==1 {bits=narrowFloat(dbl(v))}
+        elif ty==2 {bits=dbl(v)}
+        elif ty==3 {
+            if v!=0 and kind(v)!=4 {fail("expected string")}
+            if v!=0 {bits=take(v+8,C_strlen(v+8))+8}
+        }
+        elif ty==4 {bits=truth(v)}
+        elif (ty==8 or ty==10) and kind(v)==6 {
+            var p=lookup(v,string("ptr"))
+            if p==0 {p=lookup(v,string("__ptr__"))}
+            bits=un(p)
+        }
+        elif ty==11 or ty==12 {bits=bits & 255 if ty==11 and bits>=128 {bits=bits-256}}
+        elif ty==13 or ty==14 {bits=bits & 65535 if ty==13 and bits>=32768 {bits=bits-65536}}
+        if ptrBytes()==4 {
+            var words=1
+            if ty==2 or ty==8 {gi=(gi+1) & -2 words=2}
+            if gi+words>32 {fail("too many ARM32 foreign argument words")}
+            store32(buf+gi*4,bits)
+            if words==2 {store32(buf+(gi+1)*4,bits>>32)}
+            gi=gi+words i=i+1 continue
+        }
+        if desc>15 {
+            var addr=buf+128+(desc>>4)-1
+            if ty==4 or ty==11 or ty==12 {poke(addr,bits)}
+            elif ty==13 or ty==14 {poke(addr,bits & 255) poke(addr+1,(bits>>8) & 255)}
+            elif ty==1 or ty==5 or ty==6 {store32(addr,bits)}
+            else {store(addr,bits)}
+            i=i+1 continue
+        }
+        if nativeWindows() {
+            if i<4 {slot=i store(buf+64+i*8,bits)}
+            else {slot=spill spill=spill+1}
+        }
+        elif ty<=2 and fi<16 {slot=fi fi=fi+1}
+        elif ty>2 and gi<nativeRegisters() {slot=gi gi=gi+1}
+        else {slot=spill spill=spill+1}
+        if slot>=32 {fail("too many foreign arguments")}
+        store(buf+slot*8,bits) i=i+1
+    }
+    if W_printDirty!=0 {C_fflush(0) W_printDirty=0} // flush pending Dragon output before foreign code
+    nativeCall(un(iter(sig,0)),buf)
+    var result=load(buf+256) var rt=un(iter(sig,1))
+    if rt==1 {return number(widenFloat(u32(buf+264)))}
+    if rt==2 {return number(load(buf+264))}
+    if rt==3 {if ptrBytes()==4 {result=u32(buf+256)} if result==0 {return 0} return fromC(result)}
+    if rt==4 {return tf(result & 255)}
+    if rt==5 {return integer(signed32(buf+256))}
+    if rt==6 or rt==10 {return integer(u32(buf+256))}
+    if rt==7 {return 0}
+    if rt==11 or rt==12 {result=result & 255 if rt==11 and result>=128 {result=result-256}}
+    if rt==13 or rt==14 {result=result & 65535 if rt==13 and result>=32768 {result=result-65536}}
+    return integer(result)
+}
+func m_ffi_loadlib_call(a,n) {
+    if n<3 or kind(load(a))!=6 or kind(load(a+8))!=4 {return 0}
+    var pc=C_dlsym(nativeImage(load(a)),load(a+8)+8)
+    if pc==0 {return 0}
+    var s=""
+    if kind(load(a+16))==4 {s=load(a+16)+8}
+    var out=cinvoke(pc,s)
+    if out==0 {return 0}
+    return fromC(out)
+}

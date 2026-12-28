@@ -1,0 +1,658 @@
+import "file"
+import "os"
+import "json"
+// Apps (flattening, rewriting and package lookup).
+// An app is flattened into ONE program: framework modules and `package:` imports are inlined, named imports get a
+// prefix (m3__name) and `alias.name` becomes a plain variable.  Then the program is compiled in app mode.
+
+var CA_PARTS = ""          // directory holding framework/, packages/, app_header.h
+var CA_USED = {}
+var CA_PACKAGES = {}       // name -> [root, manifest map]
+var CA_LOADED = {}         // key -> [prefix or null, exports map]
+var CA_BUILTIN_SEEN = {}
+var CA_COUNTER = 0
+var CA_LOADING = []
+var CA_FW_NAMES = ["dragon/core", "dragon/runtime", "dragon/widgets", "dragon/material", "dragon/services", "dragon/extras", "dragon/ui"]
+var CA_VARS = {}
+var CA_ALIASES = {}
+var CA_ERRS = []
+
+// Paths
+func ca_join(a, b) {
+    if a == "" { return b }
+    if a.ends_with("/") { return a + b }
+    return a + "/" + b
+}
+
+func ca_parent(p) {
+    var k = len(p) - 1
+    while k >= 0 {
+        if p[k] == "/" { if k==0 {return "/"} return p.substring(0, k) }
+        k = k - 1
+    }
+    return ""
+}
+
+func ca_base(p) {
+    var k = len(p) - 1
+    while k >= 0 {
+        if p[k] == "/" { return p.substring(k + 1, len(p)) }
+        k = k - 1
+    }
+    return p
+}
+
+func ca_stem(p) {
+    var b = ca_base(p)
+    var k = len(b) - 1
+    while k > 0 {
+        if b[k] == "." { return b.substring(0, k) }
+        k = k - 1
+    }
+    return b
+}
+
+// absolute path with "." and ".." resolved (symlinks are not followed)
+var CA_REAL_CACHE = {}
+
+// canonical path: symlinks resolved like Path::canonicalize when the path exists, else the textual normalisation
+func ca_norm(p) {
+    var tn = ca_textnorm(p)
+    var hit = CA_REAL_CACHE["r:" + tn]
+    if hit != null { return hit }
+    var result = tn
+    var canon = os.realpath(p)
+    if canon != null {result = canon}
+    CA_REAL_CACHE["r:" + tn] = result
+    return result
+}
+
+func ca_textnorm(p) {
+    var full = p
+    if not full.starts_with("/") { full = ca_join(os.cwd(), p) }
+    var out = []
+    for part in full.split("/") {
+        if part == "" or part == "." { continue }
+        if part == ".." {
+            if len(out) > 0 { out.pop() }
+            continue
+        }
+        out.push(part)
+    }
+    return "/" + out.join("/")
+}
+
+func ca_is_file(p) { return file.exists(p) and not file.is_dir(p) }
+
+func ca_sorted_dirs(dir) {
+    var names = []
+    if not file.is_dir(dir) { return names }
+    var all = os.listdir(dir)
+    all.sort()
+    for n in all {
+        var full = ca_join(dir, n)
+        if file.is_dir(full) { names.push(full) }
+    }
+    return names
+}
+
+// Packages
+func ca_read_package(dir, hint) {
+    var txt = file.read_all(ca_join(dir, "package.json"))
+    if txt == null { return null }
+    var man = null
+    try { man = json.decode(txt) } catch (je) { return null }
+    if typeof(man) != "map" { return null }
+    var name = hint
+    if name == null {
+        name = man.get("name")
+        if typeof(name) != "string" { name = ca_base(dir) }
+    }
+    return [name, [dir, man]]
+}
+
+func ca_add_pkg(dir, hint) {
+    var pk = ca_read_package(dir, hint)
+    if pk == null { return null }
+    if CA_PACKAGES[pk[0]] == null { CA_PACKAGES[pk[0]] = pk[1] }
+    return null
+}
+
+// Folder that holds downloaded packages: DRAGON_CACHE, else ~/.dragon
+func pk_cache_root() {
+    var dir = os.getenv("DRAGON_CACHE")
+    if dir != null and dir != "" { return dir }
+    var home = os.getenv("HOME")
+    if home == null or home == "" { home = os.getenv("USERPROFILE") }
+    if home == null or home == "" { raise "set DRAGON_CACHE: there is no home folder" }
+    return ca_join(home, ".dragon")
+}
+
+// Registry packages pinned by dragon.lock (written by `dragon install`).
+func ca_add_locked(app_dir) {
+    var txt = file.read_all(ca_join(app_dir, "dragon.lock"))
+    if txt == null { return null }
+    var lock = null
+    try { lock = json.decode(txt) } catch (je) { raise "dragon.lock is not valid JSON" }
+    var packages = lock.get("packages", {})
+    for name in packages.keys() {
+        var commit = packages[name].get("commit", "")
+        for ch in (name + commit).split("") {
+            if not "abcdefghijklmnopqrstuvwxyz0123456789_".contains(ch) { raise "dragon.lock has an invalid entry for " + name }
+        }
+        var base = ca_join(ca_join(pk_cache_root(), "packages"), name)
+        var root = ca_join(ca_join(ca_join(base, commit), "packages"), name)
+        if len(commit) != 40 or not file.exists(ca_join(base, commit + ".ok")) or not file.is_dir(root) {
+            if CA_PACKAGES[name] == null { raise "package '" + name + "' is in dragon.lock but not installed: run `dragon install`" }
+            continue
+        }
+        ca_add_pkg(root, name)
+    }
+    return null
+}
+
+func ca_package_roots(app_dir) {
+    CA_PACKAGES = {}
+    CA_USED = {}
+    for d in ca_sorted_dirs(ca_join(app_dir, "packages")) { ca_add_pkg(d, null) }
+    var txt = file.read_all(ca_join(app_dir, "package.json"))
+    if txt != null {
+        var man = null
+        try { man = json.decode(txt) } catch (je) { man = null }
+        if typeof(man) == "map" {
+            var deps = man.get("dependencies")
+            if typeof(deps) == "map" {
+                for dn in deps.keys() {
+                    var spec = deps.get(dn)
+                    var pth = null
+                    if typeof(spec) == "string" {
+                        if spec.starts_with("path:") { pth = spec.substring(5, len(spec)) }
+                    } elif typeof(spec) == "map" {
+                        pth = spec.get("path")
+                    }
+                    if typeof(pth) == "string" { ca_add_pkg(ca_join(app_dir, pth), dn) }
+                }
+            }
+        }
+    }
+    ca_add_locked(app_dir)
+    var envp = os.getenv("DRAGON_PACKAGES")
+    if envp != null and envp != "" {
+        for base in envp.split(":") {
+            if base != "" {
+                for d2 in ca_sorted_dirs(base) { ca_add_pkg(d2, null) }
+            }
+        }
+    }
+    var emb = ca_join(CA_PARTS, "packages")
+    for d3 in ca_sorted_dirs(emb) { ca_add_pkg(d3, null) }
+}
+
+func ca_pkg_main(pkg) {
+    var man = pkg[1]
+    var m = man.get("main")
+    if typeof(m) != "string" { m = "lib/" + ca_base(pkg[0]) + ".dgn" }
+    return m
+}
+
+// returns the file path, or throws a message
+func ca_resolve_package(spec) {
+    var rest = spec.substring(8, len(spec))
+    var name = rest
+    var sub = null
+    var sl = rest.find("/")
+    if sl >= 0 {
+        name = rest.substring(0, sl)
+        sub = rest.substring(sl + 1, len(rest))
+    }
+    var pkg = CA_PACKAGES[name]
+    CA_USED[name] = True
+    if pkg == null {
+        var known = CA_PACKAGES.keys()
+        known.sort()
+        var ktext = "none"
+        if len(known) > 0 { ktext = known.join(", ") }
+        raise "package '" + name + "' not found (known packages: " + ktext + "). Put it in packages/" + name + " or list it under \"dependencies\" in package.json."
+    }
+    var root = pkg[0]
+    if sub == null {
+        var mf = "lib/" + name + ".dgn"
+        var mm = pkg[1].get("main")
+        if typeof(mm) == "string" { mf = mm }
+        var f = ca_join(root, mf)
+        if ca_is_file(f) { return f }
+        raise "package '" + name + "' has no main file " + f
+    }
+    var lib = ca_join(root, "lib")
+    var c1 = ca_join(lib, sub + ".dgn")
+    if ca_is_file(c1) { return c1 }
+    var c2 = ca_join(ca_join(lib, sub), "index.dgn")
+    if ca_is_file(c2) { return c2 }
+    raise "package '" + name + "' has no module '" + sub + "'"
+}
+
+func ca_app_root_of(entry) {
+    var start = ca_norm(ca_parent(entry))
+    var cur = start
+    while True {
+        if ca_is_file(ca_join(cur, "package.json")) { return cur }
+        if cur == "/" or cur == "" { break }
+        cur = ca_parent(cur)
+        if cur == "" { cur = "/" }
+    }
+    if ca_base(start) == "lib" { return ca_parent(start) }
+    return start
+}
+
+// Module names
+func ca_module_candidates(base_dir, module) {
+    var stem = ca_base(module)
+    return [
+        ca_join(base_dir, module + ".dgn"),
+        ca_join(ca_join(base_dir, module), stem + ".dgn"),
+        ca_join(ca_join(base_dir, module), "index.dgn"),
+        ca_join(ca_join(base_dir, "dgn_modules"), module + ".dgn")
+    ]
+}
+
+func ca_default_bind(module) {
+    var m = module
+    if m.starts_with("package:") { m = m.substring(8, len(m)) }
+    return ca_stem(m)
+}
+
+func ca_top_visit(s, out) {
+    var t = s[0]
+    if t == "FuncDef" or t == "ClassDef" or t == "ConstDecl" { out["n:" + s[2]] = 1 }
+    elif t == "Block" or t == "Multi" { for x in s[2] { ca_top_visit(x, out) } }
+    elif t == "Expr" {
+        var e = s[2]
+        if e[0] == "Assign" and e[2][0] == "Var" { out["n:" + e[2][2]] = 1 }
+    }
+}
+
+// sorted unique top-level names of the statements
+func ca_top_level_names(stmts) {
+    var seen = {}
+    for s in stmts { ca_top_visit(s, seen) }
+    var names = []
+    for k in seen.keys() { names.push(k.substring(2, len(k))) }
+    names.sort()
+    return names
+}
+
+// Rewriting
+func ca_nm(n) {
+    var r = CA_VARS[n]
+    if r != null { return r }
+    return n
+}
+
+func ca_rw_list(v) { for x in v { ca_rw(x) } }
+
+func ca_rw_params(ps) {
+    for p in ps {
+        p[0] = ca_nm(p[0])
+        if p[1] != null { p[1] = ca_type(p[1]) }
+    }
+}
+// Class names inside a type follow the renaming of the classes themselves.
+func ca_type(t) {
+    if t.starts_with("list[") { return "list[" + ca_type(t.substring(5, len(t) - 1)) + "]" }
+    var dot = t.find(".")
+    if dot < 0 { return ca_nm(t) }
+    var bound = CA_ALIASES[t.substring(0, dot)]
+    var name = t.substring(dot + 1, len(t))
+    if bound == null or bound[1]["n:" + name] == null {
+        CA_ERRS.push("unknown type '" + t + "'")
+        return t
+    }
+    return bound[0] + name
+}
+
+func ca_rw_opt(x) { if x != null { ca_rw(x) } }
+
+func ca_rw(e) {
+    var tag = e[0]
+    if tag == "GetAttr" {
+        var obj = e[2]
+        if obj[0] == "Var" {
+            var b = CA_ALIASES[obj[2]]
+            if b != null {
+                if b[1]["n:" + e[3]] != null {
+                    var nv = b[0] + e[3]
+                    e[0] = "Var"
+                    e[2] = nv
+                    while len(e) > 3 { e.pop() }
+                    return null
+                }
+                CA_ERRS.push("module '" + obj[2] + "' has no public name '" + e[3] + "' at line " + str(e[1]))
+                return null
+            }
+        }
+        ca_rw(obj)
+        return null
+    }
+    if tag == "Var" { e[2] = ca_nm(e[2]) }
+    elif tag == "String" and e[2].starts_with("__dgn_ret:") {
+        e[2] = "__dgn_ret:" + ca_type(e[2].substring(10, len(e[2])))
+    }
+    elif tag == "Call" and e[2][0] == "Var" and e[2][2] == "__typed" {
+        ca_rw(e[3][0])
+        e[3][2][2] = ca_type(e[3][2][2])
+    }
+    elif tag == "Assign" and len(e) > 6 {
+        // A declared field keeps its name even when the module has a variable called the same.
+        ca_rw(e[3])
+        e[5] = ca_type(e[5])
+    }
+    elif tag == "List" { ca_rw_list(e[2]) }
+    elif tag == "Obj" { for kv in e[2] { ca_rw(kv[1]) } }
+    elif tag == "Unary" or tag == "PreOp" or tag == "PostOp" { ca_rw(e[3]) }
+    elif tag == "Await" { ca_rw(e[2]) }
+    elif tag == "Binary" { ca_rw(e[3]) ca_rw(e[4]) }
+    elif tag == "Assign" or tag == "Index" { ca_rw(e[2]) ca_rw(e[3]) }
+    elif tag == "Ternary" { ca_rw(e[2]) ca_rw(e[3]) ca_rw(e[4]) }
+    elif tag == "Call" or tag == "New" { ca_rw(e[2]) ca_rw_list(e[3]) }
+    elif tag == "OptionalGetAttr" { ca_rw(e[2]) }
+    elif tag == "FuncExpr" { ca_rw_params(e[2]) ca_rw(e[4]) }
+    elif tag == "Super" { ca_rw_list(e[3]) }
+    elif tag == "Block" or tag == "Multi" { ca_rw_list(e[2]) }
+    elif tag == "Expr" or tag == "Raise" { ca_rw(e[2]) }
+    elif tag == "Return" { ca_rw_opt(e[2]) }
+    elif tag == "IfChain" {
+        for br in e[2] {
+            ca_rw_opt(br[0])
+            ca_rw(br[1])
+        }
+    }
+    elif tag == "While" { ca_rw(e[2]) ca_rw(e[3]) }
+    elif tag == "DoWhile" { ca_rw(e[2]) ca_rw(e[3]) }
+    elif tag == "For" {
+        e[2] = ca_nm(e[2])
+        if e[3] != null { e[3] = ca_nm(e[3]) }
+        ca_rw(e[4])
+        ca_rw(e[5])
+    }
+    elif tag == "CFor" {
+        ca_rw_opt(e[2]) ca_rw_opt(e[3]) ca_rw_opt(e[4])
+        ca_rw(e[5])
+    }
+    elif tag == "Switch" {
+        ca_rw(e[2])
+        for c in e[3] {
+            ca_rw(c[0])
+            ca_rw(c[1])
+        }
+        ca_rw_opt(e[4])
+    }
+    elif tag == "Try" {
+        ca_rw(e[2])
+        if e[3] != null { e[3] = ca_nm(e[3]) }
+        ca_rw_opt(e[4])
+        ca_rw_opt(e[5])
+    }
+    elif tag == "FuncDef" { ca_rw_params(e[3]) ca_rw(e[5]) }
+    elif tag == "ClassDef" {
+        var parent = e[3]
+        if parent != null {
+            var dot = parent.find(".")
+            if dot >= 0 {
+                var ma = parent.substring(0, dot)
+                var mn = parent.substring(dot + 1, len(parent))
+                var bd = CA_ALIASES[ma]
+                if bd != null {
+                    if bd[1]["n:" + mn] != null { e[3] = bd[0] + mn }
+                    else { CA_ERRS.push("module '" + ma + "' has no public name '" + mn + "'") }
+                }
+            } else {
+                e[3] = ca_nm(parent)
+            }
+        }
+        ca_rw(e[4])
+    }
+    elif tag == "Augment" {
+        e[2] = ca_nm(e[2])
+        ca_rw_list(e[3])
+    }
+    elif tag == "ConstDecl" { ca_rw(e[3]) }
+}
+
+func ca_rw_decls(v) {
+    for s in v {
+        var t = s[0]
+        if t == "FuncDef" or t == "ClassDef" or t == "ConstDecl" { s[2] = ca_nm(s[2]) }
+        elif t == "Block" or t == "Multi" { ca_rw_decls(s[2]) }
+    }
+}
+
+func ca_rewrite_file(stmts, vars, aliases) {
+    CA_VARS = vars
+    CA_ALIASES = aliases
+    CA_ERRS = []
+    ca_rw_decls(stmts)
+    ca_rw_list(stmts)
+    if len(CA_ERRS) > 0 { raise CA_ERRS.join("\n") }
+    return null
+}
+
+// Flattening
+// out: list of [own(bool), stmt]; returns the merged statements
+func ca_finish_module(out, aliases, my_id, prefix, framework, label) {
+    if not framework {
+        var own = []
+        for o in out { if o[0] { own.push(o[1]) } }
+        var vars = {}
+        for n in ca_top_level_names(own) {
+            if prefix != null { vars[n] = prefix + n }
+            elif n.starts_with("_") { vars[n] = "__p" + str(my_id) + "_" + n }
+        }
+        try {
+            ca_rewrite_file(own, vars, aliases)
+        } catch (rwe) {
+            raise label + ": " + str(rwe)
+        }
+    }
+    var merged = []
+    for o2 in out { merged.push(o2[1]) }
+    return merged
+}
+
+func ca_fw_source(module) {
+    var fname = module.replace("/", "__") + ".dgn"
+    return file.read_all(ca_join(ca_join(CA_PARTS, "framework"), fname))
+}
+
+func ca_is_fw(module) {
+    for n in CA_FW_NAMES { if n == module { return True } }
+    return False
+}
+
+func ca_parse_source(src, what) {
+    var toks = lex(src)
+    dg_register(what, src, toks)
+    if toks[0][0] == "ERROR" { raise str(toks[0][1]) + " at line " + str(toks[0][2]) + ":" + str(toks[0][3]) }
+    return p_parse(toks)
+}
+
+// returns [stmts, exports-map] for an imported module
+func ca_flatten_module(ast, base_dir, label, prefix, framework) {
+    var stmts = ast
+    var own = []
+    if ast[0] == "Block" or ast[0] == "Multi" { own = ast[2] } else { own = [ast] }
+    var exports = {}
+    for nme in ca_top_level_names(own) {
+        if not nme.starts_with("_") { exports["n:" + nme] = 1 }
+    }
+    var flat = ca_flatten_app(ast, base_dir, label, prefix, framework)
+    return [flat, exports]
+}
+
+func ca_flatten_app(ast, base_dir, label, prefix, framework) {
+    var stmts = [ast]
+    if ast[0] == "Block" or ast[0] == "Multi" { stmts = ast[2] }
+    CA_COUNTER = CA_COUNTER + 1
+    var my_id = CA_COUNTER
+    var out = []
+    var aliases = {}
+    var star_names = {}
+    var any_star = False
+    for s in stmts {
+        if s[0] != "Import" {
+            out.push([True, s])
+            continue
+        }
+        var module = s[2]
+        var alias = s[3]
+        if g_is_builtin_module(module) {
+            var bkey = module + "|"
+            if alias != null { bkey = module + "|" + alias }
+            if CA_BUILTIN_SEEN[bkey] == null {
+                CA_BUILTIN_SEEN[bkey] = 1
+                out.push([False, s])
+            }
+            continue
+        }
+        var star = alias == "*"
+        var is_fw = ca_is_fw(module)
+        if is_fw and not star {
+            raise label + ": framework module \"" + module + "\" must be imported with `as *`"
+        }
+        var key = ""
+        var path = null
+        if is_fw {
+            key = "framework:" + module
+        } elif module.starts_with("package:") {
+            try { path = ca_resolve_package(module) } catch (pre) { raise label + ": " + str(pre) }
+            key = ca_norm(path)
+        } else {
+            var cands = ca_module_candidates(base_dir, module)
+            for c in cands {
+                if path == null and ca_is_file(c) { path = c }
+            }
+            if path == null {
+                raise label + ": can't find module '" + module + "' (looked for " + cands.join(", ") + ")"
+            }
+            key = ca_norm(path)
+        }
+        if CA_LOADING.contains(key) { raise label + ": cyclic import of '" + module + "'" }
+        var loaded = CA_LOADED[key]
+        if loaded != null {
+            if not is_fw {
+                if star and loaded[0] != null {
+                    raise label + ": module '" + module + "' is imported with `as *` here but with a name elsewhere; use one style for a module in native builds"
+                }
+                if not star and loaded[0] == null {
+                    raise label + ": module '" + module + "' is imported with a name here but with `as *` elsewhere; use one style for a module in native builds"
+                }
+            }
+        } else {
+            var mod_ast = null
+            var mod_dir = base_dir
+            var mod_label = ""
+            if is_fw {
+                var fsrc = ca_fw_source(module)
+                if fsrc == null { raise "framework module " + module + " not found in " + CA_PARTS + "/framework (set DRAGON_APP_PARTS)" }
+                mod_ast = ca_parse_source(fsrc, "framework module " + module)
+                mod_label = "framework module " + module
+            } else {
+                var msrc = file.read_all(path)
+                if msrc == null { raise path + ": cannot read" }
+                mod_ast = ca_parse_source(msrc, path)
+                mod_dir = ca_parent(path)
+                mod_label = path
+            }
+            var child_prefix = null
+            if not is_fw and not star { child_prefix = "m" + str(CA_COUNTER + 1) + "__" }
+            CA_LOADING.push(key)
+            var fr = ca_flatten_module(mod_ast, mod_dir, mod_label, child_prefix, is_fw)
+            CA_LOADING.pop()
+            loaded = [child_prefix, fr[1]]
+            CA_LOADED[key] = loaded
+            for st in fr[0] { out.push([False, st]) }
+        }
+        if star and not is_fw {
+            for xk in loaded[1].keys() {
+                var xn = xk.substring(2, len(xk))
+                var prev = star_names[xn]
+                if prev != null {
+                    raise label + ": '" + xn + "' is exported by both \"" + prev + "\" and \"" + module + "\"; import one of them with a name (import \"...\" as m) or rename it"
+                }
+                star_names[xn] = module
+                any_star = True
+            }
+        }
+        if not star and not is_fw {
+            var bind = ca_default_bind(module)
+            if alias != null { bind = alias }
+            var pfx = ""
+            if loaded[0] != null { pfx = loaded[0] }
+            aliases[bind] = [pfx, loaded[1]]
+        }
+    }
+    if not framework and any_star {
+        var own_stmts = []
+        for o in out { if o[0] { own_stmts.push(o[1]) } }
+        for tn in ca_top_level_names(own_stmts) {
+            var sm = star_names[tn]
+            if sm != null {
+                raise label + ": '" + tn + "' is defined here and also exported by \"" + sm + "\" (imported with `as *`); rename one or import the module with a name"
+            }
+        }
+    }
+    return ca_finish_module(out, aliases, my_id, prefix, framework, label)
+}
+
+// entry: path of the app's main file; returns the flattened program AST
+func ca_flatten_entry(ast, entry) {
+    CA_LOADED = {}
+    CA_BUILTIN_SEEN = {}
+    CA_COUNTER = 0
+    CA_LOADING = []
+    ca_package_roots(ca_app_root_of(entry))
+    var base_dir = ca_parent(entry)
+    var stmts = ca_flatten_app(ast, base_dir, entry, null, False)
+    return ["Block", ast[1], stmts]
+}
+
+
+// Quote one argument for a Windows command line so that the standard C runtime
+// (CommandLineToArgvW rules) parses it back to exactly the same text.
+// Backslashes are literal unless they precede a double quote; a quote is written
+// \" and the backslashes in front of it are doubled; backslashes at the very end
+// of a quoted argument are doubled so they do not escape the closing quote.
+func ca_rep(ch, n) {
+    var r = ""
+    var k = 0
+    while k < n { r = r + ch k = k + 1 }
+    return r
+}
+func ca_win_quote(s) {
+    var plain = len(s) > 0
+    var i = 0
+    while i < len(s) {
+        var c = s[i]
+        if c == " " or c == "\t" or c == "\n" or c == chr(11) or c == "\"" { plain = False break }
+        i = i + 1
+    }
+    if plain { return s }
+    var out = ["\""]
+    var slashes = 0
+    i = 0
+    while i < len(s) {
+        var c = s[i]
+        if c == "\\" { slashes = slashes + 1 }
+        elif c == "\"" {
+            out.push(ca_rep("\\", slashes * 2 + 1))
+            out.push("\"")
+            slashes = 0
+        } else {
+            if slashes > 0 { out.push(ca_rep("\\", slashes)) slashes = 0 }
+            out.push(c)
+        }
+        i = i + 1
+    }
+    if slashes > 0 { out.push(ca_rep("\\", slashes * 2)) }
+    out.push("\"")
+    return out.join("")
+}

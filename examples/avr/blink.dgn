@@ -1,0 +1,8 @@
+import "arduino"
+pin_mode(LED_BUILTIN,OUTPUT)
+while True {
+    digital_write(LED_BUILTIN,HIGH)
+    delay_ms(500)
+    digital_write(LED_BUILTIN,LOW)
+    delay_ms(500)
+}

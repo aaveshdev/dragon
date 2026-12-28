@@ -1,0 +1,35 @@
+// a break out of an inner for-in loop must not disturb the outer loop (the VM used to leave the inner iterator behind)
+func count_clean(rows) {
+    var clean = 0
+    for r in rows {
+        var ok = True
+        for v in r {
+            if v < 0 {
+                ok = False
+                break
+            }
+        }
+        if ok { clean = clean + 1 }
+    }
+    return clean
+}
+var total = 0
+for a in [1, 2, 3] {
+    for b in [1, 2, 3] {
+        if b == 2 { break }
+        total = total + 10 * a + b
+    }
+}
+showln(total)
+showln(count_clean([[1, 2], [3, -1, 4], [], [-5], [6]]))
+showln(count_clean([[0, 1], [0], [1]]))
+var found = []
+for x in [3, 5, 8, 9] {
+    for y in [2, 3, 4] {
+        if x % y == 0 {
+            found.push([x, y])
+            break
+        }
+    }
+}
+showln(len(found))

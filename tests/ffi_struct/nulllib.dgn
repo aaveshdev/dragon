@@ -1,0 +1,9 @@
+import "ffi"
+var l = ffi.loadlib("libs/no_such_audio-5.2.dll")
+showln(l)
+ffi.def(l, "al_install_audio", "bool", [])
+showln(ffi.call(l, "al_install_audio"))
+var c = ffi.loadlib("libc.so.6")
+ffi.def(c, "no_such_symbol_zz", "int", [])
+showln(ffi.call(c, "no_such_symbol_zz"))
+showln("ok")

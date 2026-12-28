@@ -1,0 +1,18 @@
+{
+  "name": "dragon_mysql",
+  "version": "0.1.0",
+  "description": "MySQL and MariaDB for Dragon, speaking the protocol directly: parameters, typed rows, transactions.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "main": "lib/dragon_mysql.dgn",
+  "dependencies": {
+    "dragon_wire": "^0.1.0"
+  }
+}

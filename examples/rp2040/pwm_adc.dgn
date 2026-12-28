@@ -1,0 +1,7 @@
+// Direct PWM and ADC; debugger-loaded RP2040 with clocks configured.
+if pwm_begin(2,16,4095) {
+ while True {
+  var sample=adc_read(26)
+  if sample>=0 { pwm_duty(2,sample) }
+ }
+}

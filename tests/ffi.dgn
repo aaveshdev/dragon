@@ -1,0 +1,11 @@
+import "ffi"
+var lib=ffi.loadlib("libm.so.6")
+ffi.def(lib,"pow","double",["double","double"])
+ffi.def(lib,"sqrtf","float",["float"])
+var crt=ffi.loadlib("libc.so.6")
+ffi.def(crt,"strlen","size_t",["string"])
+ffi.def(crt,"strchr","str",["str","int"])
+ffi.def(crt,"abs","int",["int"])
+showln(ffi.call(lib,"pow",2,8),ffi.call(lib,"sqrtf",12.25))
+showln(ffi.call(crt,"strlen","é🙂"),ffi.call(crt,"strchr","Dragon",97),ffi.call(crt,"abs",-42))
+try {ffi.call(crt,"abs")} catch (err) {showln(err)}

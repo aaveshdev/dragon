@@ -1,0 +1,8 @@
+import "avr/native"
+import "Motor.h"
+func setup() {
+ // A suitable external H-bridge and power supply are required.
+ Motor_begin(3,4,7)
+ Motor_speed(0)
+}
+func loop() {}

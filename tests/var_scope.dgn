@@ -1,0 +1,53 @@
+// `var` inside a function declares a local. A plain assignment still writes the global.
+var i = 7
+var total = 0
+var name = "program"
+
+func helper() {
+    var i = 100
+    return i
+}
+
+func in_blocks() {
+    var i = 0
+    var sum = 0
+    while i < 3 {
+        helper()
+        sum = sum + i
+        i = i + 1
+    }
+    if True { var name = "local" }
+    return sum
+}
+
+func loops() {
+    var n = 0
+    for name in ["a", "b"] { n = n + 1 }
+    for (var i = 0; i < 4; i = i + 1) { n = n + 1 }
+    try { raise "x" } catch (total) { n = n + 1 }
+    return n
+}
+
+func add(x) { total = total + x }
+
+func destructured() {
+    var [i, name] = [1, 2]
+    return i + name
+}
+
+func closures() {
+    var i = 1
+    var bump = func() { var i = 50 return i }
+    var keep = func() { i = i + 1 return i }
+    var a = bump()
+    var b = keep()
+    return [a, b, i]
+}
+
+showln(helper(), i)
+showln(in_blocks(), i, name)
+showln(loops(), i, name, total)
+add(5)
+showln(total)
+showln(destructured(), i, name)
+showln(closures(), i)

@@ -1,0 +1,9 @@
+// Arduino Mega 2560: extended GPIO and timer 5 PWM.
+import "arduino"
+pin_mode(42,OUTPUT)
+pin_mode(A15,INPUT_PULLUP)
+analog_write(46,128)
+while True {
+    digital_write(42,digital_read(A15)==LOW)
+    delay_ms(10)
+}

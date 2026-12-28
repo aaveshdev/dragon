@@ -1,0 +1,29 @@
+// An index part can be loop invariant and still raise. It must not be
+// evaluated before the loop has decided to reach the subscript.
+var a = [1.25, 2.25, 3.25, 4.25]
+var x = 0.5
+var i = 0
+var j = 0
+while i < 3 {
+    if x > 0.25 { break }
+    x = x + a[i + (1 % j)]
+    i = i + 1
+}
+showln(x, i)
+// The same subscript, now reached: the error must still happen.
+var s = 0.0
+var k = 0
+var msg = "none"
+try {
+    while k < 3 { s = s + a[k + (1 % j)]  k = k + 1 }
+} catch (e) { msg = "raised" }
+showln(s, k, msg)
+// Division by zero in an index part behaves the same way.
+var t = 0.5
+var m = 0
+while m < 3 {
+    if t > 0.25 { break }
+    t = t + a[m + 1 / j]
+    m = m + 1
+}
+showln(t, m)

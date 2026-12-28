@@ -1,0 +1,13 @@
+import math
+import os
+import path
+import json
+import base64
+showln(math.PI,math.hypot(3,4),math.sign(-8),math.range(5,0,-2))
+var xs=range(6)
+showln(xs.map(func(x,i){return x+i}).filter(func(x){return x%4==0}).reduce(func(x,y){return x+y},0))
+showln(path.join("foo","bar"),os.name(),os.arch())
+showln(json.encode(json.decode("{\"ok\":[1,2,9223372036854775807,-1.5e3,true,null,\"\\ud83d\\ude42\"]}")))
+showln(base64.decode(base64.encode("héllo")))
+showln(upper("ßƛɤꟓꟕ"),lower("İ"))
+showln(typeof(6/3),typeof(5/2),typeof(-9223372036854775808 / -1))

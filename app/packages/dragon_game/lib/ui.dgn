@@ -1,0 +1,293 @@
+// GameView: runs a dragon_game Game inside a Dragon UI app (Android, iOS, Windows, Linux, macOS).
+import "math"
+import "dragon/ui" as *
+import "package:dragon_game" as *
+
+// ---------------------------------------------------------------- drawing
+// Colours as the renderers read them, kept from one frame to the next. The maps are shared by many shapes and
+// must not be changed. They start again if a game animates through very many colours.
+GAME_PAINTS = {fills: {}, count: 0}
+func game_paint(color) {
+    p = GAME_PAINTS.fills.get(color)
+    if (p == null) {
+        if (GAME_PAINTS.count >= 2048) {
+            GAME_PAINTS.fills = {}
+            GAME_PAINTS.count = 0
+        }
+        p = {color: u_color(Color(color))}
+        GAME_PAINTS.fills[color] = p
+        GAME_PAINTS.count += 1
+    }
+    return p
+}
+
+class GameCanvas {
+    // Draw calls are recorded in order. Shapes and text become Drawing layers and g.image() becomes a Picture layer,
+    // stacked in the order the game drew them, so text can sit above images and the reverse.
+    func init(scale, ox, oy) {
+        this.s = scale
+        this.ox = ox
+        this.oy = oy
+        this.camX = 0
+        this.camY = 0
+        this.items = []
+        this.cur = []
+        this.custom = False
+    }
+    // shift everything drawn afterwards (scrolling worlds)
+    func camera(x, y) {
+        this.camX = x
+        this.camY = y
+    }
+    func px(x) { return this.ox + (x - this.camX) * this.s }
+    func py(y) { return this.oy + (y - this.camY) * this.s }
+    func fill(color) { return Paint(color: Color(color), style: "fill") }
+    func add(op) { this.custom = True this.cur.push(op) }
+    func flush() {
+        if (len(this.cur) > 0) {
+            this.items.push({ops: this.cur, custom: this.custom})
+            this.cur = []
+            this.custom = False
+        }
+    }
+    func clear(color, width, height) {
+        x = this.ox
+        y = this.oy
+        w = width * this.s
+        h = height * this.s
+        this.cur.push({op: "rect", x: x, y: y, w: w, h: h, paint: game_paint(color)})
+    }
+    func rect(x, y, w, h, color) {
+        x = this.px(x)
+        y = this.py(y)
+        w = w * this.s
+        h = h * this.s
+        this.cur.push({op: "rect", x: x, y: y, w: w, h: h, paint: game_paint(color)})
+    }
+    func rrect(x, y, w, h, radius, color) {
+        x = this.px(x)
+        y = this.py(y)
+        w = w * this.s
+        h = h * this.s
+        r = radius * this.s
+        this.cur.push({op: "rrect", x: x, y: y, w: w, h: h, r: r, paint: game_paint(color)})
+    }
+    func circle(x, y, r, color) {
+        this.cur.push({op: "circle", x: this.px(x), y: this.py(y), r: r * this.s, paint: game_paint(color)})
+    }
+    func ellipse(x, y, rx, ry, color) {
+        x = this.px(x - rx)
+        y = this.py(y - ry)
+        w = rx * 2 * this.s
+        h = ry * 2 * this.s
+        this.cur.push({op: "oval", x: x, y: y, w: w, h: h, paint: game_paint(color)})
+    }
+    func ring(x, y, r, width, color) {
+        p = {color: game_paint(color).color, style: "stroke", width: width * this.s}
+        this.cur.push({op: "circle", x: this.px(x), y: this.py(y), r: r * this.s, paint: p})
+    }
+    func line(x1, y1, x2, y2, width, color) {
+        p = {color: game_paint(color).color, style: "stroke", width: width * this.s, cap: "round"}
+        this.cur.push({op: "line", x1: this.px(x1), y1: this.py(y1), x2: this.px(x2), y2: this.py(y2), paint: p})
+    }
+    // closed filled shape from [[x, y], ...]
+    func polygon(points, color) {
+        cmds = []
+        i = 0
+        while (i < len(points)) {
+            p = points[i]
+            cmds.push([i == 0 ? "M" : "L", this.px(p[0]), this.py(p[1])])
+            i += 1
+        }
+        cmds.push(["Z"])
+        this.cur.push({op: "path", cmds: cmds, paint: game_paint(color)})
+    }
+    // align: "left" | "center" | "right" (relative to x); y is the top of the text
+    func text(str_, x, y, size, color, align = "left", bold = False) {
+        // the renderer aligns the text itself (centre / right), so any script (Latin, Cyrillic, Devanagari, Arabic ...) is placed exactly
+        tx = this.px(x)
+        ty = this.py(y)
+        f = {size: size * this.s, weight: bold ? Weight.w800 : Weight.w500, color: game_paint(color).color}
+        this.cur.push({op: "text", text: str_, x: tx, y: ty, style: f, align: align})
+    }
+    // a first-person 3D view of an exported mesh (assets/room.mesh); everything drawn afterwards sits on top of it
+    func scene3d(mesh, x, y, z, yaw, pitch, fov = 72, objects = null, far = 0, fog = 0) {
+        this.flush()
+        this.items.push({scene: {mesh: mesh, x: x, y: y, z: z, yaw: yaw, pitch: pitch, fov: fov, objects: objects, far: far, fog: fog}})
+    }
+    // a picture: a file name from the app's assets folder ("bird.png") or an image object, drawn in order with everything else
+    func image(img, x, y, w, h) {
+        if (typeof(img) == "string") { img = AssetImage(img) }
+        this.flush()
+        this.items.push({img: img, x: this.px(x), y: this.py(y), w: w * this.s, h: h * this.s})
+    }
+}
+
+// rough width of a text in the default font, per kind of character (good enough to centre and right-align)
+func text_width(str_, size, bold) {
+    narrow = "il.,:;'!|1 tfjI()"
+    caps = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0234567890MW"
+    total = 0.0
+    n = len(str_)
+    i = 0
+    while (i < n) {
+        ch = str_.substring(i, i + 1)
+        if (narrow.index_of(ch) >= 0) { total += 0.28 }
+        elif (caps.index_of(ch) >= 0) { total += 0.62 }
+        else { total += 0.52 }
+        i += 1
+    }
+    if (bold) { total = total * 1.08 }
+    return total * size
+}
+
+// one layer of recorded shapes and text
+class RecordedGameDrawing extends RenderWidget {
+    func init(ops, w, h) {
+        super.init()
+        this.ops = ops
+        this.w = w
+        this.h = h
+    }
+    func toNode(context) {
+        return {type: "canvas", width: this.w, height: this.h, ops: this.ops, child: null}
+    }
+}
+// layers holding a game's own painters go through Drawing; each keeps its own list
+func ops_layer(ops, w, h, custom = True) {
+    if (not custom) { return RecordedGameDrawing(ops, w, h) }
+    return Drawing(painter: func(cv, size) { for op in ops { if (typeof(op) == "function") { op(cv) } else { cv.ops.push(op) } } }, size: Size(width: w, height: h))
+}
+
+// one touch area of a multiTouch GameView (a function so each area keeps its own id and offset)
+func touch_area(g, id, aw, ah, offset, ox, oy, s) {
+    return Space(width: aw, height: ah, child: Touch(
+        framePaced: RT.platform == "android",
+        onTapDown: func(p) { g.pointer(id, "down", (p.dx + offset - ox) / s, (p.dy - oy) / s) },
+        onPanStart: func(p) { g.pointer(id, "move", (p.dx + offset - ox) / s, (p.dy - oy) / s) },
+        onPanUpdate: func(p) { g.pointer(id, "move", (p.dx + offset - ox) / s, (p.dy - oy) / s) },
+        onPanEnd: func() { g.pointer(id, "up", 0, 0) },
+        onTap: func() { g.pointer(id, "up", 0, 0) },
+        child: Box(color: Color(0x01000000), child: Space(width: aw, height: ah))))
+}
+
+// ---------------------------------------------------------------- the widget
+class GameLoop {
+    func init(state) {
+        this.state = state
+        this.last = 0
+        this.active = False
+    }
+    func tick(now) {
+        if (this.last == 0) { this.last = now }
+        dt = (now - this.last) / 1000.0
+        this.last = now
+        if (dt > 0.05) { dt = 0.05 }               // after a stall or a pause, do not jump
+        if (dt <= 0) { return }
+        this.state.advance(dt, now)
+    }
+}
+
+class GameView extends LiveView {
+    // multiTouch: the screen is split in two touch areas (left 45%, right 55%) that work at the same time, e.g. a move stick and a
+    // look area; they call game.pointer(1 or 2, "down" | "move" | "up", x, y)
+    func init(game, fit = True, multiTouch = False, key = null) {
+        super.init(key: key)
+        this.game = game
+        this.fit = fit
+        this.multiTouch = multiTouch
+    }
+    func createState() { return GameViewState() }
+}
+
+class GameViewState extends Live {
+    func onInit() {
+        this.game = this.widget.game
+        this.loop = GameLoop(this)
+        this.game.start()
+        RT.tickers.push(this.loop)
+    }
+    func onExit() {
+        me = this
+        RT.tickers = RT.tickers.filter(func(t) { return not same(t, me.loop) })
+    }
+    func advance(dt, now) {
+        g = this.game
+        g.step(dt)
+        g.fpsFrames += 1
+        if (now - g.fpsClock >= 1000) {
+            g.fps = g.fpsFrames
+            g.fpsFrames = 0
+            g.fpsClock = now
+        }
+    }
+    func build(ctx) {
+        g = this.game
+        w = RT.media.width
+        h = RT.media.height - RT.media.top - RT.media.bottom
+        g.screenInfo = str(floor_int(w)) + "x" + str(floor_int(h)) + " px ratio " + str(RT.media.pixelRatio)
+        s = w / g.width
+        if (RT.platform == "ios" or RT.platform == "android") { g.safeTop = RT.media.top / s }
+        ox = 0
+        oy = 0
+        if (this.widget.fit == "width") {
+            h = RT.media.height
+            // phones report the height without the system bars; the game draws behind them, so add them back
+            if (RT.platform == "android" or RT.platform == "ios") { h = h + RT.media.top + RT.media.bottom }
+            // fill the whole screen: the width stays g.width, the game's height grows or shrinks to match the screen
+            g.height = h / s
+        } else {
+            if (h / g.height < s) { s = h / g.height }
+            ox = (w - g.width * s) / 2
+            oy = (h - g.height * s) / 2
+        }
+        me = this
+        gc = GameCanvas(s, ox, oy)
+        gc.clear(g.background, g.width, g.height)
+        g.draw(gc)
+        gc.flush()
+        layers = []
+        for it in gc.items {
+            if (it.ops != null) {
+                layers.push(ops_layer(it.ops, w, h, it.custom))
+            } elif (it.scene != null) {
+                sc = it.scene
+                layers.push(Scene3DView(sc.mesh, w, h, x: sc.x, y: sc.y, z: sc.z, yaw: sc.yaw, pitch: sc.pitch, fov: sc.fov, background: g.background, objects: sc.objects, far: sc.far, fog: sc.fog))
+            } else {
+                layers.push(Pin(left: it.x, top: it.y, child: Space(width: it.w, height: it.h, child: Picture(image: it.img, width: it.w, height: it.h, fit: "fill"))))
+            }
+        }
+        g.multiTouch = this.widget.multiTouch ? 1 : 0
+        if (this.widget.multiTouch and RT.platform == "ios") {
+            // iOS: one touch layer over the whole game that reports every finger (UIKit), as "id,phase,x,y"
+            return Box(color: Color(g.edgeColor), alignment: Alignment.topLeft, child: Space(width: w, height: h, child: Touch(
+                onMulti: func(p) {
+                    parts = p.split(",")
+                    g.pointer(parts[0], parts[1], (float(parts[2]) - ox) / s, (float(parts[3]) - oy) / s)
+                },
+                child: Layers(fit: "expand", children: layers))))
+        }
+        if (this.widget.multiTouch) {
+            lw = floor_int(w * 0.45)
+            layers.push(Pin(left: 0, top: 0, child: touch_area(g, 1, lw, h, 0, ox, oy, s)))
+            layers.push(Pin(left: lw, top: 0, child: touch_area(g, 2, w - lw, h, lw, ox, oy, s)))
+            return Box(color: Color(g.edgeColor), alignment: Alignment.topLeft, child: Space(width: w, height: h, child: Layers(fit: "expand", children: layers)))
+        }
+        return Box(color: Color(g.edgeColor), alignment: Alignment.topLeft, child: Space(width: w, height: h, child: Touch(
+            framePaced: RT.platform == "android",
+            onTapDown: func(p) { g.tapDown((p.dx - ox) / s, (p.dy - oy) / s) },
+            onPanStart: func(p) { g.tapMove((p.dx - ox) / s, (p.dy - oy) / s) },
+            onPanUpdate: func(p) { g.tapMove((p.dx - ox) / s, (p.dy - oy) / s) },
+            onPanEnd: func() { g.tapUp() },
+            onTap: func() { g.tapUp() },
+            onKey: func(payload) {
+                parts = payload.split(",")
+                down = parts[len(parts) - 1] == "1"
+                name = parts[0]
+                if (len(parts) > 2) { name = "," }       // the comma key itself
+                g.keys[name] = down
+                g.key(name, down)
+            },
+            child: Layers(fit: "expand", children: layers))))
+    }
+}

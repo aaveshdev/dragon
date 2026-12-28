@@ -1,0 +1,1266 @@
+// What the runtime expects from an operating system, for programs that run
+// without one. The compiler turns a system call named C_name into c_name here
+// or into one of the short instruction sequences in boot.dgn.
+
+// Memory
+// A block is a 16-byte header (size with a used bit, size of the block before)
+// and the payload. Free blocks are linked in one list per power of two.
+func c_abort() {
+    c_puts("Dragon error: out of memory")
+    c_exit(1)
+}
+func metalLog(n) {
+    var i=0
+    if n>=4294967296 {n=n>>32 i=32}
+    if n>=65536 {n=n>>16 i=i+16}
+    if n>=256 {n=n>>8 i=i+8}
+    if n>=16 {n=n>>4 i=i+4}
+    if n>=4 {n=n>>2 i=i+2}
+    if n>=2 {i=i+1}
+    return i
+}
+// The loader's memory map says where the RAM ends. The first gigabyte is mapped.
+// Where the memory that holds the base address ends. The loader is either a
+// PVH one (QEMU -kernel) or a Multiboot 2 one (GRUB), each with its own list.
+func metalRam(base) {
+    var end=134217728
+    if W_info!=0 and u32(W_info)==0x336ec578 {
+        if u32(W_info+4)>=1 {
+            var p=load(W_info+40) var n=u32(W_info+48)
+            while n>0 {
+                if u32(p+16)==1 and load(p)<=base and load(p)+load(p+8)>base {end=load(p)+load(p+8)}
+                p=p+24 n=n-1
+            }
+        }
+    } elif W_info!=0 {
+        var at=W_info+8 var last=W_info+u32(W_info)
+        while at+8<=last and u32(at)!=0 {
+            if u32(at)==6 {
+                var e=at+16 var step=u32(at+8)
+                while e+step<=at+u32(at+4) {
+                    if u32(e+16)==1 and load(e)<=base and load(e)+load(e+8)>base {end=load(e)+load(e+8)}
+                    e=e+step
+                }
+            }
+            at=at+((u32(at+4)+7) & -8)
+        }
+        // modules and the list itself stay where the loader put them
+        end=metalBelow(end,base,W_info)
+        at=W_info+8
+        while at+8<=last and u32(at)!=0 {
+            if u32(at)==3 {end=metalBelow(end,base,u32(at+8))}
+            at=at+((u32(at+4)+7) & -8)
+        }
+    }
+    if end>4294901760 {end=4294901760}
+    return end & -16
+}
+func metalBelow(end,base,p) {
+    if p>base and p<end {return p}
+    return end
+}
+// Where free memory begins. A loader may put its modules right behind the image, and firmware may
+// keep pieces for itself, so this looks for the longest stretch above the base without any of them.
+func metalAbove(base) {
+    if W_info==0 or u32(W_info)==0x336ec578 {return base}
+    var best=base var most=metalRam(base)-base var last=W_info+u32(W_info) var at=W_info+8
+    if metalTaken(base)!=0 {most=0}
+    while at+8<=last and u32(at)!=0 {
+        var e=at+16 var step=u32(at+8)
+        while (u32(at)==3 and e==at+16) or (u32(at)==6 and e+step<=at+u32(at+4)) {
+            var from=0
+            if u32(at)==3 {from=u32(at+12)} elif u32(e+16)==1 {from=load(e)}
+            from=(from+4095) & -4096
+            if from>base and from<4294901760 and metalTaken(from)==0 {
+                var size=metalRam(from)-from
+                if size>most {best=from most=size}
+            }
+            if u32(at)==3 {break}
+            e=e+step
+        }
+        at=at+((u32(at+4)+7) & -8)
+    }
+    var after=(last+4095) & -4096
+    if after>base and metalTaken(after)==0 {if metalRam(after)-after>most {best=after}}
+    return best
+}
+// Whether an address is no free memory, or in use by a module or the list of the loader.
+func metalTaken(p) {
+    var at=W_info+8 var last=W_info+u32(W_info) var free0=0
+    if p>=W_info and p<last {return 1}
+    while at+8<=last and u32(at)!=0 {
+        if u32(at)==3 {if p>=u32(at+8) and p<u32(at+12) {return 1}}
+        if u32(at)==6 {
+            var e=at+16 var step=u32(at+8)
+            while e+step<=at+u32(at+4) {
+                if u32(e+16)==1 and load(e)<=p and load(e)+load(e+8)>p {free0=1}
+                e=e+step
+            }
+        }
+        at=at+((u32(at+4)+7) & -8)
+    }
+    return free0==0
+}
+// Everything a device can be reached at: the rest of the first 4 GiB, and
+// what lies above it up to 512 GiB without caching.
+func metalMap() {
+    var levels=load(C_cr3()) & -4096
+    var wide=metalWide()
+    var g=1
+    while g<4 {
+        var t=metalPage() var i=0
+        while i<512 {store(t+i*8,(g<<30)+(i<<21)+131) i=i+1}
+        store(levels+g*8,t+3) g=g+1
+    }
+    if wide==0 and metalRam(W_heapBase)<268435456 {return 0}
+    while g<512 {
+        if wide!=0 {store(levels+g*8,(g<<30)+155)}
+        else {
+            var t2=metalPage() var k=0
+            while k<512 {store(t2+k*8,(g<<30)+(k<<21)+155) k=k+1}
+            store(levels+g*8,t2+3)
+        }
+        g=g+1
+    }
+    C_setcr3(C_cr3())
+    return 0
+}
+func metalWide() {
+    var out=(W_heapBase+4095) & -4096
+    C_cpuid(0x80000000,0,out)
+    if u32(out)<0x80000001 {return 0}
+    C_cpuid(0x80000001,0,out)
+    return u32(out+12)>>26 & 1
+}
+// Whole pages from the start of free memory, before there is a heap.
+func metalPage() {
+    var p=(W_heapBase+4095) & -4096
+    W_heapBase=p+4096
+    C_memset(p,0,4096)
+    return p
+}
+func metalHeap() {
+    var base=(W_heapBase+15) & -16
+    var end=metalRam(base)
+    if end-base<1048576 {c_abort()}
+    C_memset(base,0,512)
+    W_bins=base
+    var first=base+512
+    store(end-16,1) store(end-8,end-16-first)
+    store(first+8,0)
+    W_heapSize=end-first
+    metalLink(first,end-16-first)
+}
+func metalLink(p,size) {
+    store(p,size) store(p+size+8,size)
+    var bin=W_bins+metalLog(size)*8
+    var next=load(bin)
+    store(p+16,next) store(p+24,0)
+    if next!=0 {store(next+24,p)}
+    store(bin,p)
+}
+func metalUnlink(p) {
+    var next=load(p+16) var prev=load(p+24)
+    if next!=0 {store(next+24,prev)}
+    if prev!=0 {store(prev+16,next)} else {store(W_bins+metalLog(load(p))*8,next)}
+}
+func c_malloc(n) {
+    if W_bins==0 {metalHeap()}
+    if n<0 {return 0}
+    var need=(n+31) & -16
+    if need<32 {need=32}
+    var i=metalLog(need)
+    var p=load(W_bins+i*8)
+    while p!=0 and load(p)<need {p=load(p+16)}
+    while p==0 {
+        i=i+1
+        if i>=64 {return 0}
+        p=load(W_bins+i*8)
+    }
+    metalUnlink(p)
+    var size=load(p)
+    if size-need>=32 {
+        store(p+need+8,need)
+        metalLink(p+need,size-need)
+        size=need
+    }
+    store(p,size+1)
+    store(p+size+8,size)
+    W_heapUsed=W_heapUsed+size
+    if W_heapUsed>W_heapPeak {W_heapPeak=W_heapUsed}
+    return p+16
+}
+func c_calloc(n,size) {
+    var total=n*size
+    var p=c_malloc(total)
+    if p!=0 {C_memset(p,0,total)}
+    return p
+}
+func c_free(p) {
+    if p==0 {return 0}
+    p=p-16
+    var size=load(p) & -2
+    W_heapUsed=W_heapUsed-size
+    var next=p+size
+    if (load(next) & 1)==0 {metalUnlink(next) size=size+load(next)}
+    var before=load(p+8)
+    if before!=0 and (load(p-before) & 1)==0 {
+        p=p-before
+        metalUnlink(p) size=size+before
+    }
+    metalLink(p,size)
+    return 0
+}
+func c_hw_free(p) {return c_free(p)}
+func c_realloc(p,n) {
+    if p==0 {return c_malloc(n)}
+    var have=(load(p-16) & -2)-16
+    if n<=have {return p}
+    var q=c_malloc(n)
+    if q==0 {return 0}
+    C_memcpy(q,p,have) c_free(p)
+    return q
+}
+func c_posix_memalign(out,align,n) {
+    var p=c_malloc(n+align+48)
+    if p==0 {return 12}
+    if (p & (align-1))!=0 {
+        // give the part in front of the aligned address back
+        var q=(p+32+align-1) & (0-align)
+        var front=q-p var size=load(p-16) & -2
+        store(q-16,size-front+1) store(q-8,front)
+        store(q-16+size-front+8,size-front)
+        store(p-16,front+1)
+        c_free(p)
+        p=q
+    }
+    store(out,p)
+    return 0
+}
+
+// Text
+func c_strchr(s,c) {
+    c=c & 255
+    while octet(s)!=c {
+        if octet(s)==0 {return 0}
+        s=s+1
+    }
+    return s
+}
+func c_strrchr(s,c) {
+    var found=0 c=c & 255
+    while True {
+        if octet(s)==c {found=s}
+        if octet(s)==0 {return found}
+        s=s+1
+    }
+    return found
+}
+func c_strstr(s,want) {
+    var n=C_strlen(want)
+    if n==0 {return s}
+    var first=octet(want)
+    while octet(s)!=0 {
+        if octet(s)==first and C_strncmp(s,want,n)==0 {return s}
+        s=s+1
+    }
+    return 0
+}
+func c_strcspn(s,set) {
+    var n=0
+    while octet(s+n)!=0 {
+        if c_strchr(set,octet(s+n))!=0 {return n}
+        n=n+1
+    }
+    return n
+}
+func c_strspn(s,set) {
+    var n=0
+    while octet(s+n)!=0 {
+        if c_strchr(set,octet(s+n))==0 {return n}
+        n=n+1
+    }
+    return n
+}
+func c_strdup(s) {
+    var n=C_strlen(s)+1 var p=c_malloc(n)
+    if p!=0 {C_memcpy(p,s,n)}
+    return p
+}
+func metalDigit(c) {
+    if c>=48 and c<=57 {return c-48}
+    if c>=97 and c<=122 {return c-87}
+    if c>=65 and c<=90 {return c-55}
+    return 99
+}
+func c___errno_location() {
+    if W_errno==0 {W_errno=c_calloc(1,16)}
+    return W_errno
+}
+func c_strtoll(s,end,base) {
+    var p=s var sign=1 var v=0 var any=0
+    while octet(p)==32 or octet(p)>=9 and octet(p)<=13 {p=p+1}
+    if octet(p)==45 {sign=-1 p=p+1} elif octet(p)==43 {p=p+1}
+    if (base==0 or base==16) and octet(p)==48 and (octet(p+1) | 32)==120 and metalDigit(octet(p+2))<16 {p=p+2 base=16}
+    if base==0 {base=10}
+    while metalDigit(octet(p))<base {
+        var digit=metalDigit(octet(p))
+        if any>=2 {any=2}
+        elif v<=(9223372036854775807-digit)/base {v=v*base+digit any=1}
+        else {
+            // the smallest number has no positive counterpart
+            any=2
+            if sign<0 and v<=9223372036854775807/base and v*base+digit==-9223372036854775807-1 {any=3}
+        }
+        p=p+1
+    }
+    if any==0 {p=s}
+    if end!=0 {store(end,p)}
+    if any==2 {store32(c___errno_location(),34)}
+    if any>=2 {
+        if sign<0 {return -9223372036854775807-1}
+        return 9223372036854775807
+    }
+    return v*sign
+}
+func c_atoll(s) {return c_strtoll(s,0,10)}
+
+// Printing
+// W_out is the buffer being filled, or 0 for the console.
+func metalPut(c) {
+    if W_out==0 {metalChar(c)}
+    elif W_outAt+1<W_outSize {poke(W_out+W_outAt,c)}
+    W_outAt=W_outAt+1
+}
+func metalText(s) {
+    while octet(s)!=0 {metalPut(octet(s)) s=s+1}
+}
+func metalStart(buf,size) {W_out=buf W_outSize=size W_outAt=0}
+func metalEnd() {
+    var n=W_outAt
+    if W_out!=0 and W_outSize>0 {
+        var last=n
+        if last>=W_outSize {last=W_outSize-1}
+        poke(W_out+last,0)
+    }
+    W_out=0
+    return n
+}
+func metalNumber(v,base,width,fill) {
+    var buf=scratchWords(8)
+    var p=buf+63 var minus=0
+    poke(p,0)
+    // the negative side holds one more value, so work there
+    if v<0 {minus=1} else {v=0-v}
+    while True {
+        var digit=0-v%base
+        if digit<10 {digit=digit+48} else {digit=digit+87}
+        p=p-1 poke(p,digit)
+        v=v/base
+        if v==0 {break}
+    }
+    width=width-(buf+63-p)-minus
+    if fill==48 and minus!=0 {metalPut(45) minus=0}
+    while width>0 {metalPut(fill) width=width-1}
+    if minus!=0 {metalPut(45)}
+    metalText(p)
+}
+// %s %d %lld %x %c %% with an optional width, which is what the runtime uses.
+func metalFormat(f,a,b,c) {
+    while octet(f)!=0 {
+        if octet(f)!=37 {metalPut(octet(f)) f=f+1 continue}
+        f=f+1
+        var fill=32 var width=0
+        if octet(f)==48 {fill=48 f=f+1}
+        while octet(f)>=48 and octet(f)<=57 {width=width*10+octet(f)-48 f=f+1}
+        var wide=0
+        while octet(f)==108 {wide=1 f=f+1}
+        var kind0=octet(f) f=f+1
+        if kind0==37 {metalPut(37) continue}
+        if kind0==115 {metalText(a)}
+        elif kind0==99 {metalPut(a & 255)}
+        elif kind0==100 {
+            if wide==0 {a=(a<<32)>>32}
+            metalNumber(a,10,width,fill)
+        } elif kind0==120 {metalNumber(a & 0xffffffff,16,width,fill)}
+        a=b b=c c=0
+    }
+}
+func c_snprintf(buf,size,f,a,b,c) {metalStart(buf,size) metalFormat(f,a,b,c) return metalEnd()}
+func c_printf(f,a,b,c) {metalStart(0,0) metalFormat(f,a,b,c) return metalEnd()}
+func c_dprintf(fd,f,a,b,c) {metalStart(0,0) metalFormat(f,a,b,c) return metalEnd()}
+func c_puts(s) {metalStart(0,0) metalText(s) metalPut(10) metalEnd() return 0}
+func c_putchar(c) {metalChar(c) return c}
+func c_write(fd,p,n) {
+    var i=0
+    while i<n {metalChar(octet(p+i)) i=i+1}
+    return n
+}
+func c_fflush(f) {return 0}
+
+// Numbers with a fraction
+// Large whole numbers as base 1000000000 digits, lowest first: count, digits.
+func bigSet(b,v) {
+    store(b,0)
+    while v>0 {
+        store(b+8+load(b)*8,v%1000000000)
+        store(b,load(b)+1) v=v/1000000000
+    }
+}
+func bigTimes(b,m) {
+    var c=C_bigmul(b+8,load(b),m)
+    while c!=0 {
+        store(b+8+load(b)*8,c%1000000000)
+        store(b,load(b)+1) c=c/1000000000
+    }
+}
+func bigAdd(b,v) {
+    var i=0
+    while v!=0 {
+        if i==load(b) {store(b+8+i*8,0) store(b,i+1)}
+        v=v+load(b+8+i*8)
+        store(b+8+i*8,v%1000000000)
+        v=v/1000000000 i=i+1
+    }
+}
+func bigPower(b,base,times) {
+    var most=60
+    if base==5 {most=25} elif base==10 {most=18}
+    while times>0 {
+        var n=most
+        if n>times {n=times}
+        times=times-n
+        var m=1
+        while n>0 {m=m*base n=n-1}
+        bigTimes(b,m)
+    }
+}
+func bigCopy(to,from) {C_memcpy(to,from,load(from)*8+8)}
+func bigOrder(a,b) {
+    var i=load(a)
+    if i!=load(b) {if i>load(b) {return 1} return -1}
+    while i>0 {
+        var x=load(a+i*8) var y=load(b+i*8)
+        if x!=y {if x>y {return 1} return -1}
+        i=i-1
+    }
+    return 0
+}
+func bigDigits(b,out) {
+    var i=load(b) var at=0
+    while i>0 {
+        var v=load(b+i*8) var unit=100000000
+        while unit>0 {
+            var digit=v/unit%10
+            if at>0 or digit!=0 {poke(out+at,digit+48) at=at+1}
+            unit=unit/10
+        }
+        i=i-1
+    }
+    return at
+}
+func bigSpace() {
+    if W_bigA==0 {
+        W_bigA=c_malloc(2048) W_bigB=c_malloc(2048) W_bigC=c_malloc(2048) W_digits=c_malloc(2048)
+        if W_digits==0 {c_abort()}
+    }
+}
+// Keep the first `keep` of the n digits, rounding to nearest and ties to even.
+// Returns 1 when the number grew by one digit.
+func metalRound(s,n,keep) {
+    if keep>=n {return 0}
+    if keep<0 {return 0}
+    var next=octet(s+keep) var up=0
+    if next>53 {up=1}
+    elif next==53 {
+        var i=keep+1
+        while i<n {if octet(s+i)!=48 {up=1 break} i=i+1}
+        if up==0 and keep>0 and (octet(s+keep-1) & 1)!=0 {up=1}
+    }
+    if up==0 {return 0}
+    var at=keep-1
+    while at>=0 {
+        if octet(s+at)<57 {poke(s+at,octet(s+at)+1) return 0}
+        poke(s+at,48) at=at-1
+    }
+    at=keep
+    while at>0 {poke(s+at,octet(s+at-1)) at=at-1}
+    poke(s,49)
+    return 1
+}
+// %g, %.Ng and %.Nf of the double whose bits are v. Every digit is exact.
+func c_format(buf,size,f,v) {
+    bigSpace()
+    metalStart(buf,size)
+    f=f+1
+    var prec=6
+    if octet(f)==46 {
+        prec=0 f=f+1
+        while octet(f)>=48 and octet(f)<=57 {prec=prec*10+octet(f)-48 f=f+1}
+    }
+    var fixed=0
+    if octet(f)==102 {fixed=1}
+    if v<0 {metalPut(45) v=C_fabs(v)}
+    var e=(v>>52) & 2047 var m=v & 4503599627370495
+    if e==2047 {
+        if m!=0 {metalText("nan")} else {metalText("inf")}
+        return metalEnd()
+    }
+    if e==0 {e=1} else {m=m+4503599627370496}
+    e=e-1075
+    var s=W_digits var n=1 var x=0
+    if m==0 {poke(s,48)}
+    else {
+        while (m & 1)==0 {m=m>>1 e=e+1}
+        bigSet(W_bigA,m)
+        var places=0
+        if e>0 {bigPower(W_bigA,2,e)}
+        if e<0 {places=0-e bigPower(W_bigA,5,places)}
+        n=bigDigits(W_bigA,s)
+        x=n-places-1
+    }
+    if fixed==0 and prec==0 {prec=1}
+    var keep=prec
+    if fixed!=0 {keep=x+1+prec}
+    var grew=metalRound(s,n,keep)
+    if keep<n {
+        n=keep
+        if n<0 {n=0}
+        if grew!=0 {x=x+1 if fixed!=0 {n=n+1}}
+    }
+    if fixed!=0 {
+        metalPlain(s,n,x,prec)
+        return metalEnd()
+    }
+    while n>1 and octet(s+n-1)==48 {n=n-1}
+    if x>=-4 and x<prec {
+        var after=n-x-1
+        if after<0 {after=0}
+        metalPlain(s,n,x,after)
+        return metalEnd()
+    }
+    metalPut(octet(s))
+    if n>1 {metalPut(46)}
+    var i=1
+    while i<n {metalPut(octet(s+i)) i=i+1}
+    metalPut(101)
+    if x<0 {metalPut(45) x=0-x} else {metalPut(43)}
+    metalNumber(x,10,2,48)
+    return metalEnd()
+}
+// Digit i of the number stands for ten to the power x-i.
+func metalPlain(s,n,x,after) {
+    var i=0
+    if x<0 {metalPut(48) i=x+1}
+    while i<=x {
+        if i<n {metalPut(octet(s+i))} else {metalPut(48)}
+        i=i+1
+    }
+    if after>0 {metalPut(46)}
+    i=x+1
+    while after>0 {
+        if i>=0 and i<n {metalPut(octet(s+i))} else {metalPut(48)}
+        i=i+1 after=after-1
+    }
+}
+// How the text (digits in W_bigA times ten to the power e) compares with the
+// point halfway between the double v and the next one up.
+func metalHalfway(v,e) {
+    var two=(v>>52) & 2047 var m=v & 4503599627370495
+    if two==0 {two=1} else {m=m+4503599627370496}
+    two=two-1076
+    bigCopy(W_bigB,W_bigA)
+    bigSet(W_bigC,m*2+1)
+    if e>0 {bigPower(W_bigB,10,e)} else {bigPower(W_bigC,10,0-e)}
+    if two>0 {bigPower(W_bigC,2,two)} else {bigPower(W_bigB,2,0-two)}
+    return bigOrder(W_bigB,W_bigC)
+}
+func metalTen(v,e) {
+    // in two steps, since ten to the power 308 is the largest there is
+    var half=e/2
+    v=dmul(v,C_powx(10.0,i2d(half)))
+    return dmul(v,C_powx(10.0,i2d(e-half)))
+}
+func c_strtod(s,end) {
+    bigSpace()
+    var p=s var minus=0
+    while octet(p)==32 or octet(p)>=9 and octet(p)<=13 {p=p+1}
+    if octet(p)==45 {minus=1 p=p+1} elif octet(p)==43 {p=p+1}
+    var v=0
+    var letter=octet(p) | 32
+    if letter==105 and (octet(p+1) | 32)==110 and (octet(p+2) | 32)==102 {v=0x7ff0000000000000 p=p+3}
+    elif letter==110 and (octet(p+1) | 32)==97 and (octet(p+2) | 32)==110 {v=0x7ff8000000000000 p=p+3}
+    else {
+        var any=0 var n=0 var e=0 var dot=0 var first=0 var lost=0
+        var part=0 var unit=1
+        store(W_bigA,0)
+        while True {
+            var c=octet(p)
+            if c==46 and dot==0 {dot=1 p=p+1 continue}
+            if c<48 or c>57 {break}
+            any=1 p=p+1
+            if n==0 and c==48 {if dot!=0 {e=e-1} continue}
+            if n<800 {
+                n=n+1
+                if n<=18 {first=first*10+c-48}
+                part=part*10+c-48 unit=unit*10
+                if unit==1000000000 {bigTimes(W_bigA,unit) bigAdd(W_bigA,part) part=0 unit=1}
+                if dot!=0 {e=e-1}
+            } else {
+                if c!=48 {lost=1}
+                if dot==0 {e=e+1}
+            }
+        }
+        if any==0 {
+            if end!=0 {store(end,s)}
+            return 0
+        }
+        if unit>1 {bigTimes(W_bigA,unit) bigAdd(W_bigA,part)}
+        if lost!=0 {bigTimes(W_bigA,10) bigAdd(W_bigA,1) e=e-1}
+        if (octet(p) | 32)==101 {
+            var q=p+1
+            if octet(q)==45 or octet(q)==43 {q=q+1}
+            if octet(q)>=48 and octet(q)<=57 {
+                var more=c_strtoll(p+1,address(q),10)
+                if more>100000 {more=100000}
+                if more<-100000 {more=-100000}
+                e=e+more p=q
+            }
+        }
+        if n==0 {v=0}
+        elif n+e>310 {v=0x7ff0000000000000}
+        elif n+e<-330 {v=0}
+        elif n<=15 and e>=-22 and e<=22 {
+            // both parts are exact, so one operation rounds correctly
+            var ten=1.0 var k=e
+            if k<0 {k=0-k}
+            while k>0 {ten=dmul(ten,10.0) k=k-1}
+            if e<0 {v=ddiv(i2d(first),ten)} else {v=dmul(i2d(first),ten)}
+        } else {
+            // start close and move to the nearest double by exact comparison
+            var scale=e
+            if n>18 {scale=e+n-18}
+            v=metalTen(i2d(first),scale)
+            if v>=0x7ff0000000000000 {v=0x7fefffffffffffff}
+            while v<0x7ff0000000000000 {
+                var side=metalHalfway(v,e)
+                if side>0 or side==0 and (v & 1)!=0 {v=v+1 continue}
+                if v==0 {break}
+                side=metalHalfway(v-1,e)
+                if side<0 or side==0 and (v & 1)!=0 {v=v-1 continue}
+                break
+            }
+        }
+    }
+    if end!=0 {store(end,p)}
+    if minus!=0 {v=v | (1<<63)}
+    return v
+}
+
+// Mathematics on the bits of doubles
+func f_sin(x) {return C_trig(x,0)}
+func f_cos(x) {return C_trig(x,1)}
+func f_tan(x) {return ddiv(C_trig(x,0),C_trig(x,1))}
+func f_exp(x) {
+    if not deq(x,x) {return x}
+    if dlt(709.782712893384,x) {return 0x7ff0000000000000}
+    if dlt(x,dsub(0.0,745.1332191019412)) {return 0}
+    return C_expx(x)
+}
+func f_round(x) {
+    var t=C_trunc(x)
+    if dlt(C_fabs(dsub(x,t)),0.5) {return t}
+    if x<0 {return dsub(t,1.0)}
+    return dadd(t,1.0)
+}
+func f_pow(x,y) {
+    if deq(y,0.0) or deq(x,1.0) {return 1.0}
+    if not deq(x,x) {return x}
+    if not deq(y,y) {return y}
+    var whole=deq(C_trunc(y),y)
+    var odd=0
+    if whole and dlt(C_fabs(y),9007199254740992.0) {odd=d2i(y) & 1}
+    var size=C_fabs(x) var grows=0
+    if (y & 0x7fffffffffffffff)==0x7ff0000000000000 {
+        if deq(size,1.0) {return 1.0}
+        if dlt(1.0,size) {grows=1}
+        if y<0 {grows=1-grows}
+        if grows!=0 {return 0x7ff0000000000000}
+        return 0
+    }
+    if deq(size,0.0) or size==0x7ff0000000000000 {
+        if size!=0 {grows=1}
+        if y<0 {grows=1-grows}
+        var edge=0
+        if grows!=0 {edge=0x7ff0000000000000}
+        if x<0 and odd!=0 {return edge | (1<<63)}
+        return edge
+    }
+    if whole and dlt(C_fabs(y),1025.0) {
+        var k=d2i(y)
+        if k<0 {return C_powi(x,0-k,1)}
+        return C_powi(x,k,0)
+    }
+    if x<0 and not whole {return 0x7ff8000000000000}
+    var r=0
+    var power=dmul(y,C_log2(size))
+    if dlt(1025.0,power) {r=0x7ff0000000000000}
+    elif not dlt(power,dsub(0.0,1076.0)) {r=C_powx(size,y)}
+    if x<0 and odd!=0 {return r | (1<<63)}
+    return r
+}
+func f_sinh(x) {
+    if dlt(C_fabs(x),0.0001) {return dadd(x,ddiv(dmul(x,dmul(x,x)),6.0))}
+    return dmul(0.5,dsub(f_exp(x),f_exp(dsub(0.0,x))))
+}
+func f_cosh(x) {return dmul(0.5,dadd(f_exp(x),f_exp(dsub(0.0,x))))}
+func f_tanh(x) {
+    if dlt(22.0,x) {return 1.0}
+    if dlt(x,dsub(0.0,22.0)) {return dsub(0.0,1.0)}
+    return ddiv(f_sinh(x),f_cosh(x))
+}
+func f_asin(x) {return C_atan2(x,C_sqrt(dmul(dsub(1.0,x),dadd(1.0,x))))}
+func f_acos(x) {return C_atan2(C_sqrt(dmul(dsub(1.0,x),dadd(1.0,x))),x)}
+func f_cbrt(x) {
+    if deq(x,0.0) or not deq(x,x) or C_fabs(x)==0x7ff0000000000000 {return x}
+    var r=C_powx(C_fabs(x),0.3333333333333333)
+    r=dsub(r,ddiv(dsub(r,ddiv(C_fabs(x),dmul(r,r))),3.0))
+    if x<0 {return r | (1<<63)}
+    return r
+}
+func f_hypot(x,y) {
+    x=C_fabs(x) y=C_fabs(y)
+    if x==0x7ff0000000000000 or y==0x7ff0000000000000 {return 0x7ff0000000000000}
+    if dlt(x,y) {var t=x x=y y=t}
+    if deq(x,0.0) {return x}
+    var q=ddiv(y,x)
+    return dmul(x,C_sqrt(dadd(1.0,dmul(q,q))))
+}
+
+// Console: COM1 and the text screen
+func metalChar(c) {
+    while (C_inb(0x3fd) & 32)==0 {C_pause()}
+    C_outb(0x3f8,c)
+    if (c & 192)==128 {return 0}
+    if c>=192 {c=63}
+    if c==10 {W_column=0 W_row=W_row+1}
+    elif c==13 {W_column=0}
+    elif c==8 {if W_column>0 {W_column=W_column-1}}
+    elif c==9 {W_column=(W_column+8) & -8}
+    elif c>=32 {
+        C_poke16(0xb8000+(W_row*80+W_column)*2,c+0x700)
+        W_column=W_column+1
+    }
+    if W_column>=80 {W_column=0 W_row=W_row+1}
+    if W_row>=25 {
+        C_memmove(0xb8000,0xb80a0,3840)
+        var x=0
+        while x<80 {C_poke16(0xb8f00+x*2,0x720) x=x+1}
+        W_row=24
+    }
+    var at=W_row*80+W_column
+    C_outb(0x3d4,15) C_outb(0x3d5,at & 255)
+    C_outb(0x3d4,14) C_outb(0x3d5,at>>8)
+    return 0
+}
+// One key from the serial line or the keyboard, or -1.
+func metalKey() {
+    if (C_inb(0x3fd) & 1)!=0 and C_inb(0x3fd)!=255 {return C_inb(0x3f8)}
+    var state=C_inb(0x64)
+    if state==255 or (state & 1)==0 {return -1}
+    var code0=C_inb(0x60)
+    if (state & 32)!=0 {return -1}
+    if code0==42 or code0==54 {W_shift=1 return -1}
+    if code0==170 or code0==182 {W_shift=0 return -1}
+    if code0>=58 {return -1}
+    if code0==14 {return 8}
+    if code0==15 {return 9}
+    if code0==28 {return 10}
+    if code0==1 {return 27}
+    var keys="  1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./ * "
+    if W_shift!=0 {keys="  !@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>? * "}
+    var c=octet(keys+code0)
+    if c==32 and code0!=57 {return -1}
+    return c
+}
+// Whole lines, so that backspace works before the program sees the text.
+func c_getchar() {
+    if W_line==0 {W_line=c_malloc(1024)}
+    if W_lineAt==W_lineEnd {
+        W_lineAt=0 W_lineEnd=0
+        while True {
+            var c=metalKey()
+            if c<0 {C_pause() continue}
+            if c==13 {c=10}
+            if c==127 {c=8}
+            if c==8 {
+                if W_lineEnd>0 {
+                    // a character of several bytes goes as a whole
+                    while W_lineEnd>1 and (octet(W_line+W_lineEnd-1) & 192)==128 {W_lineEnd=W_lineEnd-1}
+                    W_lineEnd=W_lineEnd-1
+                    metalChar(8) metalChar(32) metalChar(8)
+                }
+                continue
+            }
+            if W_lineEnd==1023 and c!=10 {continue}
+            poke(W_line+W_lineEnd,c) W_lineEnd=W_lineEnd+1
+            metalChar(c)
+            if c==10 {break}
+        }
+    }
+    W_lineAt=W_lineAt+1
+    return octet(W_line+W_lineAt-1)
+}
+
+// Time
+func metalClock() {
+    // ten milliseconds of the timer chip tell how fast the counter runs
+    C_outb(0x61,(C_inb(0x61) & 252) | 1)
+    C_outb(0x43,0xb0) C_outb(0x42,0x9c) C_outb(0x42,0x2e)
+    var from=C_tsc()
+    while (C_inb(0x61) & 32)==0 {C_pause()}
+    W_perMs=(C_tsc()-from)/10
+    if W_perMs<1 {W_perMs=1}
+    W_tsc0=C_tsc() W_epoch=metalDate()
+}
+func metalCmos(at,binary) {
+    C_outb(0x70,at)
+    var v=C_inb(0x71)
+    if binary!=0 {return v}
+    return (v & 15)+(v>>4)*10
+}
+func metalDays(y,m,d) {
+    if m<=2 {y=y-1 m=m+12}
+    return y*365+y/4-y/100+y/400+(m*153-457)/5+d-719469
+}
+func metalDate() {
+    C_outb(0x70,10)
+    while (C_inb(0x71) & 128)!=0 {C_pause() C_outb(0x70,10)}
+    C_outb(0x70,11)
+    var mode=C_inb(0x71) var binary=mode & 4
+    C_outb(0x70,4)
+    var hour=C_inb(0x71) var late=hour & 128
+    hour=hour & 127
+    if binary==0 {hour=(hour & 15)+(hour>>4)*10}
+    if (mode & 2)==0 {hour=hour%12 if late!=0 {hour=hour+12}}
+    var day=metalDays(2000+metalCmos(9,binary),metalCmos(8,binary),metalCmos(7,binary))
+    return day*86400+hour*3600+metalCmos(2,binary)*60+metalCmos(0,binary)
+}
+func metalMicros() {
+    if W_perMs==0 {metalClock()}
+    var t=C_tsc()-W_tsc0
+    return t/W_perMs*1000+t%W_perMs*1000/W_perMs
+}
+func c_clock_gettime(which,out) {
+    var us=metalMicros() var sec=us/1000000
+    if which==0 {sec=sec+W_epoch}
+    store(out,sec) store(out+8,us%1000000*1000)
+    return 0
+}
+func c_time(out) {
+    var sec=metalMicros()/1000000+W_epoch
+    if out!=0 {store(out,sec)}
+    return sec
+}
+func c_usleep(us) {metalSleep(us) return 0}
+func c_task_usleep(us) {return c_usleep(us)}
+// There is no time zone without a system to keep one, so this is UTC.
+func c_localtime_r(clock,t) {
+    var sec=load(clock)
+    var days=sec/86400 var left=sec%86400
+    if left<0 {left=left+86400 days=days-1}
+    C_memset(t,0,56)
+    store32(t,left%60) store32(t+4,left/60%60) store32(t+8,left/3600)
+    store32(t+24,((days+4)%7+7)%7)
+    var y=1970+days/366
+    while metalDays(y+1,1,1)<=days {y=y+1}
+    var m=1
+    while m<12 and metalDays(y,m+1,1)<=days {m=m+1}
+    store32(t+12,days-metalDays(y,m,1)+1) store32(t+16,m-1) store32(t+20,y-1900)
+    store32(t+28,days-metalDays(y,1,1))
+    return t
+}
+func metalTwo(at,n) {poke(at,48+n/10%10) poke(at+1,48+n%10) return at+2}
+func c_strftime(out,size,format,t) {
+    var at=out var end=out+size-5
+    while octet(format)!=0 and at<end {
+        var c=octet(format)
+        if c==37 {
+            format=format+1 c=octet(format)
+            if c==89 {var y=u32(t+20)+1900 at=metalTwo(metalTwo(at,y/100),y%100)}
+            elif c==109 {at=metalTwo(at,u32(t+16)+1)}
+            elif c==100 {at=metalTwo(at,u32(t+12))}
+            elif c==72 {at=metalTwo(at,u32(t+8))}
+            elif c==77 {at=metalTwo(at,u32(t+4))}
+            elif c==83 {at=metalTwo(at,u32(t))}
+            else {poke(at,c) at=at+1}
+        } else {poke(at,c) at=at+1}
+        format=format+1
+    }
+    poke(at,0)
+    return at-out
+}
+func c_getrandom(p,n,flags) {
+    var i=0 var v=0
+    while i<n {
+        if (i & 7)==0 and C_rdrand(address(v))==0 {return -1}
+        poke(p+i,v & 255) v=v>>8 i=i+1
+    }
+    return n
+}
+
+// The end
+// The write to port 0xf4 closes QEMU when it was started by --qemu.
+func c_exit(code0) {
+    C_outb(0xf4,code0 & 127)
+    C_stop()
+}
+func c__exit(code0) {c_exit(code0)}
+
+// Faults
+// Processor exceptions arrive here on a stack of their own. The frame holds
+// the exception number, its error code and the interrupted instruction.
+func metalHex(v) {
+    var shift=60
+    metalText("0x")
+    while shift>0 and (v>>shift & 15)==0 {shift=shift-4}
+    while shift>=0 {
+        var d=v>>shift & 15
+        if d<10 {metalChar(48+d)} else {metalChar(87+d)}
+        shift=shift-4
+    }
+}
+func metalFault(frame,where) {
+    var n=load(frame)
+    W_out=0
+    if n==14 and where>=W_guard and where<W_guard+2097152 {
+        c_puts("Dragon error: stack overflow")
+        c_exit(1)
+    }
+    metalText("Dragon error: ")
+    if n==0 {metalText("division error")}
+    elif n==6 {metalText("invalid instruction")}
+    elif n==13 {metalText("protection fault")}
+    elif n==14 {
+        if (load(frame+8) & 2)!=0 {metalText("cannot write address ")} else {metalText("cannot read address ")}
+        metalHex(where)
+    } else {metalText("processor exception ") metalHex(n)}
+    metalText(" (instruction ") metalHex(load(frame+16)) c_puts(")")
+    c_exit(1)
+}
+func c_traps() {
+    W_heapBase=metalAbove(W_heapBase)
+    metalMap()
+    C_unmap(W_guard)
+    var area=c_calloc(1,8192)
+    W_enter=C_traps((area+4095) & -4096,code("r:metalTrap"),c_malloc(16384)+16368,c_malloc(16384)+16368)
+}
+func metalTrap(frame,where) {
+    var n=load(frame)
+    if n<32 {metalFault(frame,where) return 0}
+    if n==32 {metalTick()}
+    if n>=32 and n<48 {
+        if n>=40 {C_outb(0xa0,0x20)}
+        C_outb(0x20,0x20)
+    }
+    // the number a kernel gives its other processors to ring with
+    if n==49 and W_bell!=0 {invoke(W_bell)}
+    return 0
+}
+// The timer runs once there is more than one task. It asks the next loop or
+// call to give way by lowering the limit that is compared there anyway.
+func metalTick() {
+    W_ticks=W_ticks+1
+    if W_limit!=-1 {W_kept=W_limit W_limit=-1}
+    W_ticked=1
+}
+func metalTimer() {
+    if W_timer!=0 {return 0}
+    W_timer=1
+    C_outb(0x20,0x11) C_outb(0xa0,0x11)
+    C_outb(0x21,32) C_outb(0xa1,40)
+    C_outb(0x21,4) C_outb(0xa1,2)
+    C_outb(0x21,1) C_outb(0xa1,1)
+    C_outb(0x21,254) C_outb(0xa1,255)
+    // 250 times a second
+    C_outb(0x43,0x34) C_outb(0x40,4773 & 255) C_outb(0x40,4773>>8)
+    C_sti()
+    return 0
+}
+
+// Tasks
+// Every task has a stack. One runs until it sleeps, waits or its turn is
+// over, and only gives way in a loop or call of ordinary Dragon code.
+// A record: next, stack pointer, end of the stack, trap, number, state
+// (1 ready, 2 asleep, 3 ended), stack, wake time, capture, name.
+// The first three words are what the collector reads of a stack that waits.
+func metalTasks() {
+    if W_now!=0 {return 0}
+    W_now=c_calloc(1,96)
+    store(W_now+40,1) W_waiting=W_now W_taskCount=1
+    return 0
+}
+func metalSpawn(f,arg,given,kib) {
+    metalTasks()
+    if kind(f)!=7 {return -1}
+    if W_taskCount>=256 {return -1}
+    metalReap()
+    if kib<256 {kib=256}
+    var size=kib*1024
+    var stack=c_malloc(size)
+    if stack==0 {return -1}
+    var t=c_calloc(1,96)
+    var top=stack+size-64
+    // the function and its argument lie on the stack, where the collector finds them
+    store(top,f) store(top+8,arg) store(top+16,given) store(top+24,0)
+    var sp=top-72
+    C_memset(sp,0,72)
+    store(sp+48,code("r:metalRun"))
+    W_taskLast=W_taskLast+1
+    store(t+8,sp) store(t+16,stack+size) store(t+32,W_taskLast) store(t+40,1) store(t+48,stack)
+    store(t+72,0)
+    var end=W_waiting
+    while load(end)!=0 {end=load(end)}
+    store(end,t)
+    W_taskCount=W_taskCount+1
+    metalTimer()
+    return W_taskLast
+}
+func metalRun() {
+    var top=load(W_now+80)-64
+    var trap=alloc(544)
+    enterTry(trap)
+    if C__setjmp(trap)==0 {call(top+8,load(top+16),load(top)) leaveTry(trap)}
+    else {C_printf("Dragon error: %s (in a task)\n",cstr(load(trap+520)))}
+    metalEndTask(W_now)
+    store(W_now+40,3)
+    while True {metalNext()}
+}
+func metalReap() {
+    var p=W_waiting
+    while p!=0 {
+        var next=load(p)
+        if load(p+40)==3 and p!=W_now {
+            var link=W_waiting
+            while load(link)!=p {link=load(link)}
+            store(link,next)
+            c_free(load(p+48)) c_free(p)
+            W_taskCount=W_taskCount-1
+        }
+        p=next
+    }
+    return 0
+}
+func metalSwitch(t) {
+    var me=W_now
+    if t==me {return 0}
+    store(me+16,W_bottom) store(me+24,W_trap)
+    if load(t+80)==0 {store(t+80,load(t+16))}
+    W_bottom=load(t+16) W_trap=load(t+24) W_now=t
+    // the running stack is scanned by itself
+    var sp=load(t+8)
+    store(t+16,0)
+    C_swap(me+8,sp)
+    metalReap()
+    return 0
+}
+// Give the processor to the next task that can run.
+func metalNext() {
+    if W_noSwitch!=0 {return 0}
+    W_turn=W_ticks
+    var t=W_now var asleep=0 var now=0
+    while True {
+        t=load(t)
+        if t==0 {t=W_waiting}
+        if load(t+40)==2 {
+            if now==0 {now=metalMicros()}
+            if load(t+56)<=now {store(t+40,1)} else {asleep=1}
+        }
+        if load(t+40)==1 {return metalSwitch(t)}
+        if t==W_now {
+            // nobody can run
+            if W_idle!=0 {invoke(W_idle)}
+            C_wait() now=0
+        }
+    }
+}
+func metalSleep(us) {
+    if W_now==0 or W_timer==0 or W_noSwitch!=0 {
+        var until=metalMicros()+us
+        while metalMicros()<until {C_pause()}
+        return 0
+    }
+    if us<=0 {return metalNext()}
+    store(W_now+56,metalMicros()+us) store(W_now+40,2)
+    return metalNext()
+}
+// A turn lasts 12 milliseconds, less if a sleeping task has to wake.
+func metalDue() {
+    if W_ticks-W_turn>=3 {return 1}
+    var t=W_waiting var now=metalMicros() var due=0
+    while t!=0 {
+        if load(t+40)==2 and load(t+56)<=now {store(t+40,1) due=1}
+        t=load(t)
+    }
+    return due
+}
+func metalPoll() {
+    if W_ticked!=0 {
+        W_ticked=0 W_limit=W_kept
+        if W_now!=0 and metalDue()!=0 {metalNext()}
+    }
+    if W_total>W_limit and W_bottom!=0 {collect()}
+}
+func metalFind(id) {
+    var t=W_waiting
+    while t!=0 {
+        if load(t+32)==id and load(t+40)!=3 {return t}
+        t=load(t)
+    }
+    return 0
+}
+func m_task_spawn(a,n) {
+    var given=0 if n>1 and param(a,n,1)!=0 {given=1}
+    return integer(metalSpawn(param(a,n,0),param(a,n,1),given,un(param(a,n,2))))
+}
+func m_task_spawn_par(a,n) {return m_task_spawn(a,n)}
+func m_task_pause(a,n) {if W_now!=0 {metalNext()} return 0}
+func m_task_sleep(a,n) {metalTasks() metalTimer() metalSleep(un(param(a,n,0))*1000) return 0}
+func m_task_id(a,n) {if W_now==0 {return integer(0)} return integer(load(W_now+32))}
+func m_task_alive(a,n) {return tf(metalFind(un(param(a,n,0)))!=0 or un(param(a,n,0))==0)}
+func m_task_count(a,n) {if W_now==0 {return integer(1)} return integer(W_taskCount)}
+func m_task_wait(a,n) {
+    while metalFind(un(param(a,n,0)))!=0 {metalSleep(1000)}
+    return 0
+}
+func metalGuarded(f) {
+    var trap=alloc(544)
+    enterTry(trap)
+    if C__setjmp(trap)==0 {
+        var result=call(0,0,f)
+        leaveTry(trap)
+        store(trap+528,0) store(trap+520,result)
+    } else {store(trap+528,1)}
+    return trap
+}
+func metalOutcome(trap) {
+    if load(trap+528)!=0 {throwValue(load(trap+520))}
+    return load(trap+520)
+}
+func m_task_atomic(a,n) {
+    W_noSwitch=W_noSwitch+1
+    var trap=metalGuarded(param(a,n,0))
+    W_noSwitch=W_noSwitch-1
+    return metalOutcome(trap)
+}
+func m_task_mutex(a,n) {
+    if W_locks==0 {W_locks=c_calloc(256,8)}
+    W_lockCount=W_lockCount+1
+    if W_lockCount>=256 {fail("too many mutexes")}
+    return integer(W_lockCount)
+}
+func metalLock(m) {
+    if m<1 or m>W_lockCount {return 0}
+    var at=W_locks+m*8
+    metalTasks()
+    while load(at)!=0 and load(at)!=W_now {metalSleep(1000)}
+    store(at,W_now)
+    return 0
+}
+func metalUnlock(m) {
+    if m>=1 and m<=W_lockCount and load(W_locks+m*8)==W_now {store(W_locks+m*8,0)}
+    return 0
+}
+func m_task_lock(a,n) {return metalLock(un(param(a,n,0)))}
+func m_task_unlock(a,n) {return metalUnlock(un(param(a,n,0)))}
+func m_task_locked(a,n) {
+    var m=un(param(a,n,0))
+    metalLock(m)
+    var trap=metalGuarded(param(a,n,1))
+    metalUnlock(m)
+    return metalOutcome(trap)
+}
+// An ended task takes its captured output with it. A kernel may replace this.
+func metalEndTask(t) {return 0}
+
+// Hw
+func metalArg(a,n,i) {return un(param(a,n,i))}
+func m_hw_inb(a,n) {return integer(C_inb(metalArg(a,n,0)))}
+func m_hw_inw(a,n) {return integer(C_inw(metalArg(a,n,0)))}
+func m_hw_inl(a,n) {return integer(C_inl(metalArg(a,n,0)))}
+func m_hw_outb(a,n) {C_outb(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_outw(a,n) {C_outw(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_outl(a,n) {C_outl(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_insw(a,n) {C_insw(metalArg(a,n,0),metalArg(a,n,1),metalArg(a,n,2)) return 0}
+func m_hw_outsw(a,n) {C_outsw(metalArg(a,n,0),metalArg(a,n,1),metalArg(a,n,2)) return 0}
+func m_hw_csum(a,n) {
+    var p=metalArg(a,n,0) var count=metalArg(a,n,1) var first=metalArg(a,n,2)
+    var sum=(first & 65535)+(first>>16 & 65535)+(first>>32 & 65535)+(first>>48 & 65535)
+    var i=0
+    while i+1<count {sum=sum+octet(p+i)*256+octet(p+i+1) i=i+2}
+    if i<count {sum=sum+octet(p+i)*256}
+    while sum>65535 {sum=(sum & 65535)+(sum>>16)}
+    return integer(sum)
+}
+func m_hw_peek8(a,n) {return integer(octet(metalArg(a,n,0)))}
+func m_hw_peek16(a,n) {return integer(C_peek16(metalArg(a,n,0)))}
+func m_hw_peek32(a,n) {return integer(u32(metalArg(a,n,0)))}
+func m_hw_peek64(a,n) {return integer(load(metalArg(a,n,0)))}
+func m_hw_poke8(a,n) {poke(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_poke16(a,n) {C_poke16(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_poke32(a,n) {store32(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_poke64(a,n) {store(metalArg(a,n,0),metalArg(a,n,1)) return 0}
+func m_hw_memset(a,n) {
+    if metalArg(a,n,2)>0 {C_memset(metalArg(a,n,0),metalArg(a,n,1),metalArg(a,n,2))}
+    return 0
+}
+func m_hw_memcpy(a,n) {
+    if metalArg(a,n,2)>0 {C_memmove(metalArg(a,n,0),metalArg(a,n,1),metalArg(a,n,2))}
+    return 0
+}
+func m_hw_peek_str(a,n) {return take(metalArg(a,n,0),metalArg(a,n,1))}
+func m_hw_poke_str(a,n) {
+    var s=toStr(param(a,n,1)) var size=C_strlen(s+8)
+    C_memcpy(metalArg(a,n,0),s+8,size)
+    return integer(size)
+}
+// Memory from hw.alloc is cleared and stays put until hw.free.
+func m_hw_alloc(a,n) {
+    var size=metalArg(a,n,0) var align=16 var p=0
+    if n>1 {align=metalArg(a,n,1)}
+    if align<16 {align=16}
+    if size<0 or (align & (align-1))!=0 or c_posix_memalign(address(p),align,size)!=0 {return integer(0)}
+    C_memset(p,0,size)
+    return integer(p)
+}
+func m_hw_free(a,n) {c_free(metalArg(a,n,0)) return 0}
+func m_hw_heap_used(a,n) {return integer(W_heapUsed)}
+func m_hw_heap_peak(a,n) {return integer(W_heapPeak)}
+func m_hw_heap_size(a,n) {if W_bins==0 {metalHeap()} return integer(W_heapSize)}
+func metalBlob(i) {
+    if i<0 or i>=load(C_blobs()) {return 0}
+    return C_blobs()+8+i*24
+}
+func m_blob_count(a,n) {return integer(load(C_blobs()))}
+func m_blob_name(a,n) {
+    var e=metalBlob(un(param(a,n,0)))
+    if e==0 {return 0}
+    return fromC(C_blobs()+load(e+16))
+}
+func m_blob_addr(a,n) {
+    var e=metalBlob(un(param(a,n,0)))
+    if e==0 {return 0}
+    return integer(C_blobdata()+load(e))
+}
+func m_blob_size(a,n) {
+    var e=metalBlob(un(param(a,n,0)))
+    if e==0 {return 0}
+    return integer(load(e+8))
+}
+func m_hw_ports(a,n) {return integer(1)}
+func m_hw_ticks(a,n) {return integer(C_tsc())}
+func m_hw_micros(a,n) {return integer(metalMicros())}
+func m_hw_millis(a,n) {return integer(metalMicros()/1000)}
+func m_hw_key(a,n) {return integer(metalKey())}
+func m_hw_putc(a,n) {metalChar(metalArg(a,n,0) & 255) return 0}
+func m_hw_halt(a,n) {c_exit(metalArg(a,n,0)) return 0}

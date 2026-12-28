@@ -1,0 +1,14 @@
+import "thread"
+func zero() {return 123}
+func six(a,b,c,d,e,f) {return (a+b)*c-d+e*f}
+func loop(n,seed) {
+    var x=seed
+    for (var i=0;i<n;i++) {x=(x*33+i)&65535}
+    return x
+}
+func unsupported(x) {return "hey "+x}
+var p=thread.isolate(zero,[])
+var q=thread.isolate(six,[1,2,3,4,5,6])
+var r=thread.isolate_light(loop,[10000,7])
+showln(await p,await q,await r)
+try {thread.isolate(unsupported,[1])} catch (why) {showln("rejected")}

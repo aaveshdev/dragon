@@ -1,0 +1,6 @@
+// GPIO4 (NodeMCU D2) and GPIO5 (D1), debugger/ROM RAM load.
+import "arduino"
+pin_mode(4,OUTPUT)
+pin_mode(5,INPUT_PULLUP)
+var state=digital_read(5)
+digital_write(4,state)

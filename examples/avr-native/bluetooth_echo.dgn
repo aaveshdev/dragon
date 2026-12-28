@@ -1,0 +1,7 @@
+import "avr/native"
+import "BluetoothSerial.h"
+func setup() { Bluetooth.begin(9600) }
+func loop() {
+    var c = Bluetooth.read()
+    if c >= 0 { Bluetooth.write(c) }
+}

@@ -1,0 +1,55 @@
+import "dragon/ui" as *
+
+// Scanner(onScan: func(value, format) { ... }) shows the camera and reports the codes it sees.
+class Scanner extends LiveView {
+    func init(onScan = null, width = null, height = 320, key = null) {
+        super.init(key: key)
+        this.onScan = onScan
+        this.width = width
+        this.height = height
+    }
+    func createState() { return ScannerState() }
+}
+class ScannerState extends Live {
+    func onInit() {
+        this.status = "Starting the camera"
+        this.ready = False
+        this.gone = False
+        this.timer = null
+        var me = this
+        Platform.invoke("scanner.available", {}, func(r) {
+            if (r == null) { me.say("Scanning is not supported on this platform") }
+            else { Permissions.request("camera", func(granted) { me.begin(granted) }) }
+        })
+    }
+    func say(text) {
+        var me = this
+        if (not this.gone) { this.update(func() { me.status = text }) }
+    }
+    func begin(granted) {
+        if (this.gone) { return }
+        if (not granted) {
+            this.say("Camera permission was not given")
+            return
+        }
+        var me = this
+        this.update(func() { me.ready = True })
+        this.timer = Timer.periodic(250, func() {
+            Platform.invoke("scanner.take", {}, func(r) { me.deliver(r) })
+        })
+    }
+    func deliver(r) {
+        if (r == null or this.gone or this.widget.onScan == null) { return }
+        for code in r.codes { this.widget.onScan(code.value, code.format) }
+    }
+    func onExit() {
+        this.gone = True
+        if (this.timer != null) { this.timer.cancel() }
+    }
+    func build(ctx) {
+        var w = this.widget
+        var wide = w.width == null ? RT.media.width - 32 : w.width
+        var inside = this.ready ? NativeView("scanner", id: "scanner") : Text(this.status)
+        return Box(width: wide, height: w.height, child: inside)
+    }
+}

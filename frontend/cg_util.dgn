@@ -1,0 +1,645 @@
+// Helpers and functions that look through the syntax tree.
+// Sets are maps name -> 1.  Globals of the code generator start with G_ (the language trap: `var x` inside a function
+// overwrites a global x, so locals never use that prefix).
+
+var G_MCACHE = {}
+func g_mangle(name) {
+    var c = G_MCACHE[name]
+    if c != null { return c }
+    var out = "_v_"
+    var i = 0
+    var n = len(name)
+    var clean = True
+    while i < n {
+        var k = ord(name[i])
+        if k >= 128 or k >= 97 and k <= 122 or k >= 65 and k <= 90 or k >= 48 and k <= 57 or k == 95 { i = i + 1 }
+        else { clean = False break }
+    }
+    if clean { out = "_v_" + name }
+    else {
+        i = 0
+        while i < n {
+            var k2 = ord(name[i])
+            if k2 >= 128 or k2 >= 97 and k2 <= 122 or k2 >= 65 and k2 <= 90 or k2 >= 48 and k2 <= 57 or k2 == 95 { out = out + name[i] }
+            else { out = out + "_" }
+            i = i + 1
+        }
+    }
+    G_MCACHE[name] = out
+    return out
+}
+
+func g_esc(s) {
+    var out = ""
+    var i = 0
+    var n = len(s)
+    var plain = 0
+    while i < n {
+        var c = ord(s[i])
+        if c == 34 or c == 92 or c < 32 {
+            if i > plain { out = out + s.substring(plain, i) }
+            plain = i + 1
+            if c == 34 { out = out + "\\\"" }
+            elif c == 92 { out = out + "\\\\" }
+            elif c == 10 { out = out + "\\n" }
+            elif c == 13 { out = out + "\\r" }
+            elif c == 9 { out = out + "\\t" }
+            elif c == 0 { out = out + "\\0" }
+            else {
+                var h = "0123456789abcdef"
+                out = out + "\\x" + h[c >> 4] + h[c & 15]
+            }
+        }
+        i = i + 1
+    }
+    if plain == 0 { return s }
+    if n > plain { out = out + s.substring(plain, n) }
+    return out
+}
+
+var G_IND = []
+func g_ind_init() {
+    var s = ""
+    var i = 0
+    while i < 64 { G_IND.push(s) s = s + "    " i = i + 1 }
+}
+g_ind_init()
+func g_indent_str(n) {
+    if n < 64 { return G_IND[n] }
+    var s = ""
+    var i = 0
+    while i < n { s = s + "    " i = i + 1 }
+    return s
+}
+
+func g_is_builtin_module(m) {
+    var names = ["math", "file", "os", "path", "time", "json", "base64", "net", "http", "ffi", "struct", "mem", "thread", "uuid", "crypto", "pdf", "font", "xml", "zip", "hw", "task", "gfx", "input", "con", "disk", "proc", "blob", "sqlite", "js", "gpu"]
+    for n in names { if n == m { return True } }
+    return False
+}
+
+// "x:int" / "...rest" -> the bare parameter name
+func g_param_name(p) {
+    var name = p
+    var k = name.find(":")
+    if k >= 0 { name = name.substring(0, k) }
+    name = name.trim()
+    if name.starts_with("...") { name = name.substring(3, len(name)).trim() }
+    return name
+}
+func g_param_is_rest(p) {
+    var name = p
+    var k = name.find(":")
+    if k >= 0 { name = name.substring(0, k) }
+    return name.trim().starts_with("...")
+}
+func g_param_csv(params) {
+    var v = []
+    for p in params { v.push(g_param_name(p[0])) }
+    return v.join(",")
+}
+
+func g_has_named_pack(args) {
+    if len(args) == 0 { return False }
+    var last = args[len(args) - 1]
+    if last[0] != "Obj" { return False }
+    var pairs = last[2]
+    return len(pairs) > 0 and pairs[0][0] == "__named__"
+}
+
+func g_set_keys_sorted(m) {
+    var ks = m.keys()
+    ks.sort()
+    return ks
+}
+
+func g_set_copy(m) {
+    var r = {}
+    for k in m.keys() { r[k] = 1 }
+    return r
+}
+
+func g_mentions_ident(text, name) {
+    var from = 0
+    var n = len(text)
+    var m = len(name)
+    while True {
+        var rest = text.substring(from, n)
+        var pos = rest.find(name)
+        if pos < 0 { return False }
+        var i = from + pos
+        var j = i + m
+        var before_ok = True
+        if i > 0 {
+            var b = ord(text[i - 1])
+            if b >= 97 and b <= 122 or b >= 65 and b <= 90 or b >= 48 and b <= 57 or b == 95 { before_ok = False }
+        }
+        var after_ok = True
+        if j < n {
+            var a = ord(text[j])
+            if a >= 97 and a <= 122 or a >= 65 and a <= 90 or a >= 48 and a <= 57 or a == 95 { after_ok = False }
+        }
+        if before_ok and after_ok { return True }
+        from = i + 1
+    }
+}
+
+// Scanners
+func g_collect_field_defaults(s, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" {
+        for st in s[2] { g_collect_field_defaults(st, out) }
+        return null
+    }
+    if tag == "FuncDef" { return null }
+    if tag == "Expr" {
+        var e = s[2]
+        if e[0] == "Assign" and e[2][0] == "Var" {
+            // A new object already holds zeros and nulls in its declared fields.
+            if len(e) > 6 and e[6] and not e[5].starts_with("list[") { return null }
+            var target = e[2]
+            var this_expr = ["This", e[1]]
+            var new_target = ["GetAttr", target[1], this_expr, target[2]]
+            var new_assign = ["Assign", e[1], new_target, g_deep_clone(e[3])]
+            out.push(["Expr", s[1], new_assign])
+            return null
+        }
+        out.push(g_deep_clone(s))
+        return null
+    }
+    out.push(g_deep_clone(s))
+    return null
+}
+
+func g_collect_assign_targets(e, out) {
+    if e[0] == "Var" { out[g_mangle(e[2])] = 1 }
+    elif e[0] == "List" { for it in e[2] { g_collect_assign_targets(it, out) } }
+}
+
+func g_collect_top_level_decls(s, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { g_collect_top_level_decls(x, out) } }
+    elif tag == "FuncDef" { out[g_mangle(s[2])] = 1 }
+    elif tag == "ClassDef" { out[g_mangle(s[2])] = 1 }
+    elif tag == "ConstDecl" { out[g_mangle(s[2])] = 1 }
+    elif tag == "Import" {
+        var bind = s[3]
+        if bind == null { bind = s[2] }
+        out[g_mangle(bind)] = 1
+    }
+    elif tag == "Expr" {
+        var e = s[2]
+        if e[0] == "Assign" { g_collect_assign_targets(e[2], out) }
+    }
+    elif tag == "IfChain" { for br in s[2] { g_collect_top_level_decls(br[1], out) } }
+    elif tag == "While" { g_collect_top_level_decls(s[3], out) }
+    elif tag == "DoWhile" { g_collect_top_level_decls(s[2], out) }
+    elif tag == "For" {
+        out[g_mangle(s[2])] = 1
+        if s[3] != null { out[g_mangle(s[3])] = 1 }
+        g_collect_top_level_decls(s[5], out)
+    }
+    elif tag == "CFor" {
+        var init = s[2]
+        if init != null and init[0] == "Assign" { g_collect_assign_targets(init[2], out) }
+        g_collect_top_level_decls(s[5], out)
+    }
+    elif tag == "Switch" {
+        for c in s[3] { g_collect_top_level_decls(c[1], out) }
+        if s[4] != null { g_collect_top_level_decls(s[4], out) }
+    }
+    elif tag == "Try" {
+        g_collect_top_level_decls(s[2], out)
+        if s[3] != null { out[g_mangle(s[3])] = 1 }
+        if s[4] != null { g_collect_top_level_decls(s[4], out) }
+        if s[5] != null { g_collect_top_level_decls(s[5], out) }
+    }
+}
+
+// The names a function body declares for itself: `var`, `const`, nested functions and classes, and for and
+// catch variables. They are locals of that function even when the program has a global with the same name.
+// A plain assignment declares nothing, so it still writes the global.
+func g_collect_var_decls(s, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { g_collect_var_decls(x, out) } }
+    elif tag == "FuncDef" or tag == "ClassDef" or tag == "ConstDecl" { out[g_mangle(s[2])] = 1 }
+    elif tag == "Expr" {
+        var e = s[2]
+        if e[0] == "Assign" and len(e) > 4 { g_collect_assign_targets(e[2], out) }
+    }
+    elif tag == "IfChain" { for br in s[2] { g_collect_var_decls(br[1], out) } }
+    elif tag == "While" { g_collect_var_decls(s[3], out) }
+    elif tag == "DoWhile" { g_collect_var_decls(s[2], out) }
+    elif tag == "For" {
+        out[g_mangle(s[2])] = 1
+        if s[3] != null { out[g_mangle(s[3])] = 1 }
+        g_collect_var_decls(s[5], out)
+    }
+    elif tag == "CFor" {
+        var init = s[2]
+        if init != null and init[0] == "Assign" and len(init) > 4 { g_collect_assign_targets(init[2], out) }
+        g_collect_var_decls(s[5], out)
+    }
+    elif tag == "Switch" {
+        for c in s[3] { g_collect_var_decls(c[1], out) }
+        if s[4] != null { g_collect_var_decls(s[4], out) }
+    }
+    elif tag == "Try" {
+        g_collect_var_decls(s[2], out)
+        if s[3] != null { out[g_mangle(s[3])] = 1 }
+        if s[4] != null { g_collect_var_decls(s[4], out) }
+        if s[5] != null { g_collect_var_decls(s[5], out) }
+    }
+}
+
+func g_collect_top_level_funcs(s, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { g_collect_top_level_funcs(x, out) } }
+    elif tag == "FuncDef" { out[g_mangle(s[2])] = 1 }
+}
+
+func g_collect_all_mutated(s, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { g_collect_all_mutated(x, out) } }
+    elif tag == "Expr" { g_scan_mut(s[2], out) }
+    elif tag == "Return" { if s[2] != null { g_scan_mut(s[2], out) } }
+    elif tag == "Raise" { g_scan_mut(s[2], out) }
+    elif tag == "ConstDecl" { g_scan_mut(s[3], out) }
+    elif tag == "IfChain" {
+        for br in s[2] {
+            if br[0] != null { g_scan_mut(br[0], out) }
+            g_collect_all_mutated(br[1], out)
+        }
+    }
+    elif tag == "While" { g_scan_mut(s[2], out) g_collect_all_mutated(s[3], out) }
+    elif tag == "DoWhile" { g_scan_mut(s[3], out) g_collect_all_mutated(s[2], out) }
+    elif tag == "For" { g_scan_mut(s[4], out) g_collect_all_mutated(s[5], out) }
+    elif tag == "CFor" {
+        if s[2] != null { g_scan_mut(s[2], out) }
+        if s[3] != null { g_scan_mut(s[3], out) }
+        if s[4] != null { g_scan_mut(s[4], out) }
+        g_collect_all_mutated(s[5], out)
+    }
+    elif tag == "Switch" {
+        g_scan_mut(s[2], out)
+        for c in s[3] { g_scan_mut(c[0], out) g_collect_all_mutated(c[1], out) }
+        if s[4] != null { g_collect_all_mutated(s[4], out) }
+    }
+    elif tag == "Try" {
+        g_collect_all_mutated(s[2], out)
+        if s[4] != null { g_collect_all_mutated(s[4], out) }
+        if s[5] != null { g_collect_all_mutated(s[5], out) }
+    }
+    elif tag == "FuncDef" { g_collect_all_mutated(s[5], out) }
+    elif tag == "ClassDef" { g_collect_all_mutated(s[4], out) }
+    elif tag == "Augment" { for m in s[3] { g_collect_all_mutated(m, out) } }
+}
+
+func g_scan_mut(e, out) {
+    var tag = e[0]
+    if tag == "List" { for it in e[2] { g_scan_mut(it, out) } }
+    elif tag == "Obj" { for kv in e[2] { g_scan_mut(kv[1], out) } }
+    elif tag == "Unary" { g_scan_mut(e[3], out) }
+    elif tag == "Binary" { g_scan_mut(e[3], out) g_scan_mut(e[4], out) }
+    elif tag == "Ternary" { g_scan_mut(e[2], out) g_scan_mut(e[3], out) g_scan_mut(e[4], out) }
+    elif tag == "Assign" {
+        if e[2][0] == "Var" { out[g_mangle(e[2][2])] = 1 } else { g_scan_mut(e[2], out) }
+        g_scan_mut(e[3], out)
+    }
+    elif tag == "Call" {
+        g_scan_mut(e[2], out)
+        for a in e[3] { g_scan_mut(a, out) }
+    }
+    elif tag == "GetAttr" or tag == "OptionalGetAttr" { g_scan_mut(e[2], out) }
+    elif tag == "Index" { g_scan_mut(e[2], out) g_scan_mut(e[3], out) }
+    elif tag == "PreOp" or tag == "PostOp" {
+        // the operand is node e[3] (op is e[2]); the op strings are "++"/"--" for the check, but the parser only produces "INC"/"DEC"
+        if e[2] == "++" or e[2] == "--" {
+            if e[3][0] == "Var" { out[g_mangle(e[3][2])] = 1 }
+        }
+        g_scan_mut(e[3], out)
+    }
+    elif tag == "FuncExpr" { g_collect_all_mutated(e[4], out) }
+    elif tag == "New" {
+        g_scan_mut(e[2], out)
+        for a in e[3] { g_scan_mut(a, out) }
+    }
+    elif tag == "Super" { for a in e[3] { g_scan_mut(a, out) } }
+    elif tag == "Await" { g_scan_mut(e[2], out) }
+}
+
+// parameter list [[name, type]] -> set of mangled bare names
+func g_param_set(params) {
+    var s = {}
+    for p in params { s[g_mangle(g_param_name(p[0]))] = 1 }
+    return s
+}
+
+func g_stmt_shadows(s, m) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" {
+        for x in s[2] { if g_stmt_shadows(x, m) { return True } }
+        return False
+    }
+    if tag == "ConstDecl" { return g_mangle(s[2]) == m }
+    if tag == "IfChain" {
+        for br in s[2] { if g_stmt_shadows(br[1], m) { return True } }
+        return False
+    }
+    if tag == "While" { return g_stmt_shadows(s[3], m) }
+    if tag == "DoWhile" { return g_stmt_shadows(s[2], m) }
+    if tag == "For" { return g_mangle(s[2]) == m or g_stmt_shadows(s[5], m) }
+    if tag == "CFor" { return g_stmt_shadows(s[5], m) }
+    if tag == "Switch" {
+        for c in s[3] { if g_stmt_shadows(c[1], m) { return True } }
+        return s[4] != null and g_stmt_shadows(s[4], m)
+    }
+    if tag == "Try" {
+        if s[3] != null and g_mangle(s[3]) == m { return True }
+        if g_stmt_shadows(s[2], m) { return True }
+        if s[4] != null and g_stmt_shadows(s[4], m) { return True }
+        return s[5] != null and g_stmt_shadows(s[5], m)
+    }
+    if tag == "FuncDef" {
+        if g_mangle(s[2]) == m { return True }
+        for p in s[3] { if g_mangle(g_param_name(p[0])) == m { return True } }
+        return g_stmt_shadows(s[5], m)
+    }
+    if tag == "ClassDef" { return g_stmt_shadows(s[4], m) }
+    if tag == "Augment" {
+        for x in s[3] { if g_stmt_shadows(x, m) { return True } }
+        return False
+    }
+    if tag == "Expr" { return g_expr_shadows(s[2], m) }
+    if tag == "Return" { return s[2] != null and g_expr_shadows(s[2], m) }
+    if tag == "Raise" { return g_expr_shadows(s[2], m) }
+    return False
+}
+
+func g_expr_shadows(e, m) {
+    var tag = e[0]
+    if tag == "FuncExpr" {
+        for p in e[2] { if g_mangle(g_param_name(p[0])) == m { return True } }
+        return g_stmt_shadows(e[4], m)
+    }
+    if tag == "List" {
+        for x in e[2] { if g_expr_shadows(x, m) { return True } }
+        return False
+    }
+    if tag == "Obj" {
+        for kv in e[2] { if g_expr_shadows(kv[1], m) { return True } }
+        return False
+    }
+    if tag == "Unary" { return g_expr_shadows(e[3], m) }
+    if tag == "PreOp" or tag == "PostOp" { return g_expr_shadows(e[3], m) }
+    if tag == "GetAttr" or tag == "OptionalGetAttr" { return g_expr_shadows(e[2], m) }
+    if tag == "Await" { return g_expr_shadows(e[2], m) }
+    if tag == "Binary" { return g_expr_shadows(e[3], m) or g_expr_shadows(e[4], m) }
+    if tag == "Assign" or tag == "Index" { return g_expr_shadows(e[2], m) or g_expr_shadows(e[3], m) }
+    if tag == "Ternary" { return g_expr_shadows(e[2], m) or g_expr_shadows(e[3], m) or g_expr_shadows(e[4], m) }
+    if tag == "Call" or tag == "New" {
+        if g_expr_shadows(e[2], m) { return True }
+        for a in e[3] { if g_expr_shadows(a, m) { return True } }
+        return False
+    }
+    if tag == "Super" {
+        for a in e[3] { if g_expr_shadows(a, m) { return True } }
+        return False
+    }
+    return False
+}
+
+func g_body_uses_name(s, m) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" {
+        for x in s[2] { if g_body_uses_name(x, m) { return True } }
+        return False
+    }
+    if tag == "Expr" { return g_expr_uses_name(s[2], m) }
+    if tag == "Return" { return s[2] != null and g_expr_uses_name(s[2], m) }
+    if tag == "Raise" { return g_expr_uses_name(s[2], m) }
+    if tag == "ConstDecl" { return g_expr_uses_name(s[3], m) }
+    if tag == "IfChain" {
+        for br in s[2] {
+            if br[0] != null and g_expr_uses_name(br[0], m) { return True }
+            if g_body_uses_name(br[1], m) { return True }
+        }
+        return False
+    }
+    if tag == "While" { return g_expr_uses_name(s[2], m) or g_body_uses_name(s[3], m) }
+    if tag == "DoWhile" { return g_expr_uses_name(s[3], m) or g_body_uses_name(s[2], m) }
+    if tag == "For" { return g_expr_uses_name(s[4], m) or g_body_uses_name(s[5], m) }
+    if tag == "CFor" {
+        if s[2] != null and g_expr_uses_name(s[2], m) { return True }
+        if s[3] != null and g_expr_uses_name(s[3], m) { return True }
+        if s[4] != null and g_expr_uses_name(s[4], m) { return True }
+        return g_body_uses_name(s[5], m)
+    }
+    if tag == "Switch" {
+        if g_expr_uses_name(s[2], m) { return True }
+        for c in s[3] { if g_expr_uses_name(c[0], m) or g_body_uses_name(c[1], m) { return True } }
+        return s[4] != null and g_body_uses_name(s[4], m)
+    }
+    if tag == "Try" {
+        if g_body_uses_name(s[2], m) { return True }
+        if s[4] != null and g_body_uses_name(s[4], m) { return True }
+        return s[5] != null and g_body_uses_name(s[5], m)
+    }
+    if tag == "FuncDef" { return g_body_uses_name(s[5], m) }
+    if tag == "ClassDef" { return g_body_uses_name(s[4], m) }
+    if tag == "Augment" {
+        for x in s[3] { if g_body_uses_name(x, m) { return True } }
+        return False
+    }
+    return False
+}
+
+func g_expr_uses_name(e, m) {
+    var tag = e[0]
+    if tag == "Var" { return g_mangle(e[2]) == m }
+    if tag == "Call" {
+        var callee = e[2]
+        var bare = callee[0] == "Var" and g_mangle(callee[2]) == m
+        if not bare and g_expr_uses_name(callee, m) { return True }
+        for a in e[3] { if g_expr_uses_name(a, m) { return True } }
+        return False
+    }
+    if tag == "FuncExpr" { return g_body_uses_name(e[4], m) }
+    if tag == "List" {
+        for x in e[2] { if g_expr_uses_name(x, m) { return True } }
+        return False
+    }
+    if tag == "Obj" {
+        for kv in e[2] { if g_expr_uses_name(kv[1], m) { return True } }
+        return False
+    }
+    if tag == "Unary" or tag == "PreOp" or tag == "PostOp" { return g_expr_uses_name(e[3], m) }
+    if tag == "GetAttr" or tag == "OptionalGetAttr" or tag == "Await" { return g_expr_uses_name(e[2], m) }
+    if tag == "Binary" { return g_expr_uses_name(e[3], m) or g_expr_uses_name(e[4], m) }
+    if tag == "Assign" or tag == "Index" { return g_expr_uses_name(e[2], m) or g_expr_uses_name(e[3], m) }
+    if tag == "Ternary" { return g_expr_uses_name(e[2], m) or g_expr_uses_name(e[3], m) or g_expr_uses_name(e[4], m) }
+    if tag == "New" {
+        if g_expr_uses_name(e[2], m) { return True }
+        for a in e[3] { if g_expr_uses_name(a, m) { return True } }
+        return False
+    }
+    if tag == "Super" {
+        for a in e[3] { if g_expr_uses_name(a, m) { return True } }
+        return False
+    }
+    return False
+}
+
+// Free variables of a closure body
+var G_CLOSURE_ONLY = False
+var G_IN_CLOSURE = 0
+func g_skip_outside_closure() { return G_CLOSURE_ONLY and G_IN_CLOSURE == 0 }
+
+func g_free_stmt(s, bound, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { g_free_stmt(x, bound, out) } }
+    elif tag == "Expr" { g_free_expr(s[2], bound, out) }
+    elif tag == "Return" { if s[2] != null { g_free_expr(s[2], bound, out) } }
+    elif tag == "Raise" { g_free_expr(s[2], bound, out) }
+    elif tag == "ConstDecl" { g_free_expr(s[3], bound, out) }
+    elif tag == "IfChain" {
+        for br in s[2] {
+            if br[0] != null { g_free_expr(br[0], bound, out) }
+            g_free_stmt(br[1], bound, out)
+        }
+    }
+    elif tag == "While" { g_free_expr(s[2], bound, out) g_free_stmt(s[3], bound, out) }
+    elif tag == "DoWhile" { g_free_expr(s[3], bound, out) g_free_stmt(s[2], bound, out) }
+    elif tag == "For" {
+        g_free_expr(s[4], bound, out)
+        var inner = g_set_copy(bound)
+        inner[g_mangle(s[2])] = 1
+        if s[3] != null { inner[g_mangle(s[3])] = 1 }
+        g_free_stmt(s[5], inner, out)
+    }
+    elif tag == "Try" {
+        g_free_stmt(s[2], bound, out)
+        var inner2 = g_set_copy(bound)
+        if s[3] != null { inner2[g_mangle(s[3])] = 1 }
+        if s[4] != null { g_free_stmt(s[4], inner2, out) }
+        if s[5] != null { g_free_stmt(s[5], bound, out) }
+    }
+    elif tag == "CFor" {
+        if s[2] != null { g_free_expr(s[2], bound, out) }
+        if s[3] != null { g_free_expr(s[3], bound, out) }
+        if s[4] != null { g_free_expr(s[4], bound, out) }
+        g_free_stmt(s[5], bound, out)
+    }
+    elif tag == "Switch" {
+        g_free_expr(s[2], bound, out)
+        for c in s[3] { g_free_expr(c[0], bound, out) g_free_stmt(c[1], bound, out) }
+        if s[4] != null { g_free_stmt(s[4], bound, out) }
+    }
+}
+
+func g_free_expr(e, bound, out) {
+    var tag = e[0]
+    if tag == "Var" {
+        var c = g_mangle(e[2])
+        if bound[c] == null and not g_skip_outside_closure() { out[c] = 1 }
+    }
+    elif tag == "This" {
+        var c2 = g_mangle("this")
+        if bound[c2] == null and not g_skip_outside_closure() { out[c2] = 1 }
+    }
+    elif tag == "Assign" or tag == "Index" { g_free_expr(e[2], bound, out) g_free_expr(e[3], bound, out) }
+    elif tag == "Binary" { g_free_expr(e[3], bound, out) g_free_expr(e[4], bound, out) }
+    elif tag == "Unary" or tag == "PreOp" or tag == "PostOp" { g_free_expr(e[3], bound, out) }
+    elif tag == "GetAttr" or tag == "Await" { g_free_expr(e[2], bound, out) }
+    elif tag == "Ternary" { g_free_expr(e[2], bound, out) g_free_expr(e[3], bound, out) g_free_expr(e[4], bound, out) }
+    elif tag == "Call" {
+        g_free_expr(e[2], bound, out)
+        for a in e[3] { g_free_expr(a, bound, out) }
+    }
+    elif tag == "List" { for it in e[2] { g_free_expr(it, bound, out) } }
+    elif tag == "New" {
+        g_free_expr(e[2], bound, out)
+        for a in e[3] { g_free_expr(a, bound, out) }
+    }
+    elif tag == "Obj" { for kv in e[2] { g_free_expr(kv[1], bound, out) } }
+    elif tag == "FuncExpr" {
+        var inner = g_set_copy(bound)
+        for p in e[2] { inner[g_mangle(g_param_name(p[0]))] = 1 }
+        G_IN_CLOSURE = G_IN_CLOSURE + 1
+        g_free_stmt(e[4], inner, out)
+        G_IN_CLOSURE = G_IN_CLOSURE - 1
+    }
+}
+
+func g_closure_captured(body) {
+    var out = {}
+    G_CLOSURE_ONLY = True
+    G_IN_CLOSURE = 0
+    g_free_stmt(body, {}, out)
+    G_CLOSURE_ONLY = False
+    return out
+}
+
+// Classes
+func g_collect_classes(s, out) {
+    var tag = s[0]
+    if tag == "Block" or tag == "Multi" { for x in s[2] { g_collect_classes(x, out) } }
+    elif tag == "ClassDef" {
+        var methods = {}
+        var body = s[4]
+        if body[0] == "Block" {
+            for m in body[2] { if m[0] == "FuncDef" { methods["m:" + m[2]] = 1 } }
+        }
+        out[s[2]] = [s[3], methods]
+    }
+}
+
+func g_resolve_method_owner(classes, start, method) {
+    var cur = start
+    var guard = 0
+    while cur != null {
+        guard = guard + 1
+        if guard > 1000 { return null }
+        var info = classes[cur]
+        if info == null { return null }
+        if info[1]["m:" + method] != null { return cur }
+        cur = info[0]
+    }
+    return null
+}
+
+// set of "Class\tmethod" strings for methods some subclass overrides
+func g_overridable(classes) {
+    var children = {}
+    for name in classes.keys() {
+        var p = classes[name][0]
+        if p != null {
+            if children[p] == null { children[p] = [] }
+            children[p].push(name)
+        }
+    }
+    var over = {}
+    for name2 in classes.keys() {
+        var info = classes[name2]
+        for mkey in info[1].keys() {
+            var method = mkey.substring(2, len(mkey))
+            var stack = []
+            if children[name2] != null { for c in children[name2] { stack.push(c) } }
+            var visited = {}
+            while len(stack) > 0 {
+                var desc = stack.pop()
+                if visited[desc] != null { continue }
+                visited[desc] = 1
+                var dinfo = classes[desc]
+                if dinfo != null {
+                    if dinfo[1]["m:" + method] != null {
+                        over[name2 + "\t" + method] = 1
+                        break
+                    }
+                    if children[desc] != null { for c2 in children[desc] { stack.push(c2) } }
+                }
+            }
+        }
+    }
+    return over
+}

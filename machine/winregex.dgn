@@ -1,0 +1,464 @@
+// POSIX extended regular expressions for every target except Linux: Windows has no
+// regcomp, and the layouts of the Apple and Android structures differ from glibc.
+// Same entry points and result layout as glibc: wreCompile, wreExec and wreFree take
+// the arguments of regcomp, regexec and regfree.
+//
+// Supported: literals, `.`, bracket expressions with ranges and [:class:] names,
+// groups, `|`, `* + ? {m} {m,} {m,n}`, `^`, `$` and the glibc escapes \w \W \s \S
+// \b \B \< \>. Bytes are matched one at a time (the "C" locale). Back-references
+// are rejected. The match at a start position is the longest one reachable;
+// groups take the first path (greedy, left to right) that reaches that end.
+//
+// A compiled expression is an array of 24-byte instructions (op, a, b); jump
+// distances are relative so a block can be moved or copied. The matcher keeps an
+// explicit backtrack stack and a visited bit per (instruction, offset), so the
+// work is bounded by program size times text length.
+//
+// ops: 0 byte, 1 any, 2 class, 3 split, 4 jump, 5 save, 6 bol, 7 eol,
+//      8 word boundary, 9 not word boundary, 10 word start, 11 word end, 12 match
+// A parse context is 80 bytes: program, count, capacity, text, offset, groups,
+// error, depth, class list.
+
+func wreEmit(ctx,op,a,b) {
+    var n=load(ctx+8)
+    if n>=load(ctx+16) {
+        var cap=load(ctx+16)*2+64
+        if cap>400000 {store(ctx+48,1) return 0}
+        store(ctx,C_realloc(load(ctx),cap*24)) store(ctx+16,cap)
+    }
+    var p=load(ctx)+n*24
+    store(p,op) store(p+8,a) store(p+16,b)
+    store(ctx+8,n+1)
+    return n
+}
+func wreInsert(ctx,at,op,a,b) {
+    wreEmit(ctx,12,0,0)
+    if load(ctx+48)!=0 {return 0}
+    var p=load(ctx)+at*24
+    C_memmove(p+24,p,(load(ctx+8)-1-at)*24)
+    store(p,op) store(p+8,a) store(p+16,b)
+    return 0
+}
+func wreCopy(ctx,from,count) {
+    var k=0
+    while k<count {
+        var p=load(ctx)+(from+k)*24
+        var op=load(p) var a=load(p+8) var b=load(p+16)
+        wreEmit(ctx,op,a,b)
+        if load(ctx+48)!=0 {return 0}
+        k=k+1
+    }
+    return 0
+}
+func wreBit(bm,c) {
+    var q=bm+(c>>3)
+    poke(q,octet(q) | (1<<(c&7)))
+    return 0
+}
+func wreIsWord(c) {
+    if c>=48 and c<=57 {return 1}
+    if c>=65 and c<=90 {return 1}
+    if c>=97 and c<=122 {return 1}
+    if c==95 {return 1}
+    return 0
+}
+func wreIsSpace(c) {
+    if c==32 or c>=9 and c<=13 {return 1}
+    return 0
+}
+func wreNewClass(ctx) {
+    var bm=C_calloc(1,40)
+    store(bm+32,load(ctx+64)) store(ctx+64,bm)
+    return bm
+}
+func wreFill(bm,which,flip) {
+    var c=1
+    while c<256 {
+        var yes=0
+        if which==0 {yes=wreIsWord(c)}
+        elif which==1 {yes=wreIsSpace(c)}
+        if yes!=flip {wreBit(bm,c)}
+        c=c+1
+    }
+    return 0
+}
+// Named bracket class at text+off; returns its length including ":]" or 0.
+func wreNamed(text,bm) {
+    var c=1 var found=0 var size=0
+    if C_strncmp(text,"alpha:]",7)==0 {size=7 found=1}
+    elif C_strncmp(text,"digit:]",7)==0 {size=7 found=2}
+    elif C_strncmp(text,"alnum:]",7)==0 {size=7 found=3}
+    elif C_strncmp(text,"upper:]",7)==0 {size=7 found=4}
+    elif C_strncmp(text,"lower:]",7)==0 {size=7 found=5}
+    elif C_strncmp(text,"space:]",7)==0 {size=7 found=6}
+    elif C_strncmp(text,"blank:]",7)==0 {size=7 found=7}
+    elif C_strncmp(text,"punct:]",7)==0 {size=7 found=8}
+    elif C_strncmp(text,"print:]",7)==0 {size=7 found=9}
+    elif C_strncmp(text,"graph:]",7)==0 {size=7 found=10}
+    elif C_strncmp(text,"cntrl:]",7)==0 {size=7 found=11}
+    elif C_strncmp(text,"xdigit:]",8)==0 {size=8 found=12}
+    if found==0 {return 0}
+    while c<256 {
+        var yes=0
+        var up=0 var low=0 var dig=0
+        if c>=65 and c<=90 {up=1}
+        if c>=97 and c<=122 {low=1}
+        if c>=48 and c<=57 {dig=1}
+        if found==1 {yes=up+low}
+        elif found==2 {yes=dig}
+        elif found==3 {yes=up+low+dig}
+        elif found==4 {yes=up}
+        elif found==5 {yes=low}
+        elif found==6 {yes=wreIsSpace(c)}
+        elif found==7 {
+            if c==32 or c==9 {yes=1}
+        } elif found==8 {
+            if c>32 and c<127 and up+low+dig==0 {yes=1}
+        } elif found==9 {
+            if c>=32 and c<127 {yes=1}
+        } elif found==10 {
+            if c>32 and c<127 {yes=1}
+        } elif found==11 {
+            if c<32 or c==127 {yes=1}
+        } else {
+            if dig==1 or c>=65 and c<=70 or c>=97 and c<=102 {yes=1}
+        }
+        if yes!=0 {wreBit(bm,c)}
+        c=c+1
+    }
+    return size
+}
+func wreBracket(ctx) {
+    var text=load(ctx+24)
+    var bm=wreNewClass(ctx)
+    var invert=0
+    if octet(text+load(ctx+32))==94 {invert=1 store(ctx+32,load(ctx+32)+1)}
+    var first=1
+    while 1 {
+        var c=octet(text+load(ctx+32))
+        if c==0 {store(ctx+48,1) return 0}
+        if c==93 and first==0 {store(ctx+32,load(ctx+32)+1) break}
+        first=0
+        if c==91 and (octet(text+load(ctx+32)+1)==58 or octet(text+load(ctx+32)+1)==61 or octet(text+load(ctx+32)+1)==46) {
+            var size=0
+            if octet(text+load(ctx+32)+1)==58 {size=wreNamed(text+load(ctx+32)+2,bm)}
+            if size==0 {store(ctx+48,1) return 0}
+            store(ctx+32,load(ctx+32)+2+size)
+            continue
+        }
+        store(ctx+32,load(ctx+32)+1)
+        var hi=c
+        if octet(text+load(ctx+32))==45 and octet(text+load(ctx+32)+1)!=93 and octet(text+load(ctx+32)+1)!=0 {
+            hi=octet(text+load(ctx+32)+1)
+            store(ctx+32,load(ctx+32)+2)
+            if hi<c {store(ctx+48,1) return 0}
+        }
+        var r=c
+        while r<=hi {wreBit(bm,r) r=r+1}
+    }
+    if invert {
+        var n=1
+        while n<256 {
+            var q=bm+(n>>3)
+            poke(q,octet(q) ^ (1<<(n&7)))
+            n=n+1
+        }
+        poke(bm,octet(bm) & 254)
+    }
+    wreEmit(ctx,2,bm,0)
+    return 0
+}
+func wreAtom(ctx) {
+    var text=load(ctx+24)
+    var c=octet(text+load(ctx+32))
+    store(ctx+32,load(ctx+32)+1)
+    if c==40 {
+        var g=load(ctx+40)+1
+        store(ctx+40,g) store(ctx+56,load(ctx+56)+1)
+        wreEmit(ctx,5,g*2,0)
+        wreAlt(ctx)
+        if octet(text+load(ctx+32))!=41 {store(ctx+48,1) return 0}
+        store(ctx+32,load(ctx+32)+1) store(ctx+56,load(ctx+56)-1)
+        wreEmit(ctx,5,g*2+1,0)
+        return 0
+    }
+    if c==46 {wreEmit(ctx,1,0,0) return 0}
+    if c==91 {return wreBracket(ctx)}
+    if c==94 {wreEmit(ctx,6,0,0) return 0}
+    if c==36 {wreEmit(ctx,7,0,0) return 0}
+    if c==42 or c==43 or c==63 {store(ctx+48,1) return 0}
+    if c==92 {
+        var e=octet(text+load(ctx+32))
+        if e==0 {store(ctx+48,1) return 0}
+        store(ctx+32,load(ctx+32)+1)
+        if e>=49 and e<=57 {store(ctx+48,1) return 0}
+        if e==119 or e==87 {
+            var wc=wreNewClass(ctx)
+            var flip=0
+            if e==87 {flip=1}
+            wreFill(wc,0,flip) wreEmit(ctx,2,wc,0) return 0
+        }
+        if e==115 or e==83 {
+            var sc=wreNewClass(ctx)
+            var flip2=0
+            if e==83 {flip2=1}
+            wreFill(sc,1,flip2) wreEmit(ctx,2,sc,0) return 0
+        }
+        if e==98 {wreEmit(ctx,8,0,0) return 0}
+        if e==66 {wreEmit(ctx,9,0,0) return 0}
+        if e==60 {wreEmit(ctx,10,0,0) return 0}
+        if e==62 {wreEmit(ctx,11,0,0) return 0}
+        wreEmit(ctx,0,e,0)
+        return 0
+    }
+    wreEmit(ctx,0,c,0)
+    return 0
+}
+func wreNumber(ctx) {
+    var text=load(ctx+24)
+    var v=-1
+    while octet(text+load(ctx+32))>=48 and octet(text+load(ctx+32))<=57 {
+        if v<0 {v=0}
+        v=v*10+octet(text+load(ctx+32))-48
+        if v>255 {store(ctx+48,1) return 0}
+        store(ctx+32,load(ctx+32)+1)
+    }
+    return v
+}
+// Repeat the block that starts at `at` between lo and hi times; hi -1 means no limit.
+// Split instructions that must jump to the end are chained through their b field
+// (index+1 of the previous one) until the end is known.
+func wreRepeat(ctx,at,lo,hi) {
+    var size=load(ctx+8)-at
+    if hi==0 {store(ctx+8,at) return 0}
+    if hi<0 {
+        if lo==0 {
+            wreInsert(ctx,at,3,1,size+2)
+            wreEmit(ctx,4,0-(size+1),0)
+            return 0
+        }
+        var more=1
+        while more<lo {wreCopy(ctx,at,size) more=more+1}
+        wreEmit(ctx,3,0-size,1)
+        return 0
+    }
+    var chain=0
+    var body=at
+    if lo==0 {
+        wreInsert(ctx,at,3,1,0)
+        chain=at+1
+        body=at+1
+    } else {
+        var more2=1
+        while more2<lo {wreCopy(ctx,at,size) more2=more2+1}
+    }
+    var extra=hi-lo
+    if lo==0 {extra=extra-1}
+    var made=0
+    while made<extra {
+        var sp=wreEmit(ctx,3,1,chain)
+        chain=sp+1
+        wreCopy(ctx,body,size)
+        made=made+1
+    }
+    var stop=load(ctx+8)
+    while chain!=0 {
+        var cur=chain-1
+        var link=load(load(ctx)+cur*24+16)
+        store(load(ctx)+cur*24+16,stop-cur)
+        chain=link
+    }
+    return 0
+}
+func wreSeq(ctx) {
+    var text=load(ctx+24)
+    while load(ctx+48)==0 {
+        var c=octet(text+load(ctx+32))
+        if c==0 or c==124 {return 0}
+        if c==41 {
+            if load(ctx+56)==0 {store(ctx+48,1)}
+            return 0
+        }
+        var at=load(ctx+8)
+        wreAtom(ctx)
+        while load(ctx+48)==0 {
+            var q=octet(text+load(ctx+32))
+            if q==42 {store(ctx+32,load(ctx+32)+1) wreRepeat(ctx,at,0,-1)}
+            elif q==43 {store(ctx+32,load(ctx+32)+1) wreRepeat(ctx,at,1,-1)}
+            elif q==63 {store(ctx+32,load(ctx+32)+1) wreRepeat(ctx,at,0,1)}
+            elif q==123 {
+                store(ctx+32,load(ctx+32)+1)
+                var lo=wreNumber(ctx) var hi=lo
+                if lo<0 {store(ctx+48,1) return 0}
+                if octet(text+load(ctx+32))==44 {
+                    store(ctx+32,load(ctx+32)+1)
+                    hi=wreNumber(ctx)
+                    if hi>=0 and hi<lo {store(ctx+48,1) return 0}
+                }
+                if octet(text+load(ctx+32))!=125 {store(ctx+48,1) return 0}
+                store(ctx+32,load(ctx+32)+1)
+                wreRepeat(ctx,at,lo,hi)
+            }
+            else {break}
+        }
+    }
+    return 0
+}
+func wreAlt(ctx) {
+    var text=load(ctx+24)
+    var jumps=0
+    while load(ctx+48)==0 {
+        var at=load(ctx+8)
+        wreSeq(ctx)
+        if octet(text+load(ctx+32))!=124 {break}
+        store(ctx+32,load(ctx+32)+1)
+        wreInsert(ctx,at,3,1,0)
+        var j=wreEmit(ctx,4,0,jumps)
+        jumps=j+1
+        store(load(ctx)+at*24+16,load(ctx+8)-at)
+    }
+    var stop=load(ctx+8)
+    while jumps!=0 {
+        var cur=jumps-1
+        var link=load(load(ctx)+cur*24+16)
+        store(load(ctx)+cur*24+8,stop-cur)
+        jumps=link
+    }
+    return 0
+}
+func wreFreeClasses(bm) {
+    while bm!=0 {
+        var nx=load(bm+32)
+        C_free(bm)
+        bm=nx
+    }
+    return 0
+}
+// regcomp(re, pattern, flags): 0 on success. `re` holds program, groups, count, classes.
+func wreCompile(re,pattern,flags) {
+    var ctx=C_calloc(1,80)
+    store(ctx,C_malloc(24*64)) store(ctx+16,64) store(ctx+24,pattern)
+    wreAlt(ctx)
+    if octet(pattern+load(ctx+32))!=0 {store(ctx+48,1)}
+    wreEmit(ctx,12,0,0)
+    var bad=load(ctx+48)
+    if bad!=0 {
+        C_free(load(ctx)) wreFreeClasses(load(ctx+64)) C_free(ctx)
+        return 2
+    }
+    store(re,load(ctx)) store(re+8,load(ctx+40)) store(re+16,load(ctx+8)) store(re+24,load(ctx+64))
+    C_free(ctx)
+    return 0
+}
+func wreFree(re) {
+    if load(re)!=0 {C_free(load(re)) wreFreeClasses(load(re+24))}
+    store(re,0) store(re+24,0)
+    return 0
+}
+func wreWordAt(text,total,at) {
+    if at<0 or at>=total {return 0}
+    return wreIsWord(octet(text+at))
+}
+// regexec(re, text, count, matches, flags): 0 on a match, 1 when there is none.
+// Matches are pairs of 32-bit offsets, -1 for a group that did not take part.
+func wreExec(re,text,count,pm,flags) {
+    var prog=load(re) var groups=load(re+8) var size=load(re+16)
+    var total=C_strlen(text)
+    var slots=(groups+1)*2
+    var bits=size*(total+1)
+    var memo=0
+    if bits<2147483648 {memo=C_calloc(1,(bits>>3)+1)}
+    var cap=C_calloc(slots,8) var best=C_calloc(slots,8)
+    var room=256
+    var stack=C_malloc(room*24)
+    var found=0 var start=0
+    while start<=total and found==0 {
+        var z=0
+        while z<slots {store(cap+z*8,-1) z=z+1}
+        var top=0 var pc=0 var si=start var last=-1
+        while 1 {
+            var dead=0
+            if memo!=0 {
+                var bit=pc*(total+1)+si
+                var q=memo+(bit>>3) var mask=1<<(bit&7)
+                if octet(q) & mask {dead=1} else {poke(q,octet(q) | mask)}
+            }
+            if dead==0 {
+                var ip=prog+pc*24
+                var op=load(ip) var a=load(ip+8) var b=load(ip+16)
+                if op==0 {
+                    if si<total and octet(text+si)==a {pc=pc+1 si=si+1} else {dead=1}
+                } elif op==1 {
+                    if si<total {pc=pc+1 si=si+1} else {dead=1}
+                } elif op==2 {
+                    if si<total and octet(a+(octet(text+si)>>3)) & (1<<(octet(text+si)&7)) {pc=pc+1 si=si+1} else {dead=1}
+                } elif op==3 {
+                    if top>=room {
+                        room=room*2
+                        stack=C_realloc(stack,room*24)
+                    }
+                    var e1=stack+top*24
+                    store(e1,0) store(e1+8,pc+b) store(e1+16,si)
+                    top=top+1 pc=pc+a
+                } elif op==4 {
+                    pc=pc+a
+                } elif op==5 {
+                    if top>=room {
+                        room=room*2
+                        stack=C_realloc(stack,room*24)
+                    }
+                    var e2=stack+top*24
+                    store(e2,1) store(e2+8,a) store(e2+16,load(cap+a*8))
+                    top=top+1
+                    store(cap+a*8,si) pc=pc+1
+                } elif op==6 {
+                    if si==0 {pc=pc+1} else {dead=1}
+                } elif op==7 {
+                    if si==total {pc=pc+1} else {dead=1}
+                } elif op>=8 and op<=11 {
+                    var before=wreWordAt(text,total,si-1)
+                    var after=wreWordAt(text,total,si)
+                    var ok=0
+                    if op==8 {ok=before!=after}
+                    elif op==9 {ok=before==after}
+                    elif op==10 {ok=before==0 and after==1}
+                    else {ok=before==1 and after==0}
+                    if ok {pc=pc+1} else {dead=1}
+                } else {
+                    if si>last {
+                        last=si
+                        var k2=0
+                        while k2<slots {store(best+k2*8,load(cap+k2*8)) k2=k2+1}
+                    }
+                    dead=1
+                }
+            }
+            if dead {
+                var again=0
+                while top>0 and again==0 {
+                    top=top-1
+                    var e3=stack+top*24
+                    if load(e3)==1 {store(cap+load(e3+8)*8,load(e3+16))}
+                    else {pc=load(e3+8) si=load(e3+16) again=1}
+                }
+                if again==0 {break}
+            }
+        }
+        if last>=0 {found=1 store(best,start) store(best+8,last)}
+        else {start=start+1}
+    }
+    if found {
+        var i=0
+        while i<count {
+            var so=-1 var eo=-1
+            if i<=groups {so=load(best+i*2*8) eo=load(best+(i*2+1)*8)}
+            if so<0 or eo<0 {so=-1 eo=-1}
+            store32(pm+i*8,so) store32(pm+i*8+4,eo)
+            i=i+1
+        }
+    }
+    C_free(stack) C_free(cap) C_free(best)
+    if memo!=0 {C_free(memo)}
+    if found {return 0}
+    return 1
+}

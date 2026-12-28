@@ -1,0 +1,1015 @@
+// Command line front end: usage, version, create, repl, migrate, ui-dump and
+// the shorthands (`dragon file.dgn`, `dragon linux build`). Ordinary Dragon.
+import "time"
+var DIRECT_VERSION="1.0.9"
+var BUILD_DATE="2026-12-28"   // --rebuild puts the current day here
+
+func cli_banner() {
+    showln("")
+    showln("==============================================")
+    showln("          Dragon Programming Language")
+    showln("==============================================")
+    showln("Version:   Dragon Programming Language v"+DIRECT_VERSION+" (Direct)")
+    showln("Build:     "+BUILD_DATE)
+    showln("Author:    Aavesh Jilani")
+    showln("----------------------------------------------")
+    showln("Platform:  "+os.name())
+    showln("Arch:      "+os.arch())
+    showln("==============================================")
+}
+// The day of this build. DRAGON_BUILD_DATE sets it, so that building the
+// compiler twice gives the same file even around midnight.
+func cli_today() {
+    var given=os.getenv("DRAGON_BUILD_DATE")
+    if given!=null and len(given)==10 {return given}
+    return time.date_now()["str"].substring(0,10)
+}
+// The compiler source with that day in place of the one written in it.
+func cli_dated(src) {
+    var start="var BUILD_DATE=\"" var at=src.index_of(start)
+    if at<0 {raise "machine/cli.dgn has no BUILD_DATE"}
+    var rest=src.substring(at+len(start),len(src))
+    return src.substring(0,at+len(start))+cli_today()+rest.substring(rest.index_of("\""),len(rest))
+}
+func cli_version() {
+    showln("Dragon v"+DIRECT_VERSION)
+    showln("Build:     "+BUILD_DATE)
+    showln("Target:    "+hostTarget())
+    showln("Author:    Aavesh Jilani")
+}
+func cli_usage() {
+    cli_banner()
+    showln("USAGE:")
+    showln("  dragon <file.dgn> [args...]       Compile and run a script file")
+    showln("  dragon run <file.dgn> [args...]   Same, explicit form")
+    showln("  dragon --repl                     Start the interactive shell")
+    showln("  dragon -c <in> -o <out>           Compile to a native executable")
+    showln("  dragon -c <in> -o <out> --window  Executable with no console window (Windows)")
+    showln("  dragon -c <in> -o <out> --lib     Compile to a shared library (+ C header)")
+    showln("  dragon -c <in> -o <out> --freestanding   Integer-only program with a static 256 KiB heap")
+    showln("  dragon -c <in> -o <out> --generic        Disable scalar and SSE2 specialisation")
+    showln("  dragon -c <in> -o <out> --target <t1,t2,...>   Cross-compile (no other toolchain needed)")
+    showln("      linux-x64, linux-arm64, windows-x64, windows-arm64, linux-all, windows-all")
+    showln("      linux-arm32 (ARMv7, soft-float ABI), android-arm64, android-arm32 (armeabi-v7a), android-x64, android-all (libraries and apps)")
+    showln("      ios-arm64, ios-arm64-sim, ios-x86_64-sim, ios-all, macos-arm64, macos-x64 (libraries)")
+    showln("        Android -> <out>/jniLibs/<abi>/lib<name>.so")
+    showln("        iOS     -> <out>/ios/<slice>/lib<name>.a, plus --xcframework")
+    showln("        --jni-package <pkg> --jni-class <Class>   JNI wrappers inside the .so")
+    showln("  dragon -c file.dgn --target avr-atmega328p|avr-mega -o firmware.hex")
+    showln("  dragon -c file.c|file.cpp|file.ino --target avr-uno|avr-nano|avr-atmega328p [--include-dir dir] -o firmware.hex   (C and limited C++, no external compiler)")
+    showln("  dragon -c file.dgn --target avr-uno -o firmware.hex   (import \"avr/native\" for C header/source bridge)")
+    showln("  dragon -c file.dgn --target esp8266-image -o firmware.bin   (ROM-load image; GPIO subset)")
+    showln("  dragon -c file.dgn --target cortex-m-ram|rp2040-ram|stm32f103-ram -o firmware.elf")
+    showln("  dragon -c file.dgn --target xtensa-ram|esp8266-ram|esp32-ram|esp32s2-ram|esp32s3-ram --load-address ADDR --stack-address ADDR -o firmware.elf")
+    showln("  dragon -c file.dgn --target rv32-ram --load-address 0x80000000 --stack-address 0x80010000 -o firmware.elf")
+    showln("  dragon -c file.dgn --target esp32c3-ram --load-address 0x40380000 --stack-address 0x3fc90000 -o firmware.bin")
+    showln("  dragon -c file.c|file.cpp --target rv32-ram|esp32c3-ram -o firmware    (integer C/C++ subset)")
+    showln("  dragon -c file.dgn --target esp32c3-ram -o firmware.bin   (import \"rv32/native\" for C header bridge; stack default 0x3fcd0000)")
+    showln("       --include-dir DIR          Add embedded C header/object search directory")
+    showln("  dragon -c <in> -o <out> --target wasm32        WebAssembly with a loader for web pages and Node (--lib for a library)")
+    showln("  dragon -c <in> -o <out> --target wasm32-wasi   WebAssembly for wasmtime and other WASI hosts")
+    showln("  dragon -c <in> -o <out> --gpu     Run gpu.map and gpu.sum on the graphics card (--gpu-single: 32-bit decimals)")
+    showln("  dragon --baremetal x86_64|aarch64|riscv64|x86_64-uefi|aarch64-uefi <in> -o <out>")
+    showln("")
+    showln("  dragon add <name>[@version] | remove <name> | install [--frozen] | update [name] | search [text]")
+    showln("        Packages from "+PK_OFFICIAL)
+    showln("        (set DRAGON_REGISTRY to use another registry; a warning is printed)")
+    showln("  dragon create <name> [--package <id>] [--platforms android,ios,windows,linux|all]")
+    showln("        Scaffold a UI app: package.json, lib/main.dgn, lib/pages/home.dgn, assets/")
+    showln("  dragon build [dir] --platform linux|android|ios|windows [-o path]")
+    showln("        Build the native app artifacts and host projects (needs package.json)")
+    showln("  dragon run [dir]                  Build and launch a project for this computer")
+    showln("  dragon keystore [dir]             Create the key that signs Android release builds")
+    showln("  dragon linux init | build | run   Linux desktop build")
+    showln("  dragon android init | build | run [--release]   Android project (Gradle)")
+    showln("  dragon windows init | build | run [--release]   Windows project (dotnet build when the SDK is installed)")
+    showln("  dragon ios init | build [--simulator] | run      iOS project inputs (building needs macOS)")
+    showln("  dragon preview [dir] [--port N] [--open]  Browser preview with hot restart")
+    showln("  dragon run --platform android [dir] [--watch]  Build, install with adb, start; --watch relaunches on changes")
+    showln("  dragon ui-dump [dir] [--tap TEXT|--event ID|--type HINT=TEXT|--tick MS|--back|--pretty|--all]")
+    showln("        Headless: print the widget tree as JSON; useful for tests and CI")
+    showln("  dragon migrate [paths] [--dry-run] [--strings] [--table file]")
+    showln("        Port Dragon 1 code (Flutter-style names) to the Dragon 2 vocabulary")
+    showln("  dragon --rebuild [-o path]        Rebuild this compiler from its own sources")
+    showln("  dragon help [command]             Details for create, build, run, repl, ui-dump, migrate")
+    showln("  dragon -v, --version              Show version information")
+}
+func cli_help(topics) {
+    var t=null
+    if len(topics)>0 {t=topics[0]}
+    if t==null {cli_usage() return null}
+    if t=="create" {
+        showln("dragon create <name> [--package <reverse.dns.id>] [--platforms android,ios,windows,linux|all]")
+        showln("  Makes <name>/ with package.json, lib/main.dgn, lib/pages/home.dgn, assets/ and .gitignore.")
+        showln("  --package    application id, default com.example.<name>")
+        showln("  --platforms  platforms to declare in package.json, default all four")
+        showln("  Platform host projects are generated by `dragon build --platform <p>`.")
+    } elif t=="build" {
+        showln("dragon build [dir] --platform linux|android|ios|windows [-o path]")
+        showln("  Reads dir/package.json (main defaults to lib/main.dgn). Writes the native UI library and")
+        showln("  the platform host project under dir/build/<platform> unless -o is given.")
+        showln("  Android: also runs Gradle (the project's wrapper, else `gradle wrapper`, else `gradle`) and prints the APK")
+        showln("  path. --release builds a release APK and an AAB for Google Play, signed when key.properties is")
+        showln("  present (see `dragon help keystore`); the default is assembleDebug.")
+        showln("  The app version comes from \"version\" and \"build\" in package.json; raise \"build\" for every upload.")
+        showln("  `dragon run --platform android [dir]` then installs the APK with adb and starts the app.")
+        showln("  Windows: runs `dotnet build` in the project when the .NET 8 SDK is installed; `dragon run --platform windows` starts it.")
+        showln("  Projects live in the app folder: android/ (or \"androidDir\"), ios/ and windows/ (or the")
+        showln("  \"dir\" of the \"ios\"/\"windows\" object). An existing project there is kept: only its native library and")
+        showln("  assets are updated. --force writes the host files again.")
+        showln("  Needs the Android SDK (ANDROID_HOME). --backend is accepted and ignored; builds are always optimised.")
+    } elif t=="keystore" {
+        showln("dragon keystore [dir]")
+        showln("  Makes dir/upload.jks with the JDK's keytool and dir/key.properties, which holds its password.")
+        showln("  CI can use DRAGON_KEYSTORE, DRAGON_STORE_PASSWORD, DRAGON_KEY_ALIAS and DRAGON_KEY_PASSWORD instead.")
+    } elif t=="run" {
+        showln("dragon run <file.dgn> [args...]   compile to a temporary program and run it")
+        showln("dragon run [dir]                  build and launch a project for this computer")
+        showln("  The exit status of the program becomes the exit status of dragon.")
+    } elif t=="repl" or t=="--repl" {
+        showln("dragon --repl")
+        showln("  Type an expression to see its value, or a statement to run it.")
+        showln("  Unfinished blocks continue on the next line. Commands:")
+        showln("    help  .reset  .history  .load <file>  exit")
+        showln("  Each input is compiled to machine code together with what you entered before. Earlier")
+        showln("  inputs run again silently, so programs that read stdin or have side effects other than")
+        showln("  printing run those again too.")
+    } elif t=="ui-dump" {
+        showln("dragon ui-dump [dir] [--tap TEXT] [--event ID] [--type HINT=TEXT] [--tick MS] [--back] [--platform] [--pretty] [--all]")
+        showln("  Compiles lib/main.dgn with --app --test-main, replays the actions in order and prints the")
+        showln("  final frame as JSON (--all prints every frame, --pretty indents).")
+    } elif t=="migrate" {
+        showln("dragon migrate [paths] [--dry-run] [--strings] [--table file]")
+        showln("  Rewrites .dgn and .md files from Dragon 1 names to Dragon 2 names using tools/renames.txt.")
+    } else {
+        showln("no help for '"+t+"'. Topics: create build run repl ui-dump migrate")
+        return 2
+    }
+    return 0
+}
+
+// Helpers
+func cli_slurp(path) {
+    var t=file.read_all(path)
+    if t==null {return ""}
+    return t.split("\r\n").join("\n")
+}
+func cli_has(list,x) {return list.contains(x)}
+func cli_flag(args,name) {
+    var i=0
+    while i<len(args) {
+        if args[i]==name {
+            if i+1>=len(args) {raise name+" needs a value"}
+            return args[i+1]
+        }
+        i=i+1
+    }
+    return null
+}
+func cli_exe_name(base) {
+    if os.name()=="windows" {return base+".exe"}
+    return base
+}
+
+// Create
+func cli_valid_name(n) {
+    if n=="" {return False}
+    var i=0
+    while i<len(n) {
+        var o=ord(n[i])
+        var ok=(o>=65 and o<=90) or (o>=97 and o<=122) or (o>=48 and o<=57 and i>0) or ((o==45 or o==95) and i>0)
+        if not ok {return False}
+        i=i+1
+    }
+    return True
+}
+func cli_default_package(name) {
+    var id=""
+    for c in name {
+        var o=ord(c)
+        if o>=65 and o<=90 {id=id+chr(o+32)}
+        elif (o>=97 and o<=122) or (o>=48 and o<=57) {id=id+c}
+    }
+    if id=="" or ord(id[0])<97 {id="app"+id}
+    return "com.example."+id
+}
+func cli_valid_package(p) {
+    var parts=p.split(".")
+    if len(parts)<2 {return False}
+    for part in parts {
+        if part=="" {return False}
+        var i=0
+        while i<len(part) {
+            var o=ord(part[i])
+            var ok=(o>=97 and o<=122) or (o>=65 and o<=90) or o==95 or (o>=48 and o<=57 and i>0)
+            if not ok {return False}
+            i=i+1
+        }
+    }
+    return True
+}
+func cli_json_quote(s) {
+    return json.encode(s)
+}
+func cli_main_template(name) {
+    var t="import \"dragon/ui\" as *\nimport \"pages/home\" as *\n\n\nfunc main() {\n    runApp(App(\n        title: \"@NAME@\",\n        theme: ThemeSpec(colorScheme: Palette.fromSeed(Colors.indigo)),\n        home: HomePage()\n    ))\n}\n"
+    return t.replace("@NAME@",name)
+}
+func cli_home_template(name) {
+    var t="import \"dragon/ui\" as *\n\nclass HomePage extends Component {\n    func state() { return {count: 0} }\n\n    func build(ctx, s) {\n        add = func() { ctx.set({count: s.count + 1}) }\n        return Screen(\n            topBar: TopBar(title: Text(\"@NAME@\")),\n            body: Col([\n                Text(\"You have tapped the button this many times:\"),\n                Text(str(s.count), size: 48, bold: True),\n                Button(\"Add one\", icon: Icons.add, onTap: add)\n            ], gap: 16, main: \"center\").centered(),\n            actionButton: ActionButton(onTap: add, child: Icon(Icons.add))\n        )\n    }\n}\n"
+    return t.replace("@NAME@",name)
+}
+// creates the upload key that signs release builds; an existing key is never replaced
+func cli_keystore(rest) {
+    var dir="."
+    if len(rest)>0 {dir=rest[0]}
+    if dir=="--help" or dir=="-h" {cli_help(["keystore"]) return 0}
+    if not file.exists(ca_join(dir,"package.json")) {showln("Error: no package.json in "+dir) return 1}
+    var store=ca_join(dir,"upload.jks")
+    var props=ca_join(dir,"key.properties")
+    if file.exists(store) or file.exists(props) {
+        showln("Error: "+store+" or "+props+" already exists. Keep it: updates on Google Play must use the same key.")
+        return 1
+    }
+    var ignore=ca_join(dir,".gitignore")
+    var old=""
+    if file.exists(ignore) {old=file.read_all(ignore)}
+    if not old.contains("key.properties") {
+        if old!="" and not old.ends_with("\n") {old=old+"\n"}
+        file.write(ignore,old+"key.properties\n*.jks\n")
+    }
+    showln("keytool will now ask for a password and your name. Remember the password.")
+    var tool="keytool"
+    var home=os.getenv("JAVA_HOME")
+    if home!=null and home!="" {
+        var exe=ca_join(home,"bin/keytool")
+        if os.name()=="windows" {exe=exe+".exe"}
+        if file.exists(exe) {tool="\""+exe+"\""}
+    }
+    var rc=os.system(tool+" -genkeypair -v -keystore \""+store+"\" -alias upload -keyalg RSA -keysize 2048 -validity 10000")
+    if rc!=0 or not file.exists(store) {
+        showln("Error: no key was created. keytool comes with the JDK: put its bin folder on PATH or set JAVA_HOME.")
+        return 1
+    }
+    file.write(props,"storeFile=upload.jks\nstorePassword=\nkeyAlias=upload\nkeyPassword=\n")
+    showln("")
+    showln("Created "+store+" and "+props)
+    showln("1. Open key.properties and type the password after storePassword=")
+    showln("2. Back up both files somewhere safe and never commit them.")
+    showln("3. Build with: dragon build --platform android --release")
+    return 0
+}
+
+func cli_manifest(name,package,platforms) {
+    var q=[]
+    for p in platforms {q.push("\""+p+"\"")}
+    var lines=["{","  \"name\": "+cli_json_quote(name)+",","  \"package\": "+cli_json_quote(package)+",","  \"platforms\": ["+q.join(", ")+"],","  \"runtime\": \"app\",","  \"version\": \"1.0.0\",","  \"build\": 1,","  \"main\": \"lib/main.dgn\""]
+    if platforms.contains("android") {lines[len(lines)-1]=lines[len(lines)-1]+"," lines.push("  \"androidDir\": \"android\",") lines.push("  \"abis\": [\"arm64-v8a\", \"armeabi-v7a\", \"x86_64\"]")}
+    if platforms.contains("ios") {lines[len(lines)-1]=lines[len(lines)-1]+"," lines.push("  \"ios\": { \"bundleId\": "+cli_json_quote(package)+", \"minVersion\": \"16.0\" }")}
+    if platforms.contains("windows") {lines[len(lines)-1]=lines[len(lines)-1]+"," lines.push("  \"windows\": { \"title\": "+cli_json_quote(name)+" }")}
+    if platforms.contains("linux") {lines[len(lines)-1]=lines[len(lines)-1]+"," lines.push("  \"linux\": { \"title\": "+cli_json_quote(name)+", \"width\": 960, \"height\": 680 }")}
+    lines.push("}")
+    return lines.join("\n")+"\n"
+}
+func cli_create(args) {
+    if len(args)==0 or args[0]=="--help" or args[0]=="-h" {cli_help(["create"]) return 0}
+    var name=null var package=null var plats="all"
+    var i=0
+    while i<len(args) {
+        var a=args[i]
+        if a=="--package" or a=="--platforms" {
+            if i+1>=len(args) {showln(a+" needs a value") return 2}
+            if a=="--package" {package=args[i+1]} else {plats=args[i+1]}
+            i=i+2
+        } elif a=="--legacy-native" {
+            showln("--legacy-native is not available in Dragon")
+            return 2
+        } elif a.starts_with("-") {
+            showln("unknown option "+a)
+            return 2
+        } elif name==null {name=a i=i+1}
+        else {showln("unexpected argument "+a) return 2}
+    }
+    if name==null {cli_help(["create"]) return 2}
+    var base=ca_base(name)
+    if not cli_valid_name(base) {
+        showln("Error: '"+base+"' is not a valid project name. Use letters, digits, '-' and '_', starting with a letter.")
+        return 2
+    }
+    if package==null {package=cli_default_package(base)}
+    if not cli_valid_package(package) {
+        showln("Error: '"+package+"' is not a valid package id. Use reverse DNS names such as com.example.app.")
+        return 2
+    }
+    var platforms=[]
+    for p in plats.split(",") {
+        var q=p.trim()
+        if q=="all" {platforms=["android","ios","windows","linux"] break}
+        if not ["android","ios","windows","linux"].contains(q) {
+            showln("Error: unknown platform '"+q+"'. Use android, ios, windows, linux or all.")
+            return 2
+        }
+        if not platforms.contains(q) {platforms.push(q)}
+    }
+    if len(platforms)==0 {showln("Error: no platforms given") return 2}
+    if file.exists(name) and (not file.is_dir(name) or len(os.listdir(name))>0) {
+        showln("Error: '"+name+"' already exists and is not empty")
+        return 1
+    }
+    mc_mkdir(name)
+    mc_mkdir(ca_join(name,"lib/pages"))
+    mc_mkdir(ca_join(name,"assets"))
+    var ok=file.write(ca_join(name,"package.json"),cli_manifest(base,package,platforms))
+    ok=file.write(ca_join(name,"lib/main.dgn"),cli_main_template(base)) and ok
+    ok=file.write(ca_join(name,"lib/pages/home.dgn"),cli_home_template(base)) and ok
+    ok=file.write(ca_join(name,"assets/.gitkeep"),"") and ok
+    ok=file.write(ca_join(name,".gitignore"),"build/\n.dragon_docs/\nkey.properties\n*.jks\nandroid/local.properties\n") and ok
+    if not ok {showln("Error: could not write the project files") return 1}
+    showln("Created "+name+"/")
+    showln("  lib/main.dgn   <- your app starts here; screens live in lib/pages/ (import \"pages/home\" as *)")
+    showln("  assets/        <- images, fonts and data files bundled into the app")
+    showln("")
+    showln("Platforms: "+platforms.join(", "))
+    showln("Next:")
+    showln("  cd "+name)
+    showln("  dragon ui-dump --pretty                 # headless: print the first screen as JSON")
+    showln("  dragon build --platform <p>             # "+platforms.join("|"))
+    showln("  dragon run                              # build and launch on this computer")
+    return 0
+}
+
+// Repl
+func cli_unfinished(src) {
+    var depth=0 var i=0 var n=len(src)
+    var quote=""
+    while i<n {
+        var c=src[i]
+        if quote!="" {
+            if c=="\\" {i=i+1}
+            elif c==quote {quote=""}
+        } elif c=="\"" or c=="'" {quote=c}
+        elif c=="/" and i+1<n and src[i+1]=="/" {
+            while i<n and src[i]!="\n" {i=i+1}
+        } elif c=="(" or c=="[" or c=="{" {depth=depth+1}
+        elif c==")" or c=="]" or c=="}" {depth=depth-1}
+        i=i+1
+    }
+    if quote!="" {return True}
+    if depth>0 {return True}
+    var t=src.trim()
+    return len(t)>0 and t[len(t)-1]=="\\"
+}
+func cli_decl_key(chunk) {
+    var t=chunk.trim()
+    for kw in ["func ","class "] {
+        if t.starts_with(kw) {
+            var rest=t.substring(len(kw),len(t))
+            var k=0
+            while k<len(rest) and rest[k]!="(" and rest[k]!=" " and rest[k]!="{" {k=k+1}
+            return kw+rest.substring(0,k)
+        }
+    }
+    return null
+}
+// Keep the useful line of a compile failure: no temp file name, no "lint failed",
+// and no line number, because the line is inside the replayed session.
+func cli_compile_message(text,srcf) {
+    var keep=[]
+    for l in text.split("\n") {
+        var t=l.trim()
+        // the session is replayed as one file, so locations and source lines would mislead
+        if t=="" or t.contains("could not compile") or t.starts_with("-->") or t.starts_with("|") or t.contains(" | ") or (len(t)>1 and t.ends_with(" |")) {continue}
+        t=t.split(srcf).join("<repl>")
+        var at=t.find(" at line ")
+        if at!=null and at>0 {t=t.substring(0,at)}
+        if t.starts_with("dragon: ") {t=t.substring(8,len(t)).trim()}
+        keep.push(t)
+    }
+    return keep.join("\n")
+}
+// status 0: ran, 1: did not compile, 2: ran and failed. Second item is the text to show.
+func cli_attempt(self,work,text) {
+    var srcf=ca_join(work,"r.dgn")
+    var exe=ca_join(work,cli_exe_name("r"))
+    var log=ca_join(work,"log.txt")
+    var outf=ca_join(work,"out.txt")
+    file.write(srcf,text)
+    file.delete(exe)
+    var rc=os.run_capture(self,["-c",srcf,"-o",exe],log)
+    if rc!=0 or not file.exists(exe) {
+        return [1,cli_compile_message(cli_slurp(log)+cli_slurp(log+".err"),srcf),""]
+    }
+    rc=os.run_capture(exe,[],outf)
+    var out=cli_slurp(outf)
+    var err=cli_slurp(outf+".err").trim()
+    if rc!=0 {
+        if err=="" {err="program exited with status "+str(rc)}
+        return [2,out,err]
+    }
+    return [0,out,""]
+}
+// Output of the new input only: everything after the marker line.
+func cli_show_new(out) {
+    var tag="@@dragon-repl-mark@@\n"
+    var at=out.find(tag)
+    if at==null or at<0 {return null}
+    var rest=out.substring(at+len(tag),len(out))
+    if len(rest)>0 {show(rest)}
+}
+func cli_repl(home) {
+    var self=os.exe()
+    if self==null {showln("cannot locate the compiler executable") return 1}
+    var work=os.private_dir()
+    var prelude="func __repl_show(v) {\n    if v != null { showln(v) }\n}\nfunc __repl_mark() {\n    showln(\"@@dragon-repl-mark@@\")\n}\n"
+    showln("Dragon v"+DIRECT_VERSION+" REPL")
+    showln("Type 'help' for commands, 'exit' to quit.")
+    var hist=[]
+    while True {
+        var line=readln("> ")
+        if line==null {showln("") break}
+        var cmd=line.trim()
+        if cmd=="" {continue}
+        if cmd=="exit" or cmd=="quit" or cmd==".exit" or cmd==".quit" {break}
+        if cmd=="help" or cmd==".help" {
+            showln("  <expression>   evaluate and print it")
+            showln("  <statement>    run it (var, assignment, func, class, loops, ...)")
+            showln("  .reset         forget everything entered so far")
+            showln("  .history       show what is kept")
+            showln("  .load <file>   add a file to the session")
+            showln("  exit           leave")
+            continue
+        }
+        if cmd==".reset" {hist=[] showln("session cleared") continue}
+        if cmd==".history" {
+            for h in hist {showln(h)}
+            continue
+        }
+        if cmd.starts_with(".load ") {
+            var path=cmd.substring(6,len(cmd)).trim()
+            var body=file.read_all(path)
+            if body==null {showln("cannot read "+path) continue}
+            line=body
+        }
+        while cli_unfinished(line) {
+            var more=readln("... ")
+            if more==null {break}
+            line=line+"\n"+more
+        }
+        var key=cli_decl_key(line)
+        var kept=[]
+        for h in hist {
+            if key==null or cli_decl_key(h)!=key {kept.push(h)}
+        }
+        var base=prelude+kept.join("\n")+"\n"
+        var done=False
+        var chunk=null
+        if key==null and not cmd.starts_with(".load ") {
+            // First try the input as an expression whose value is shown.
+            var wrapped="__repl_show("+line+")"
+            var ra=cli_attempt(self,work,base+"__repl_mark()\n"+wrapped+"\n")
+            if ra[0]!=1 {
+                done=True
+                cli_show_new(ra[1])
+                if ra[0]==0 {chunk=wrapped} else {showln(ra[2])}
+            }
+        }
+        if not done {
+            var rb=cli_attempt(self,work,base+"__repl_mark()\n"+line+"\n")
+            if rb[0]==1 {showln(rb[1])}
+            else {
+                cli_show_new(rb[1])
+                if rb[0]==0 {chunk=line} else {showln(rb[2])}
+            }
+        }
+        if chunk!=null {
+            kept.push(chunk)
+            hist=kept
+        }
+    }
+    file.delete(ca_join(work,"r.dgn")) file.delete(ca_join(work,cli_exe_name("r")))
+    file.delete(ca_join(work,"log.txt")) file.delete(ca_join(work,"out.txt"))
+    file.rmdir(work)
+    return 0
+}
+
+// Ui-dump
+func cli_json_str(s) {
+    var o="\""
+    for c in s {
+        var n=ord(c)
+        if c=="\"" {o=o+"\\\""}
+        elif c=="\\" {o=o+"\\\\"}
+        elif c=="\n" {o=o+"\\n"}
+        elif c=="\r" {o=o+"\\r"}
+        elif c=="\t" {o=o+"\\t"}
+        elif n<32 {o=o+"\\u00"+"0123456789abcdef"[floor_int(n/16)]+"0123456789abcdef"[n%16]}
+        else {o=o+c}
+    }
+    return o+"\""
+}
+func cli_pad(n) {
+    var s=""
+    var k=0
+    while k<n {s=s+"  " k=k+1}
+    return s
+}
+func cli_pretty(v,ind) {
+    var t=typeof(v)
+    if t=="map" {
+        var ks=[]
+        for k0 in v.keys() {
+            if v.get(k0)!=null {ks.push(k0)}
+        }
+        if len(ks)==0 {return "{}"}
+        ks.sort()
+        var parts=[]
+        for k in ks {parts.push(cli_pad(ind+1)+cli_json_str(k)+": "+cli_pretty(v.get(k),ind+1))}
+        return "{\n"+parts.join(",\n")+"\n"+cli_pad(ind)+"}"
+    }
+    if t=="list" {
+        if len(v)==0 {return "[]"}
+        var parts2=[]
+        for x in v {parts2.push(cli_pad(ind+1)+cli_pretty(x,ind+1))}
+        return "[\n"+parts2.join(",\n")+"\n"+cli_pad(ind)+"]"
+    }
+    if t=="string" {return cli_json_str(v)}
+    if t=="bool" {
+        if v {return "true"}
+        return "false"
+    }
+    if t=="null" {return "null"}
+    return str(v)
+}
+func cli_walk_handler_of(node) {
+    if typeof(node) != "map" { return null }
+    var hk = ["onTap", "onPressed", "onChanged", "onSelected", "onLongPress"]
+    for k in hk {
+        var v = node.get(k)
+        if typeof(v) == "string" { return v }
+    }
+    return null
+}
+
+func cli_walk_matches(node, label) {
+    if typeof(node) != "map" { return False }
+    for k in ["text", "label", "hint"] {
+        var v = node.get(k)
+        if typeof(v) == "string" and v == label { return True }
+    }
+    return False
+}
+
+// returns the handler id or null; stack is a list of handler-or-null
+func cli_walk_tap(node, label, stack, owner) {
+    var h = null
+    if owner != null { h = owner[0] + ":" + str(owner[1]) } else { h = cli_walk_handler_of(node) }
+    stack.push(h)
+    if cli_walk_matches(node, label) {
+        var si = len(stack) - 1
+        while si >= 0 {
+            if stack[si] != null { return stack[si] }
+            si = si - 1
+        }
+    }
+    var t = typeof(node)
+    if t == "map" {
+        var mine = cli_walk_handler_of(node)
+        var ks = node.keys()
+        ks.sort()
+        for k in ks {
+            var v = node.get(k)
+            var is_list_key = k == "items" or k == "labels"
+            if is_list_key and mine != null and typeof(v) == "list" {
+                var ii = 0
+                for item in v {
+                    var f1 = cli_walk_tap(item, label, stack, [mine, ii])
+                    if f1 != null { return f1 }
+                    ii = ii + 1
+                }
+            } else {
+                var f2 = cli_walk_tap(v, label, stack, null)
+                if f2 != null { return f2 }
+            }
+        }
+    } elif t == "list" {
+        for item2 in node {
+            var f3 = cli_walk_tap(item2, label, stack, null)
+            if f3 != null { return f3 }
+        }
+    }
+    stack.pop()
+    return null
+}
+
+func cli_walk_field(node, hint) {
+    var t = typeof(node)
+    if t == "map" {
+        if node.get("type") == "textField" {
+            var hit = False
+            for k in ["hint", "label"] {
+                var v0 = node.get(k)
+                if typeof(v0) == "string" and v0 == hint { hit = True }
+            }
+            if hit {
+                var oc = node.get("onChanged")
+                if typeof(oc) == "string" { return oc }
+                return null
+            }
+        }
+        var ks = node.keys()
+        ks.sort()
+        for k2 in ks {
+            var f = cli_walk_field(node.get(k2), hint)
+            if f != null { return f }
+        }
+    } elif t == "list" {
+        for item in node {
+            var f2 = cli_walk_field(item, hint)
+            if f2 != null { return f2 }
+        }
+    }
+    return null
+}
+
+
+func cli_dump_run(bin,cmds,work) {
+    var inp=ca_join(work,"in.txt")
+    var outp=ca_join(work,"frames.txt")
+    file.write(inp,cmds.join("\n")+"\n")
+    // every replay starts from empty documents, like a single run
+    var docs=ca_join(work,"docs")
+    if file.is_dir(docs) {cli_rmtree(docs)}
+    file.mkdir(docs)
+    os.run_capture(bin,[docs],outp,inp)
+    var lines=cli_slurp(outp).split("\n")
+    if len(lines)>0 and lines[len(lines)-1]=="" {lines.pop()}
+    return lines
+}
+func cli_print_frame(text,pretty) {
+    if not pretty {showln(text) return null}
+    var v=null var ok=True
+    try {v=json.decode(text)} catch (pe) {ok=False}
+    if ok {showln(cli_pretty(v,0))} else {showln(text)}
+}
+func cli_app_dir(arg) {
+    if file.exists(ca_join(arg,"lib/main.dgn")) {return arg}
+    if ca_base(arg)=="lib" and file.exists(ca_join(arg,"main.dgn")) {
+        var p=ca_parent(arg)
+        if p=="" {return "."}
+        return p
+    }
+    return arg
+}
+func cli_ui_dump(args) {
+    var dir="." var actions=[] var pretty=False var all=False
+    var i=0
+    while i<len(args) {
+        var a=args[i]
+        if a=="--help" or a=="-h" {cli_help(["ui-dump"]) return 0}
+        if a=="--tap" or a=="--event" or a=="--type" or a=="--tick" {
+            if i+1>=len(args) {showln(a+" needs a value") return 2}
+            actions.push([a,args[i+1]]) i=i+2
+        } elif a=="--back" or a=="--platform" {actions.push([a,""]) i=i+1}
+        elif a=="--pretty" {pretty=True i=i+1}
+        elif a=="--all" {all=True i=i+1}
+        else {dir=cli_app_dir(a) i=i+1}
+    }
+    var mainFile=ca_join(dir,"lib/main.dgn")
+    if not ca_is_file(mainFile) {showln("Error: no lib/main.dgn found in '"+dir+"'") return 1}
+    var self=os.exe()
+    var work=os.private_dir()
+    var bin=ca_join(work,cli_exe_name("app_bin"))
+    var rc=os.run_capture(self,["-c",mainFile,"--app","--test-main","-o",bin],ca_join(work,"build.log"))
+    if rc!=0 or not file.exists(bin) {
+        showln(cli_slurp(ca_join(work,"build.log")).trim())
+        showln("Error: could not compile the app")
+        cli_cleanup(work)
+        return 1
+    }
+    var cmds=["render"]
+    var out=cli_dump_run(bin,cmds,work)
+    var frameText=""
+    if len(out)>0 {frameText=out[len(out)-1]}
+    if all {cli_print_frame(frameText,pretty)}
+    var clock=1000000
+    cmds.push("tick "+str(clock))
+    var code=0
+    for act in actions {
+        var frame=null
+        try {frame=json.decode(frameText)} catch (fe) {frame=null}
+        var kind=act[0] var value=act[1]
+        if kind=="--tap" {
+            var id=cli_walk_tap(frame,value,[],null)
+            if id==null {showln("no tappable widget with text '"+value+"'") code=3 break}
+            cmds.push("event "+id)
+        } elif kind=="--event" {cmds.push("event "+value)}
+        elif kind=="--type" {
+            var eq=value.find("=")
+            var hint=value var txt=""
+            if eq!=null and eq>=0 {hint=value.substring(0,eq) txt=value.substring(eq+1,len(value))}
+            var fid=cli_walk_field(frame,hint)
+            if fid==null {showln("no text field with hint/label '"+hint+"'") code=3 break}
+            cmds.push("event "+fid+":"+txt)
+        } elif kind=="--tick" {
+            clock=clock+int(value)
+            cmds.push("tick "+str(clock))
+        } elif kind=="--back" {cmds.push("back")}
+        elif kind=="--platform" {
+            var tmpc=[]
+            for c0 in cmds {tmpc.push(c0)}
+            tmpc.push("calls")
+            var po=cli_dump_run(bin,tmpc,work)
+            if len(po)>0 {showln(po[len(po)-1])}
+            continue
+        }
+        cmds.push("render")
+        var o2=cli_dump_run(bin,cmds,work)
+        if len(o2)>0 {frameText=o2[len(o2)-1]}
+        if all {cli_print_frame(frameText,pretty)}
+    }
+    if code==0 and not all {cli_print_frame(frameText,pretty)}
+    cli_cleanup(work)
+    return code
+}
+func cli_rmtree(p) {
+    for n in os.listdir(p) {
+        var q=ca_join(p,n)
+        if file.is_dir(q) {cli_rmtree(q)} else {file.delete(q)}
+    }
+    file.rmdir(p)
+}
+func cli_cleanup(work) {cli_rmtree(work)}
+
+// `dragon preview [dir] [--port N] [--open]`: app/preview/server.dgn is a Dragon program that compiles the app to a
+// library, loads it and serves the browser page. It runs as a child so the compiler itself stays free of the
+// network module (which needs libcurl on Windows).
+func cli_preview(home,rest) {
+    var script=ca_join(home,"app/preview/server.dgn")
+    if not file.exists(script) or not file.exists(ca_join(home,"app/preview/index.html")) {
+        showln("Error: preview files are missing from "+home+" (set DRAGON_HOME to the dragon-direct folder)")
+        return 1
+    }
+    return os.run_image(os.exe(),["run",script,os.exe(),home]+rest)
+}
+
+// Watch
+// Build, install and start, then rebuild and relaunch whenever a .dgn file under lib/
+// changes. Each round runs in a child process so a failed build does not end the watch.
+func cli_snapshot(dir,out,depth) {
+    if depth>16 or not file.is_dir(dir) {return null}
+    for item in os.listdir(dir) {
+        var path=ca_join(dir,item)
+        if file.is_dir(path) {cli_snapshot(path,out,depth+1)}
+        elif item.ends_with(".dgn") {out[path]=file.read_all(path)}
+    }
+    return null
+}
+func cli_same(a,b) {
+    if len(a)!=len(b) {return False}
+    for k in a.keys() {
+        if b.get(k,null)!=a[k] {return False}
+    }
+    return True
+}
+func cli_watch(dirArg,rest2) {
+    var lib=ca_join(dirArg,"lib")
+    if not file.is_dir(lib) {showln("Error: no 'lib' directory found -- are you inside a Dragon project?") return 1}
+    showln("Watch mode: rebuilding and relaunching on every change under lib/.")
+    showln("Ctrl+C to stop.")
+    showln("")
+    var last={}
+    cli_snapshot(lib,last,0)
+    var self=os.exe()
+    var cmd=["run","--platform","android",dirArg]+rest2
+    os.run_image(self,cmd)
+    while True {
+        sleep(0.6)
+        var now={}
+        cli_snapshot(lib,now,0)
+        if not cli_same(now,last) {
+            showln("")
+            showln("Change detected -- rebuilding...")
+            last=now
+            var rc=os.run_image(self,cmd)
+            if rc==0 {showln("Reinstalled and relaunched (full restart -- app state was reset).")}
+            showln("")
+            showln("Watching for more changes...")
+        }
+    }
+    return 0
+}
+
+// Dispatch
+// Rewrites argv for the shorthand forms and returns True when the command
+// was handled here. Anything else falls through to the compiler options.
+func cli_filter(args) {
+    var out=[]
+    var i=0
+    while i<len(args) {
+        var a=args[i]
+        if a=="--release" {P_RELEASE=True i=i+1}
+        elif a=="--backend" {
+            if i+1>=len(args) {raise "missing argument to --backend"}
+            P_BACKEND=linuxBackend(args[i+1]) i=i+2
+        }
+        elif a.starts_with("--backend=") {P_BACKEND=linuxBackend(a.substring(10,len(a))) i=i+1}
+        elif a=="--force" {P_FORCE=True i=i+1}
+        elif a=="--window" {M_WINDOW=True i=i+1}
+        elif a=="--watch" or a=="-w" {P_WATCH=True i=i+1}
+        elif a=="--simulator" {P_SIM=True i=i+1}
+        elif a=="--qemu" {P_QEMU=True i=i+1}
+        elif a=="--aot" or a=="--web" or a=="--legacy-native" {i=i+1}
+        elif a=="--keep-c" {showln("note: --keep-c has no effect: Dragon emits machine code directly, there is no C to keep.") i=i+1}
+        elif a=="--lib-isolates" {raise "--lib-isolates is not supported by Dragon"}
+        elif a=="--android-api" or a=="--ios-min" {
+            if i+1>=len(args) {raise "missing argument to "+a}
+            showln("note: "+a+" "+args[i+1]+" is ignored: Dragon writes its own libraries and does not link against an SDK level.")
+            i=i+2
+        }
+        elif a=="--sdk" {
+            if i+1>=len(args) {raise "missing argument to --sdk"}
+            i=i+2
+        }
+        elif a=="--embed" or a=="--embed-dir" or a=="--embed-list" {raise a+" is not supported by Dragon bare-metal builds yet"}
+        else {out.push(a) i=i+1}
+    }
+    return out
+}
+func cli_expand_targets(args) {
+    // --target a,b or linux-all / windows-all: build once per target.
+    var i=0
+    while i<len(args)-1 {
+        if args[i]=="--target" {
+            var t=args[i+1]
+            var list=[]
+            for part in t.split(",") {
+                if part=="linux-all" {list.push("linux-x64") list.push("linux-arm64")}
+                elif part=="windows-all" {list.push("windows-x64") list.push("windows-arm64")}
+                else {list.push(part)}
+            }
+            var multi=len(list)>1 or (len(list)==1 and list[0]!=t)
+            if not multi or t=="ios-arm64,ios-arm64-sim,ios-x86_64-sim" {return null}
+            return list
+        }
+        i=i+1
+    }
+    return null
+}
+func cli_multi_build(args,targets) {
+    var self=os.exe()
+    var out=cli_flag(args,"-o")
+    var input=null
+    var k=0
+    while k<len(args) {
+        if args[k]=="-c" and k+1<len(args) {input=args[k+1]}
+        k=k+1
+    }
+    if out==null {
+        if input==null {raise "usage: dragon -c <in> -o <out> --target <t1,t2,...>"}
+        out=ca_join(ca_parent(input),ca_stem(input))
+    }
+    var failed=0
+    for t in targets {
+        var sub=[]
+        var j=0
+        while j<len(args) {
+            if args[j]=="--target" or args[j]=="-o" {j=j+2}
+            else {sub.push(args[j]) j=j+1}
+        }
+        sub.push("--target") sub.push(t) sub.push("-o") sub.push(out+"-"+t)
+        var rc=os.run_image(self,sub)
+        if rc==0 {showln("built "+out+"-"+t)}
+        else {showln("failed "+t) failed=failed+1}
+    }
+    return failed
+}
+func cli_stderr(msg) {
+    os.run_capture("/bin/sh",["-c","printf '%s\\n' \"$1\" >&2","sh",msg],"/dev/null")
+}
+func cli_dump_src(rest) {
+    var path=""
+    if len(rest)>0 {path=rest[0]}
+    if not file.exists(path) {return ""}
+    return file.read_all(path)
+}
+func cli_dump_tokens(rest) {
+    var toks=lex(cli_dump_src(rest))
+    for l in lx_dump(toks) {showln(l)}
+    return 0
+}
+func cli_dump_ast(rest) {
+    var toks=lex(cli_dump_src(rest))
+    if len(toks)>0 and toks[0][0]=="ERROR" {showln("ERROR") return 0}
+    try { var ast=p_parse(toks) showln(p_dump(ast)) } catch (e) { showln("ERROR") }
+    return 0
+}
+func cli_dump_lint(rest) {
+    var toks=lex(cli_dump_src(rest))
+    if len(toks)>0 and toks[0][0]=="ERROR" {cli_stderr("lex error") return 1}
+    var ast=null
+    try { ast=p_parse(toks) } catch (e) { cli_stderr("parse error "+str(e)) return 1 }
+    var native=len(rest)>1 and rest[1]=="native"
+    var rep=null
+    if native {rep=lint_ast(ast,lint_extra_native(),False)} else {rep=lint_ast(ast,[],True)}
+    var w=rep[1]
+    w.sort()
+    var er=[]
+    for found in rep[0] {er.push(found[0])}
+    er.sort()
+    for x in w {showln("W: "+x)}
+    for y in er {showln("E: "+y)}
+    return 0
+}
+func cli_dispatch(home) {
+    if len(argv)==0 {cli_usage() return True}
+    var args=cli_filter(argv)
+    argv=args
+    if len(args)==0 {cli_usage() return True}
+    var a=args[0]
+    var rest=args.slice(1,len(args))
+    if a=="help" {exit(cli_help(rest))}
+    if a=="--help" or a=="-h" {cli_usage() return True}
+    if a=="-v" or a=="--version" or a=="version" {cli_version() return True}
+    if a=="create" {exit(cli_create(rest))}
+    if a=="keystore" {exit(cli_keystore(rest))}
+    if a=="add" or a=="remove" or a=="install" or a=="update" or a=="search" {exit(cli_packages(a,rest))}
+    if a=="--repl" or a=="repl" {exit(cli_repl(home))}
+    if a=="ui-dump" {exit(cli_ui_dump(rest))}
+    if a=="migrate" {exit(cli_migrate(home,rest))}
+    if a=="preview" {exit(cli_preview(home,rest))}
+    if a=="dump-tokens" {exit(cli_dump_tokens(rest))}
+    if a=="dump-ast" {exit(cli_dump_ast(rest))}
+    if a=="dump-lint" {exit(cli_dump_lint(rest))}
+    if a=="windows" or a=="ios" or a=="android" {
+        var sub2=""
+        if len(rest)>0 {sub2=rest[0]}
+        var tail=rest.slice(1,len(rest))
+        if sub2=="init" {P_INIT=True}
+        elif a=="android" and sub2=="run" {P_RUN=True}
+        elif sub2=="run" {P_RUN=True}
+        elif sub2!="build" {
+            if a=="android" {showln("Usage: dragon android init | build [--release] | run [--release]")}
+            elif a=="windows" {showln("Usage: dragon windows init | build [--release] | run [--release]")}
+            else {showln("Usage: dragon ios init | build [--simulator] | run")}
+            exit(2)
+        }
+        if a=="ios" and sub2=="run" {
+            P_RUN=False P_SIM=True
+            showln("note: starting an iOS app needs macOS and Xcode; building the simulator project inputs only.")
+            argv=["build",".","--platform","ios"]+tail
+            return False
+        }
+        argv=["build",".","--platform",a]+tail
+        return False
+    }
+    if a=="linux" {
+        var sub="build"
+        if len(rest)>0 {sub=rest[0]}
+        if sub=="init" {P_INIT=True argv=["build",".","--platform","linux"]+rest.slice(1,len(rest))}
+        elif sub=="build" {
+            argv=["build",".","--platform","linux"]+rest.slice(1,len(rest))
+        } elif sub=="run" {P_RUN=True argv=["build",".","--platform","linux"]+rest.slice(1,len(rest))}
+        else {showln("usage: dragon linux init | build | run") exit(2)}
+        return False
+    }
+    if a=="run" {
+        // `dragon run --platform <p>` inside a project
+        var k=0
+        var cleaned=[]
+        while k<len(args) {
+            if args[k]=="--platform" and k+1<len(args) {
+                var want=args[k+1]
+                if want=="android" or want=="linux" or want=="windows" and os.name()=="windows" {
+                    // android: Gradle, adb install and start; windows: dotnet build and start
+                    P_RUN=True
+                    var dirArg="."
+                    var rest2=[]
+                    var q=1
+                    while q<len(args) {
+                        if args[q]=="--platform" {q=q+2}
+                        else {rest2.push(args[q]) q=q+1}
+                    }
+                    if len(rest2)>0 and not rest2[0].starts_with("-") {dirArg=rest2[0] rest2=rest2.slice(1,len(rest2))}
+                    if P_WATCH and want=="android" {exit(cli_watch(dirArg,rest2))}
+                    argv=["build",dirArg,"--platform",want]+rest2
+                    return False
+                }
+                if want!=os.name() {
+                    showln("cannot run the "+want+" platform on this computer; use `dragon build --platform "+want+"`")
+                    exit(2)
+                }
+                k=k+2
+            } else {cleaned.push(args[k]) k=k+1}
+        }
+        argv=cleaned
+        args=cleaned
+    }
+    // dragon file.dgn [args]
+    if not a.starts_with("-") and a!="run" and a!="build" and file.exists(a) and not file.is_dir(a) {
+        argv=["run"]+args
+        return False
+    }
+    var targets=cli_expand_targets(args)
+    if targets!=null {exit(cli_multi_build(args,targets))}
+    return False
+}

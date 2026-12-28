@@ -1,0 +1,12 @@
+import "avr/native"
+import "CAN.h"
+func setup() {
+ Serial.begin(9600)
+ if CAN_begin(10,500,1) {
+  CAN_set(0,42)
+  CAN_send(291,1)
+ }
+}
+func loop() {
+ if CAN_poll()==1 { Serial.printlnInt(CAN_read(0)) }
+}

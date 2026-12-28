@@ -1,0 +1,247 @@
+// The linter.
+// Errors (undefined names) abort the build; warnings (unused names) are only shown together with errors.
+// State: LV_SCOPES is a list of scopes; a scope is [map "v:<name>" -> [used, type], ordered names].
+var LV_SCOPES = []
+var LV_ERRORS = []
+var LV_WARNINGS = []
+var LV_STAR = False
+
+func lv_enter() { LV_SCOPES.push([{}, []]) }
+
+func lv_exit() {
+    var is_global = len(LV_SCOPES) == 1
+    var sc = LV_SCOPES.pop()
+    if not is_global {
+        for name in sc[1] {
+            var info = sc[0]["v:" + name]
+            if not info[0] and not name.starts_with("_") {
+                LV_WARNINGS.push("Unused " + info[1] + " '" + name + "'")
+            }
+        }
+    }
+}
+
+func lv_define(name, sym_type, marked_used) {
+    var sc = LV_SCOPES[len(LV_SCOPES) - 1]
+    var cur = sc[0]["v:" + name]
+    var status = False
+    if cur != null { status = cur[0] }
+    if marked_used or not status {
+        if cur == null { sc[1].push(name) }
+        sc[0]["v:" + name] = [marked_used, sym_type]
+    }
+}
+
+func lv_use(name, line, expected) {
+    var k = len(LV_SCOPES) - 1
+    while k >= 0 {
+        var info = LV_SCOPES[k][0]["v:" + name]
+        if info != null {
+            info[0] = True
+            return null
+        }
+        k = k - 1
+    }
+    if LV_STAR { return null }
+    // the program's own names come before built-in ones, nearest scope first
+    var known = []
+    var builtin = []
+    var depth = len(LV_SCOPES) - 1
+    while depth >= 0 {
+        for found in LV_SCOPES[depth][1] {
+            if LV_SCOPES[depth][0]["v:" + found][1] == "built-in function" { builtin.push(found) } else { known.push(found) }
+        }
+        depth = depth - 1
+    }
+    for found2 in builtin { known.push(found2) }
+    var near = dg_similar(name, known)
+    var help = null
+    if near != null { help = "a similar name exists: `" + near + "`" }
+    LV_ERRORS.push(["Undefined " + expected + " '" + name + "' at line " + str(line), help])
+}
+
+func lv_params(params) {
+    for p in params {
+        var nm = p[0]
+        if nm.starts_with("...") { nm = nm.substring(3, len(nm)) }
+        lv_define(nm, "variable", False)
+    }
+}
+
+func lv_stmt(s) {
+    if s == null { return null }
+    var tag = s[0]
+    if tag == "Block" {
+        lv_enter()
+        for x in s[2] {
+            var xt = x[0]
+            if xt == "FuncDef" {
+                if x[2] != "" { lv_define(x[2], "function", False) }
+            } elif xt == "ClassDef" {
+                lv_define(x[2], "class", False)
+            } elif xt == "Expr" and len(LV_SCOPES) == 2 {
+                var e = x[2]
+                if e[0] == "Assign" and e[2][0] == "Var" { lv_define(e[2][2], "variable", False) }
+            } elif xt == "ConstDecl" and len(LV_SCOPES) == 2 {
+                lv_define(x[2], "variable", False)
+            }
+        }
+        for y in s[2] { lv_stmt(y) }
+        lv_exit()
+    } elif tag == "Multi" {
+        for z in s[2] { lv_stmt(z) }
+    } elif tag == "Expr" or tag == "Raise" {
+        lv_expr(s[2])
+    } elif tag == "Return" {
+        if s[2] != null { lv_expr(s[2]) }
+    } elif tag == "IfChain" {
+        for pr in s[2] {
+            if pr[0] != null { lv_expr(pr[0]) }
+            lv_enter()
+            lv_stmt(pr[1])
+            lv_exit()
+        }
+    } elif tag == "While" {
+        lv_expr(s[2])
+        lv_enter()
+        lv_stmt(s[3])
+        lv_exit()
+    } elif tag == "DoWhile" {
+        lv_expr(s[3])
+        lv_enter()
+        lv_stmt(s[2])
+        lv_exit()
+    } elif tag == "For" {
+        lv_expr(s[4])
+        lv_enter()
+        lv_define(s[2], "variable", False)
+        if s[3] != null { lv_define(s[3], "variable", False) }
+        lv_stmt(s[5])
+        lv_exit()
+    } elif tag == "CFor" {
+        lv_enter()
+        if s[2] != null { lv_expr(s[2]) }
+        if s[3] != null { lv_expr(s[3]) }
+        if s[4] != null { lv_expr(s[4]) }
+        lv_stmt(s[5])
+        lv_exit()
+    } elif tag == "FuncDef" {
+        lv_define(s[2], "function", False)
+        lv_enter()
+        lv_params(s[3])
+        lv_stmt(s[5])
+        lv_exit()
+    } elif tag == "ClassDef" {
+        lv_define(s[2], "class", False)
+        lv_enter()
+        lv_define("this", "keyword", True)
+        lv_stmt(s[4])
+        lv_exit()
+    } elif tag == "Augment" {
+        for m in s[3] { lv_stmt(m) }
+    } elif tag == "ConstDecl" {
+        lv_expr(s[3])
+        lv_define(s[2], "constant", False)
+    } elif tag == "Import" {
+        if s[3] == "*" { LV_STAR = True }
+        else {
+            var bind = s[3]
+            if bind == null { bind = ca_stem(s[2]) }
+            lv_define(bind, "module", False)
+        }
+    } elif tag == "Switch" {
+        lv_expr(s[2])
+        for cs in s[3] {
+            lv_expr(cs[0])
+            lv_enter()
+            lv_stmt(cs[1])
+            lv_exit()
+        }
+        if s[4] != null {
+            lv_enter()
+            lv_stmt(s[4])
+            lv_exit()
+        }
+    }
+}
+
+func lv_expr(e) {
+    if e == null { return null }
+    var tag = e[0]
+    if tag == "Var" { lv_use(e[2], e[1], "variable") }
+    elif tag == "Assign" {
+        lv_expr(e[3])
+        var target = e[2]
+        if target[0] == "Var" {
+            var found = False
+            for sc in LV_SCOPES { if sc[0]["v:" + target[2]] != null { found = True } }
+            if not found { lv_define(target[2], "variable", False) }
+            else { lv_use(target[2], e[1], "variable") }
+        } else { lv_expr(target) }
+    }
+    elif tag == "Binary" { lv_expr(e[3]) lv_expr(e[4]) }
+    elif tag == "Unary" { lv_expr(e[3]) }
+    elif tag == "Call" {
+        var callee = e[2]
+        if callee[0] == "Var" { lv_use(callee[2], callee[1], "function") }
+        else { lv_expr(callee) }
+        for a in e[3] { lv_expr(a) }
+    }
+    elif tag == "List" { for i in e[2] { lv_expr(i) } }
+    elif tag == "Obj" { for pr in e[2] { lv_expr(pr[1]) } }
+    elif tag == "Index" { lv_expr(e[2]) lv_expr(e[3]) }
+    elif tag == "GetAttr" or tag == "OptionalGetAttr" { lv_expr(e[2]) }
+    elif tag == "FuncExpr" {
+        lv_enter()
+        lv_params(e[2])
+        lv_stmt(e[4])
+        lv_exit()
+    }
+    elif tag == "New" {
+        var c = e[2]
+        if c[0] == "Var" { lv_use(c[2], c[1], "class") }
+        else { lv_expr(c) }
+        for a2 in e[3] { lv_expr(a2) }
+    }
+    elif tag == "Super" { for a3 in e[3] { lv_expr(a3) } }
+}
+
+func lv_has_star(s) {
+    if s[0] == "Block" or s[0] == "Multi" {
+        for x in s[2] { if lv_has_star(x) { return True } }
+        return False
+    }
+    if s[0] == "Import" { return s[3] == "*" }
+    return False
+}
+
+// returns [errors, warnings]; extra = additional built-in function names; check_star = scan the whole program for a star import first
+func lint_ast(ast, extra, check_star) {
+    LV_SCOPES = []
+    LV_ERRORS = []
+    LV_WARNINGS = []
+    LV_STAR = False
+    lv_enter()
+    var builtins = ["show", "showln", "readln", "exit", "sleep", "int", "float", "str", "bool", "chr", "ord", "parse_int", "parse_float", "typeof",
+        "hashmap", "list", "bytes", "len", "class_name", "fill_list", "is_a", "has_attr", "set_attr", "same", "json_compact", "json_frame", "now_ms", "floor_int", "round_int", "min", "max", "abs", "pow", "sin",
+        "time_now", "gc", "__float", "__int", "__floats", "__typed", "format", "regex", "argv", "PI", "E"]
+    for b in builtins { lv_define(b, "built-in function", True) }
+    for b2 in extra { lv_define(b2, "built-in function", True) }
+    if check_star { LV_STAR = lv_has_star(ast) }
+    lv_stmt(ast)
+    lv_exit()
+    return [LV_ERRORS, LV_WARNINGS]
+}
+
+func lint_extra_native() {
+    return ["upper", "lower", "reverse", "trim", "contains", "starts_with", "ends_with", "replace", "split", "byte_length", "byte_index_of", "substring", "range", "sqrt", "abs", "floor", "ceil", "pow", "min", "max", "substr", "index_of", "char_at", "parse_int", "parse_float",
+        "file_write", "file_append", "file_read", "file_exists", "file_delete", "json_escape"]
+}
+
+// prints like LintReport::print (warnings first); returns True when there are errors
+func lint_report(rep) {
+    for w in rep[1] { showln(dg_format("warning", w, null)) }
+    for er in rep[0] { showln(dg_format("error", er[0], er[1])) }
+    DG_ERRORS = len(rep[0])
+    return len(rep[0]) > 0
+}

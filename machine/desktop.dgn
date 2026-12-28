@@ -1,0 +1,314 @@
+// Linux GTK 3 adapter. These helpers become part of the executable, using
+// the same Dragon framework and event IDs as the shared application ABI.
+func dispatchEvent(id) {
+    if id!=0 {invoke(code("d:dragon_host_event"),address(id),1,0)}
+}
+func clicked(widget,id) {dispatchEvent(id)}
+func toggled(widget,id) {
+    var suffix=string(":false")
+    if C_gtk_toggle_button_get_active(widget) {suffix=string(":true")}
+    dispatchEvent(cat(id,suffix))
+}
+func editChanged(w,id) {
+    W_editId=id W_cursor=C_gtk_editable_get_position(w)
+    dispatchEvent(cat(cat(id,string(":")),fromC(C_gtk_entry_get_text(w))))
+}
+func rangeChanged(w,id) {
+    dispatchEvent(cat(cat(id,string(":")),toStr(number(gtkRead(w)))))
+}
+func windowClosed(widget,data) {C_gtk_main_quit()}
+func attach(box,node,expand) {
+    if kind(node)==6 {
+        var child=widgetFor(node)
+        if child!=0 {C_gtk_box_pack_start(box,child,expand,1,0)}
+    }
+}
+func connect(widget,signal,callback,id) {
+    if kind(id)==4 {C_g_signal_connect_data(widget,signal,callback,id,0,0)}
+}
+func uiPixels(v) {
+    var n=un(v)
+    if n<0 {return 0}
+    if n>32767 {return 32767}
+    return n
+}
+func uiPad(w,p) {
+    if w==0 or kind(p)!=6 {return w}
+    C_gtk_widget_set_margin_start(w,uiPixels(index(p,string("l"))))
+    C_gtk_widget_set_margin_end(w,uiPixels(index(p,string("r"))))
+    C_gtk_widget_set_margin_top(w,uiPixels(index(p,string("t"))))
+    C_gtk_widget_set_margin_bottom(w,uiPixels(index(p,string("b"))))
+    return w
+}
+func comboChanged(w,node) {
+    var i=C_gtk_combo_box_get_active(w) & 4294967295
+    var items=index(node,string("items"))
+    if i>=length(items) {return 0}
+    if not truth(index(iter(items,i),string("enabled"))) {
+        var old=un(index(node,string("selected")))
+        if old!=i {C_gtk_combo_box_set_active(w,old)}
+        return 0
+    }
+    if i!=un(index(node,string("selected"))) {
+        dispatchEvent(cat(cat(index(node,string("onChanged")),string(":")),toStr(integer(i))))
+    }
+    return 0
+}
+func widgetFor(node) {
+    if kind(node)!=6 {return 0}
+    var t=index(node,string("type"))
+    var child=index(node,string("child"))
+    var children=index(node,string("children"))
+    var key=0 var w=0
+    if equal(t,string("ignorePointer")) {
+        w=widgetFor(child)
+        if w!=0 and truth(index(node,string("ignoring"))) {C_gtk_widget_set_sensitive(w,0)}
+        return w
+    }
+    if equal(t,string("padding")) {
+        w=C_gtk_box_new(1,0)
+        attach(w,child,1)
+        return uiPad(w,index(node,string("padding")))
+    }
+    if equal(t,string("dropdown")) {
+        w=C_gtk_combo_box_text_new()
+        var items=index(node,string("items"))
+        var ix=0
+        while ix<length(items) {
+            var label=index(iter(items,ix),string("label"))
+            var caption=index(label,string("text"))
+            if kind(caption)!=4 {caption=toStr(integer(ix+1))}
+            C_gtk_combo_box_text_append_text(w,cstr(caption))
+            ix=ix+1
+        }
+        C_gtk_combo_box_set_active(w,un(index(node,string("selected"))))
+        C_gtk_widget_set_sensitive(w,truth(index(node,string("enabled"))))
+        C_g_signal_connect_data(w,"changed",code("r:comboChanged"),node,0,0)
+        return w
+    }
+    if equal(t,string("radio")) {
+        w=C_gtk_check_button_new()
+        var chosen=truth(index(node,string("selected")))
+        C_gtk_toggle_button_set_active(w,chosen)
+        C_gtk_widget_set_sensitive(w,truth(index(node,string("enabled"))) and not chosen)
+        connect(w,"clicked",code("r:clicked"),index(node,string("onChanged")))
+        return w
+    }
+    if equal(t,string("grid")) or equal(t,string("wrap")) {
+        w=C_gtk_flow_box_new()
+        C_gtk_flow_box_set_selection_mode(w,0)
+        var vertical=equal(index(node,string("dir")),string("vertical"))
+        var line=uiPixels(index(node,string("runSpacing")))
+        var gap2=uiPixels(index(node,string("spacing")))
+        C_gtk_flow_box_set_max_children_per_line(w,32767)
+        if equal(t,string("grid")) {
+            vertical=not vertical
+            line=uiPixels(index(node,string("mainSpacing")))
+            gap2=uiPixels(index(node,string("crossSpacing")))
+            var cols=uiPixels(index(node,string("columns")))
+            if cols>0 {
+                C_gtk_flow_box_set_max_children_per_line(w,cols)
+                C_gtk_flow_box_set_min_children_per_line(w,cols)
+            }
+            C_gtk_flow_box_set_homogeneous(w,1)
+        }
+        C_gtk_orientable_set_orientation(w,vertical)
+        if vertical {var swap=line line=gap2 gap2=swap}
+        C_gtk_flow_box_set_column_spacing(w,gap2)
+        C_gtk_flow_box_set_row_spacing(w,line)
+        var k=0
+        while k<length(children) {
+            var cell=widgetFor(iter(children,k))
+            if cell!=0 {C_gtk_flow_box_insert(w,cell,-1)}
+            k=k+1
+        }
+        uiPad(w,index(node,string("padding")))
+        if equal(t,string("grid")) and not truth(index(node,string("noScroll"))) {
+            var scroll=C_gtk_scrolled_window_new(0,0)
+            C_gtk_container_add(scroll,w)
+            return scroll
+        }
+        return w
+    }
+    if equal(t,string("page")) {return widgetFor(index(node,string("content")))}
+    if equal(t,string("scaffold")) {
+        w=C_gtk_box_new(1,12)
+        C_gtk_container_set_border_width(w,18)
+        attach(w,index(node,string("appBar")),0)
+        attach(w,index(node,string("body")),1)
+        attach(w,index(node,string("fab")),0)
+        attach(w,index(node,string("bottomNav")),0)
+        return w
+    }
+    if equal(t,string("appBar")) {
+        w=C_gtk_box_new(0,10)
+        attach(w,index(node,string("leading")),0)
+        attach(w,index(node,string("title")),1)
+        children=index(node,string("actions"))
+    }
+    if equal(t,string("text")) {
+        w=C_gtk_label_new(cstr(index(node,string("text"))))
+        C_gtk_label_set_line_wrap(w,1)
+        C_gtk_label_set_selectable(w,1)
+        return w
+    }
+    if equal(t,string("icon")) {return C_gtk_label_new(cstr(index(node,string("name"))))}
+    if equal(t,string("button")) or equal(t,string("gesture")) {
+        w=C_gtk_button_new()
+        var inner=widgetFor(child)
+        if inner!=0 {C_gtk_container_add(w,inner)}
+        key=index(node,string("onPressed"))
+        if key==0 {key=index(node,string("onTap"))}
+        connect(w,"clicked",code("r:clicked"),key)
+        C_gtk_widget_set_sensitive(w,kind(key)==4)
+        return w
+    }
+    if equal(t,string("checkbox")) or equal(t,string("switch")) {
+        w=C_gtk_check_button_new()
+        C_gtk_toggle_button_set_active(w,truth(index(node,string("value"))))
+        key=index(node,string("onChanged"))
+        connect(w,"toggled",code("r:toggled"),key)
+        C_gtk_widget_set_sensitive(w,kind(key)==4)
+        return w
+    }
+    if equal(t,string("textField")) {
+        w=C_gtk_entry_new()
+        var value=index(node,string("value")) var hint=index(node,string("hint"))
+        if kind(value)==4 {C_gtk_entry_set_text(w,cstr(value))}
+        if kind(hint)==4 {C_gtk_entry_set_placeholder_text(w,cstr(hint))}
+        C_gtk_entry_set_visibility(w,not truth(index(node,string("obscure"))))
+        C_gtk_editable_set_editable(w,not truth(index(node,string("readOnly"))))
+        C_gtk_widget_set_sensitive(w,index(node,string("enabled"))!=2)
+        var limit=un(index(node,string("maxLength")))
+        if limit>0 and limit<65536 {C_gtk_entry_set_max_length(w,limit)}
+        if kind(W_editId)==4 and equal(W_editId,index(node,string("onChanged"))) {W_newEntry=w}
+        connect(w,"changed",code("r:editChanged"),index(node,string("onChanged")))
+        connect(w,"activate",code("r:clicked"),index(node,string("onSubmitted")))
+        return w
+    }
+    if equal(t,string("progress")) {
+        var v=index(node,string("value"))
+        if v==0 {w=C_gtk_spinner_new() C_gtk_spinner_start(w) return w}
+        w=C_gtk_progress_bar_new()
+        var ratio=dbl(v)
+        if dlt(ratio,0.0) {ratio=0.0}
+        if dlt(1.0,ratio) {ratio=1.0}
+        gtkFraction(w,ratio)
+        return w
+    }
+    if equal(t,string("slider")) {
+        var lo=dbl(index(node,string("min"))) var hi=dbl(index(node,string("max")))
+        if not dlt(lo,hi) {return C_gtk_label_new("Invalid slider range")}
+        var divs=un(index(node,string("divisions")))
+        if divs<1 {divs=1000}
+        w=C_gtk_scale_new(0,0)
+        gtkLimits(w,lo,hi)
+        var delta=ddiv(dsub(hi,lo),i2d(divs))
+        gtkSteps(w,delta,delta)
+        C_gtk_scale_set_digits(w,6)
+        C_gtk_scale_set_draw_value(w,0)
+        gtkValue(w,dbl(index(node,string("value"))))
+        key=index(node,string("onChanged"))
+        connect(w,"value-changed",code("r:rangeChanged"),key)
+        C_gtk_widget_set_sensitive(w,kind(key)==4)
+        return w
+    }
+    if equal(t,string("stack")) {
+        w=C_gtk_overlay_new()
+        var i=0 var base=0
+        while i<length(children) {
+            var layer=widgetFor(iter(children,i))
+            if layer!=0 {
+                if base==0 {C_gtk_container_add(w,layer) base=layer}
+                else {C_gtk_overlay_add_overlay(w,layer)}
+            }
+            i=i+1
+        }
+        return w
+    }
+    if equal(t,string("sizedBox")) {
+        w=widgetFor(child)
+        if w==0 {w=C_gtk_box_new(0,0)}
+        var width=index(node,string("width")) var height=index(node,string("height"))
+        var sx=-1 var sy=-1
+        if kind(width)==2 or kind(width)==3 {sx=un(width)}
+        if kind(height)==2 or kind(height)==3 {sy=un(height)}
+        if sx< -1 or sx>65535 {sx=-1}
+        if sy< -1 or sy>65535 {sy=-1}
+        C_gtk_widget_set_size_request(w,sx,sy)
+        return w
+    }
+    if equal(t,string("divider")) {return C_gtk_separator_new(equal(index(node,string("dir")),string("vertical")))}
+    if equal(t,string("visibility")) and not truth(index(node,string("visible"))) {return 0}
+    if equal(t,string("scroll")) {
+        w=C_gtk_scrolled_window_new(0,0)
+        var content=widgetFor(child)
+        if content!=0 {C_gtk_container_add(w,content)}
+        return w
+    }
+    if kind(children)==5 or w!=0 {
+        if w==0 {
+            var space0=index(node,string("spacing"))
+            var gap=8
+            if space0!=0 {gap=un(space0)}
+            w=C_gtk_box_new(not equal(index(node,string("dir")),string("horizontal")),gap)
+        }
+        var j=0
+        while j<length(children) {
+            var item=iter(children,j)
+            attach(w,item,equal(index(item,string("type")),string("flexible")))
+            j=j+1
+        }
+        return w
+    }
+    if child!=0 {return widgetFor(child)}
+    return C_gtk_label_new(cstr(cat(string("Unsupported widget: "),toStr(t))))
+}
+func desktopFrame() {
+    // Keep signal arguments rooted until the previous widgets are destroyed.
+    var text=invoke(code("d:dragon_host_render"),0,0,0)
+    var tree=parseJSON(text)
+    if W_root!=0 {C_gtk_widget_destroy(W_root)}
+    W_tree=tree
+    var title=index(tree,string("title"))
+    if not truth(title) {title=string("Dragon")}
+    C_gtk_window_set_title(W_win,cstr(title))
+    W_root=widgetFor(index(tree,string("root")))
+    if W_root==0 {W_root=C_gtk_label_new(cstr(index(tree,string("error"))))}
+    C_gtk_container_add(W_win,W_root)
+    C_gtk_widget_show_all(W_win)
+    if W_newEntry!=0 {
+        C_gtk_widget_grab_focus(W_newEntry)
+        C_gtk_editable_set_position(W_newEntry,W_cursor)
+    }
+    W_newEntry=0 W_editId=0
+}
+func desktopTick(data) {
+    var now=b_now_ms(0,0)
+    invoke(code("d:dragon_host_tick"),address(now),1,0)
+    if truth(invoke(code("d:dragon_host_is_dirty"),0,0,0)) {desktopFrame()}
+    return 1
+}
+func desktop() {
+    var docs=m_os_cwd(0,0)
+    uiInit(cstr(docs),"{\"width\":800,\"height\":600,\"pixelRatio\":1,\"textScale\":1,\"brightness\":\"light\",\"locale\":\"en_US\"}")
+    var args=load(binding("argv"))
+    if equal(index(args,1),string("--dump-frame")) {
+        var i=0
+        while i<length(args) {
+            if i>0 {dispatchEvent(iter(args,i))}
+            var text=invoke(code("d:dragon_host_render"),0,0,0)
+            C_puts(cstr(render(parseJSON(text),1,0)))
+            i=i+1
+        }
+        return 0
+    }
+    if C_gtk_init_check(0,0)==0 {fail("Could not open display. Use --dump-frame for a headless render.")}
+    W_win=C_gtk_window_new(0)
+    C_gtk_window_set_default_size(W_win,800,600)
+    C_g_signal_connect_data(W_win,"destroy",code("r:windowClosed"),0,0,0)
+    desktopFrame()
+    C_g_timeout_add(16,code("r:desktopTick"),0)
+    C_gtk_main()
+    return 0
+}

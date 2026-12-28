@@ -1,0 +1,12 @@
+func ident(x) { return x }
+func twice(n) { return n + n }
+func addmul(a, b) { return a * b + a }
+func half(x) { return x / 2 }
+showln(ident(3), ident("hi"), ident([1, 2]), ident(2.5), ident(null))
+showln(twice(2), twice(2.5), twice("ab"), twice([1]))
+showln(addmul(3, 4), addmul(1.5, 2), addmul(2, 2.5))
+showln(half(9), half(9.0), half(7.5))
+var f = twice
+showln(f(21), f("xy"), f(0.25))
+var g = addmul
+showln(g(2, 3), g("a", 2))

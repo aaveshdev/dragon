@@ -1,0 +1,17 @@
+import "dragon/ui" as *
+var themeName="Sky"
+class Selection extends View {
+    func build(context) {
+        return Col(children:[
+            Text(themeName),
+            Dropdown(items:[Option("Sky",Text("Sky")),Option("Stone",Text("Stone"),False),Option("Leaf",Text("Leaf"))],
+                value:themeName,onChange:func(v){themeName=v}),
+            Flow(gap:8,lineGap:4,children:[
+                Radio("Sky",themeName,func(v){themeName=v}),Text("Sky"),
+                Radio("Leaf",themeName,func(v){themeName=v}),Text("Leaf")]),
+            Grid(GridColumns(2,8,4),padding:8,children:[
+                Pad(6,Text("Current theme")),NoTouch(child:Text(themeName))])
+        ])
+    }
+}
+func main() {runApp(App(home:Screen(topBar:TopBar(title:Text("Selection")),body:Selection())))}

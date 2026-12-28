@@ -1,0 +1,376 @@
+// Native ATmega328P bootstrap backend: Arduino Uno/Nano pin numbering,
+// 16 MHz clock, byte-valued locals, bounded flash image (no hosted runtime).
+var AV_MEGA=False
+var AV_WORDS=[]
+var AV_VARS={}
+var AV_CONST={}
+var AV_DATA={}
+var AV_DFIX=[]
+var AV_HEADER_ROOT=""
+func avword(w) {AV_WORDS.push(w & 65535)}
+func avldi(r,k) {avword(0xe000 | ((k & 240)<<4) | ((r-16)<<4) | (k & 15))}
+func avrr(op,d,r) {avword(op | (d<<4) | (r & 15) | ((r & 16)<<5))}
+func avout(a,r) {avword(0xb800 | ((a & 48)<<5) | (r<<4) | (a & 15))}
+func avin(r,a) {avword(0xb000 | ((a & 48)<<5) | (r<<4) | (a & 15))}
+func avmemreg(a) {if a<32 or a>255 and not (AV_MEGA and a<=0x1ff) {raise "AVR register address outside peripheral range"} return a}
+func avloadreg(a) {
+    a=avmemreg(a)
+    if a<96 {avin(24,a-32)} else {avword(0x9180) avword(a)}
+}
+func avstorereg(a) {
+    a=avmemreg(a)
+    if a<96 {avout(a-32,24)} else {avword(0x9380) avword(a)}
+}
+func avsetreg(a,v) {avldi(24,v) avstorereg(a)}
+func avreg(n) {if n<8 {return 16+n} return n-6}
+func avwaitbit(a,b,set) {
+    var start=len(AV_WORDS)
+    avloadreg(a) avldi(25,1<<b) avrr(0x2000,24,25)
+    if set {avbranch(0xf400,1,1)} else {avbranch(0xf000,1,1)}
+    avpatch(avjump(),start)
+}
+func avjump() {var p=len(AV_WORDS) avword(0) return p}
+func avpatch(p,target) {
+    var d=target-p-1
+    if d< -2048 or d>2047 {raise "AVR relative jump exceeds range"}
+    AV_WORDS[p]=0xc000 | (d & 4095)
+}
+func avbranch(op,delta,bit) {avword(op | ((delta & 127)<<3) | bit)}
+func avconst(e) {
+    if e[0]=="Int" {return e[2]}
+    if e[0]=="Bool" {if e[2] {return 1} return 0}
+    if e[0]=="Var" and CH_MAC[e[2]]!=null {return ch_eval(CH_MAC[e[2]],{},False,0)}
+    if e[0]=="Var" and (AV_CONST[e[2]]!=null or CH_MAC[e[2]]!=null) {return AV_CONST[e[2]]}
+    if e[0]=="GetAttr" and e[2][0]=="Var" and e[2][2]=="arduino" and AV_CONST[e[3]]!=null {return AV_CONST[e[3]]}
+    raise "AVR requires a constant integer at line "+str(e[1])
+}
+func avpin(e) {
+    var p=avconst(e)
+    if AV_MEGA {
+        if p<0 or p>69 {raise "Mega pin must be 0..69"}
+        var initial=[[12,0],[12,1],[12,4],[12,5],[18,5],[12,3],[224,3],[224,4],[224,5],[224,6],[3,4],[3,5],[3,6],[3,7],[227,1],[227,0],[224,1],[224,0],[9,3],[9,2],[9,1],[9,0]]
+        var base=0 var bit=0
+        if p<22 {base=initial[p][0] bit=initial[p][1]}
+        elif p<=29 {base=0 bit=p-22}
+        elif p<=37 {base=6 bit=37-p}
+        elif p==38 {base=9 bit=7}
+        elif p<=41 {base=18 bit=41-p}
+        elif p<=49 {base=233 bit=49-p}
+        elif p<=53 {base=3 bit=53-p}
+        elif p<=61 {base=15 bit=p-54}
+        else {base=230 bit=p-62}
+        return [base,base+1,base+2,bit]
+    }
+    if p<0 or p>19 {raise "AVR Uno pin must be 0..19"}
+    if p<8 {return [9,10,11,p]}
+    if p<14 {return [3,4,5,p-8]}
+    return [6,7,8,p-14]
+}
+func avbit(a,b,v) {
+    if a<32 {if v {avword(0x9a00 | (a<<3) | b)} else {avword(0x9800 | (a<<3) | b)}}
+    else {
+        avloadreg(a+32)
+        if v {avldi(25,1<<b) avrr(0x2800,24,25)} else {avldi(25,255^(1<<b)) avrr(0x2000,24,25)}
+        avstorereg(a+32)
+    }
+}
+func avname(e) {
+    if e[0]=="Var" {return e[2]}
+    if e[0]=="GetAttr" and e[2][0]=="Var" and e[2][2]=="arduino" {return e[3]}
+    raise "AVR unsupported call at line "+str(e[1])
+}
+// ldi r30/r31 with the flash byte address of a data table (patched once the code size is known)
+func avdata_ref(name) {
+    AV_DFIX.push([len(AV_WORDS),name,0,30]) avldi(30,0)
+    AV_DFIX.push([len(AV_WORDS),name,1,31]) avldi(31,0)
+}
+func avdata_bytes(node) {
+    var out=[]
+    if node[0]=="String" {
+        for ch in node[2] {out.push(ord(ch))}
+        return out
+    }
+    for it in node[2] {
+        var k=avconst(it)
+        if k<0 or k>255 {raise "AVR table values must be 0..255 (line "+str(it[1])+")"}
+        out.push(k)
+    }
+    return out
+}
+func avexpr(e) {
+    var t=e[0]
+    if t=="Int" or t=="Bool" or t=="GetAttr" or t=="Var" and (AV_CONST[e[2]]!=null or CH_MAC[e[2]]!=null) {
+        var k=avconst(e)
+        if k<0 or k>255 {raise "AVR byte expression requires 0..255"}
+        avldi(24,k) return null
+    }
+    if t=="Index" and e[2][0]=="Var" and AV_DATA[e[2][2]]!=null {
+        // flash table lookup: Z = table + index, LPM
+        avexpr(e[3])
+        avdata_ref(e[2][2])
+        avrr(0x0c00,30,24) avldi(25,0) avrr(0x1c00,31,25)
+        avword(0x9184)   // lpm r24,Z
+        return null
+    }
+    if t=="Call" and avname(e[2])=="len" and len(e[3])==1 and e[3][0][0]=="Var" and AV_DATA[e[3][0][2]]!=null {
+        var n=len(AV_DATA[e[3][0][2]])
+        if n>255 {raise "AVR len() result must fit a byte"}
+        avldi(24,n) return null
+    }
+    if t=="Var" {
+        var r=AV_VARS[e[2]]
+        if r==null {raise "unknown AVR variable "+e[2]}
+        avrr(0x2c00,24,r) return null
+    }
+    if t=="Call" and avname(e[2])=="reg_read8" and len(e[3])==1 {
+        avloadreg(avconst(e[3][0])) return null
+    }
+    if t=="Call" and avname(e[2])=="uart_read" and len(e[3])==0 {
+        avwaitbit(0xc0,7,True) avloadreg(0xc6) return null
+    }
+    if t=="Call" and avname(e[2])=="analog_read8" and len(e[3])==1 {
+        var p=avconst(e[3][0])
+        if AV_MEGA {
+            if p>=54 and p<=69 {p=p-54}
+            if p<0 or p>15 {raise "Mega ADC channel must be 0..15"}
+            avsetreg(0x7b,(p>>3)<<3) p=p&7
+        } else {
+            if p>=14 and p<=19 {p=p-14}
+            if p<0 or p>5 {raise "ADC channel must be A0..A5 or 0..5"}
+        }
+        avsetreg(0x7c,0x60|p) // AVcc reference, left-adjust
+        avsetreg(0x7a,0xc7) // ADC enable/start, prescaler 128
+        avwaitbit(0x7a,6,False)
+        avloadreg(0x79) return null
+    }
+    if t=="Call" and avname(e[2])=="port_read" and len(e[3])==1 {
+        var reg=avconst(e[3][0])
+        if not (reg>=3 and reg<=11 or AV_MEGA and (reg>=0 and reg<=20 or reg>=224 and reg<=235)) {raise "AVR port_read only accepts GPIO I/O registers"}
+        avloadreg(reg+32) return null
+    }
+    if t=="Call" and avname(e[2])=="digital_read" and len(e[3])==1 {
+        var p=avpin(e[3][0])
+        avloadreg(p[0]+32)
+        avldi(25,1<<p[3]) avrr(0x2000,24,25)
+        // normalize nonzero to one: AND sets Z, LDI preserves flags.
+        avldi(24,0) avbranch(0xf000,1,1) avldi(24,1)
+        return null
+    }
+    if t=="Binary" {
+        avexpr(e[3]) avword(0x938f) // push r24
+        avexpr(e[4]) avword(0x919f) // pop r25
+        var op=e[2]
+        if op=="+" {avrr(0x0c00,24,25)}
+        elif op=="-" {avrr(0x1800,25,24) avrr(0x2c00,24,25)}
+        elif op=="&" {avrr(0x2000,24,25)}
+        elif op=="|" {avrr(0x2800,24,25)}
+        elif op=="^" {avrr(0x2400,24,25)}
+        elif ["==","!=","<",">=","<=",">"].contains(op) {
+            if op=="<=" or op==">" {avrr(0x1400,24,25)} else {avrr(0x1400,25,24)}
+            avldi(24,0)
+            if op=="==" {avbranch(0xf400,1,1)}
+            elif op=="!=" {avbranch(0xf000,1,1)}
+            elif op=="<" or op==">" {avbranch(0xf400,1,0)}
+            else {avbranch(0xf000,1,0)}
+            avldi(24,1)
+        } else {raise "unsupported AVR byte operator "+op}
+        return null
+    }
+    raise "unsupported AVR expression "+t+" at line "+str(e[1])
+}
+func avfalse(e) {
+    avexpr(e) avrr(0x2000,24,24)
+    avbranch(0xf400,1,1) // BRNE skips false jump
+    return avjump()
+}
+func avcall(e) {
+    var nm=avname(e[2]) var args=e[3]
+    if nm=="reg_write8" and len(args)==2 {
+        var addr=avconst(args[0])
+        avexpr(args[1]) avstorereg(addr) return null
+    }
+    if nm=="uart_begin" and len(args)==1 {
+        var baud=avconst(args[0])
+        if baud<2400 or baud>115200 {raise "unsupported UART baud"}
+        // Normal or double speed, choose nearest integer divisor (8x sampling).
+        var div=int((16000000+baud*4)/(baud*8))-1
+        avsetreg(0xc0,2) avsetreg(0xc5,div>>8) avsetreg(0xc4,div&255)
+        avsetreg(0xc2,6) avsetreg(0xc1,24) return null
+    }
+    if nm=="uart_write" and len(args)==1 {
+        avwaitbit(0xc0,5,True) avexpr(args[0]) avstorereg(0xc6) return null
+    }
+    if nm=="analog_write" and len(args)==2 {
+        var pin=avconst(args[0]) var p=avpin(args[0])
+        // Timer0/2 fast PWM, Timer1 8-bit fast PWM. Preserve other output channel.
+        var table={"3":[0xb0,0xb1,0xb4,5,3],"5":[0x44,0x45,0x48,5,3],"6":[0x44,0x45,0x47,7,3],"9":[0x80,0x81,0x88,7,1],"10":[0x80,0x81,0x8a,5,1],"11":[0xb0,0xb1,0xb3,7,3]}
+        if AV_MEGA {
+            table={"2":[0x90,0x91,0x9a,5,1],"3":[0x90,0x91,0x9c,3,1],"4":[0x44,0x45,0x48,5,3],"5":[0x90,0x91,0x98,7,1],"6":[0xa0,0xa1,0xa8,7,1],"7":[0xa0,0xa1,0xaa,5,1],"8":[0xa0,0xa1,0xac,3,1],"9":[0xb0,0xb1,0xb4,5,3],"10":[0xb0,0xb1,0xb3,7,3],"11":[0x80,0x81,0x88,7,1],"12":[0x80,0x81,0x8a,5,1],"13":[0x44,0x45,0x47,7,3],"44":[0x120,0x121,0x12c,3,1],"45":[0x120,0x121,0x12a,5,1],"46":[0x120,0x121,0x128,7,1]}
+        }
+        var cfg=table[str(pin)]
+        if cfg==null {raise "analog_write requires a hardware PWM pin"}
+        avbit(p[1],p[3],True)
+        avloadreg(cfg[0]) avldi(25,(1<<cfg[3])|cfg[4]) avrr(0x2800,24,25) avstorereg(cfg[0])
+        var clock=3
+        if cfg[0]==0xb0 {clock=4}
+        if cfg[4]==1 {clock=11 avsetreg(cfg[2]+1,0)}
+        avsetreg(cfg[1],clock)
+        avexpr(args[1]) avstorereg(cfg[2]) return null
+    }
+    if nm=="port_write" and len(args)==2 {
+        var reg=avconst(args[0])
+        if not ([4,5,7,8,10,11].contains(reg) or AV_MEGA and [1,2,13,14,16,17,19,20,225,226,228,229,231,232,234,235].contains(reg)) {raise "AVR port_write only accepts DDR/PORT registers"}
+        avexpr(args[1]) avstorereg(reg+32) return null
+    }
+    if (nm=="pin_mode" or nm=="digital_write") and len(args)==2 {
+        var p=avpin(args[0])
+        if nm=="pin_mode" {
+            var mode=avconst(args[1])
+            if mode<0 or mode>2 {raise "invalid pin mode"}
+            avbit(p[1],p[3],mode==1)
+            if mode!=1 {avbit(p[2],p[3],mode==2)}
+        } else {
+            avexpr(args[1]) avrr(0x2000,24,24)
+            avbranch(0xf400,1,1) // nonzero skips false jump
+            var no=avjump()
+            avbit(p[2],p[3],1) var end=avjump()
+            avpatch(no,len(AV_WORDS)) avbit(p[2],p[3],0)
+            avpatch(end,len(AV_WORDS))
+        }
+        return null
+    }
+    if (nm=="delay_ms" or nm=="delay") and len(args)==1 {
+        var ms=avconst(args[0])
+        if ms<0 or ms>65535 {raise "AVR delay is 0..65535 ms"}
+        if ms==0 {return null}
+        avldi(26,ms & 255) avldi(27,ms>>8)
+        avldi(24,0xa0) avldi(25,0x0f) // 4000 iterations at ~4 cycles
+        avword(0x9701) avbranch(0xf400,-2,1) // sbiw r24,1 / brne
+        avword(0x9711) avbranch(0xf400,-6,1) // sbiw r26,1 / brne
+        return null
+    }
+    raise "unsupported AVR call "+nm+" at line "+str(e[1])
+}
+func avheader(name) {ch_import(name,AV_HEADER_ROOT)}
+func avstmt(s) {
+    var t=s[0]
+    if t=="Block" or t=="Multi" {for st in s[2] {avstmt(st)} return null}
+    if t=="Import" {
+        if s[2]=="arduino" or (s[2]=="Arduino.h" or s[2]=="avr/io.h") and ch_find(s[2],AV_HEADER_ROOT)==null {if s[3]!=null {raise "AVR import aliases are unsupported"} return null}
+        if s[2].ends_with(".h") and s[3]==null {avheader(s[2]) return null}
+        raise "AVR supports arduino, avr/io.h and integer-constant headers"
+    }
+    if t=="ConstDecl" and (s[3][0]=="String" or s[3][0]=="List") {
+        if AV_DATA[s[2]]!=null or AV_CONST[s[2]]!=null or AV_VARS[s[2]]!=null {raise "duplicate AVR constant"}
+        AV_DATA[s[2]]=avdata_bytes(s[3])
+        if len(AV_DATA[s[2]])==0 {raise "empty AVR table"}
+        return null
+    }
+    if t=="ConstDecl" {
+        if AV_CONST[s[2]]!=null or CH_MAC[s[2]]!=null or AV_VARS[s[2]]!=null {raise "duplicate AVR constant"}
+        AV_CONST[s[2]]=avconst(s[3]) return null
+    }
+    if t=="Expr" {
+        var e=s[2]
+        if e[0]=="Call" {avcall(e) return null}
+        if e[0]=="Assign" and e[2][0]=="Var" {
+            var name=e[2][2]
+            if AV_CONST[name]!=null or CH_MAC[name]!=null {raise "cannot assign AVR constant"}
+            var r=AV_VARS[name]
+            avexpr(e[3])
+            if r==null {
+                if len(AV_VARS)>=22 {raise "AVR supports twenty-two byte variables"}
+                r=avreg(len(AV_VARS)) AV_VARS[name]=r
+            }
+            avrr(0x2c00,r,24) return null
+        }
+        if (e[0]=="PostOp" or e[0]=="PreOp") and e[3][0]=="Var" {
+            var r=AV_VARS[e[3][2]]
+            if r==null {raise "unknown AVR variable"}
+            if e[2]=="++" or e[2]=="INC" {avword(0x9403 | (r<<4))}
+            else {avword(0x940a | (r<<4))}
+            return null
+        }
+        raise "unsupported AVR statement expression"
+    }
+    if t=="While" or t=="CFor" {
+        if t=="CFor" and s[2]!=null {avstmt(["Expr",s[1],s[2]])}
+        var start=len(AV_WORDS)
+        var test=s[2] var body=s[3]
+        if t=="CFor" {test=s[3] body=s[5]}
+        var end=null
+        if test!=null {end=avfalse(test)}
+        avstmt(body)
+        if t=="CFor" and s[4]!=null {avstmt(["Expr",s[1],s[4]])}
+        avpatch(avjump(),start)
+        if end!=null {avpatch(end,len(AV_WORDS))}
+        return null
+    }
+    if t=="IfChain" {
+        var ends=[]
+        for arm in s[2] {
+            var no=null
+            if arm[0]!=null {no=avfalse(arm[0])}
+            avstmt(arm[1]) ends.push(avjump())
+            if no!=null {avpatch(no,len(AV_WORDS))}
+        }
+        for p in ends {avpatch(p,len(AV_WORDS))}
+        return null
+    }
+    raise "unsupported AVR statement "+t+" at line "+str(s[1])
+}
+func avhex(v) {var h="0123456789ABCDEF" return h.substring((v>>4)&15,((v>>4)&15)+1)+h.substring(v&15,(v&15)+1)}
+func avimage() {
+    var data=[]
+    for w in AV_WORDS {data.push(w & 255) data.push(w>>8)}
+    if len(data)>32256 {raise "AVR program exceeds Uno flash/application capacity"}
+    var lines=[] var pos=0
+    while pos<len(data) {
+        var count=min(16,len(data)-pos)
+        var sum=count+(pos>>8)+(pos & 255)
+        var line=":"+avhex(count)+avhex(pos>>8)+avhex(pos)+"00"
+        var i=0
+        while i<count {var b=data[pos+i] line=line+avhex(b) sum=sum+b i=i+1}
+        lines.push(line+avhex(-sum)) pos=pos+count
+    }
+    return lines.join("\n")+"\n:00000001FF\n"
+}
+func avr_compile(ast,inp,output) {
+    ch_reset() CH_MAC["__AVR__"]="1" CH_MAC["F_CPU"]="16000000UL"
+    if AV_MEGA {CH_MAC["__AVR_ATmega2560__"]="1"} else {CH_MAC["__AVR_ATmega328P__"]="1"}
+    AV_WORDS=[] AV_VARS={} AV_DATA={} AV_DFIX=[] AV_HEADER_ROOT=ca_parent(inp) AV_CONST={"INPUT":0,"OUTPUT":1,"INPUT_PULLUP":2,"LOW":0,"HIGH":1,"LED_BUILTIN":13,"A0":14,"A1":15,"A2":16,"A3":17,"A4":18,"A5":19,"PINB":3,"DDRB":4,"PORTB":5,"PINC":6,"DDRC":7,"PORTC":8,"PIND":9,"DDRD":10,"PORTD":11}
+    var high=8
+    if AV_MEGA {
+        high=0x21
+        var i=0 while i<16 {AV_CONST["A"+str(i)]=54+i i=i+1}
+        var ports={"A":0,"E":12,"F":15,"G":18,"H":224,"J":227,"K":230,"L":233}
+        for k in ports.keys() {AV_CONST["PIN"+k]=ports[k] AV_CONST["DDR"+k]=ports[k]+1 AV_CONST["PORT"+k]=ports[k]+2}
+    }
+    // Interrupts off, set stack to board RAMEND. Initialize variables.
+    avword(0x94f8) avldi(24,high) avout(0x3e,24) avldi(24,255) avout(0x3d,24)
+    var i=16 while i<24 {avldi(i,0) i=i+1}
+    i=2 while i<16 {avrr(0x2400,i,i) i=i+1}
+    AV_DATA={} AV_DFIX=[]
+    avstmt(ast) avword(0xcfff)
+    // flash tables follow the code; patch the Z loads with their byte addresses
+    var addr={}
+    for nm in AV_DATA.keys() {
+        addr[nm]=len(AV_WORDS)*2
+        var bytes=AV_DATA[nm]
+        var j=0
+        while j<len(bytes) {
+            var lo=bytes[j] var hi=0
+            if j+1<len(bytes) {hi=bytes[j+1]}
+            AV_WORDS.push(lo|(hi<<8)) j=j+2
+        }
+    }
+    for fx in AV_DFIX {
+        var a=addr[fx[1]]
+        var kv=fx[2]==0?(a&255):((a>>8)&255)
+        AV_WORDS[fx[0]]=0xe000|((kv&240)<<4)|((fx[3]-16)<<4)|(kv&15)
+    }
+    if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".hex")}
+    if ca_norm(output)==ca_norm(inp) {raise "input and output paths coincide"}
+    mc_mkdir(ca_parent(output))
+    if not file.publish(output,avimage(),False) {raise "cannot write AVR firmware"}
+}

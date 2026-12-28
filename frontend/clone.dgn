@@ -1,0 +1,9 @@
+func g_deep_clone(x) {
+    if typeof(x) != "list" { return x }
+    var out = []
+    for el in x {
+        if typeof(el) == "list" and len(el) == 2 and el[0] == "#" { continue }
+        out.push(g_deep_clone(el))
+    }
+    return out
+}

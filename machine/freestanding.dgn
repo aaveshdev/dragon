@@ -1,0 +1,81 @@
+// Freestanding integer helpers compiled from source on demand. Headers use
+// offsets relative to the arena. Each block spans its header and alignment
+// padding. A zero payload offset means free. Adjacent holes coalesce on free.
+func bmAllocate(size,alignment) {
+    var base=hw.heapBase()
+    var end=hw.heapSize()
+    if size<0 {return 0}
+    if size>end-64 {return 0}
+    if alignment<16 {alignment=16}
+    if alignment>end {return 0}
+    if ((alignment & (alignment-1))!=0) {return 0}
+    if hw.peek64(base+32)==0 {hw.poke64(base+32,end-32)}
+    var pos=32
+    while pos<end {
+        var head=base+pos
+        var span=hw.peek64(head)
+        if span<32 {return 0}
+        if hw.peek64(head+8)==0 {
+            var start=(head+16+alignment-1) & (0-alignment)
+            var need=(start-head+size+15) & -16
+            if size==0 {need=need+16}
+            if need<=span {
+                if span-need>=32 {
+                    hw.poke64(head+need,span-need)
+                    hw.poke64(head+need+8,0)
+                    span=need
+                    hw.poke64(head,span)
+                }
+                hw.poke64(head+8,start-base)
+                var total=hw.peek64(base)+span
+                hw.poke64(base,total)
+                if total>hw.peek64(base+8) {hw.poke64(base+8,total)}
+                hw.memset(start,0,size)
+                return start
+            }
+        }
+        pos=pos+span
+    }
+    return 0
+}
+func bmFree(addr) {
+    var base=hw.heapBase()
+    var end=hw.heapSize()
+    if addr<base+48 {return 0}
+    if addr>=base+end {return 0}
+    var pos=32
+    var prev=0
+    while pos<end {
+        var head=base+pos
+        var span=hw.peek64(head)
+        if span<32 {return 0}
+        if hw.peek64(head+8)==addr-base {
+            hw.poke64(head+8,0)
+            hw.poke64(base,hw.peek64(base)-span)
+            if pos+span<end {
+                if hw.peek64(head+span+8)==0 {
+                    span=span+hw.peek64(head+span)
+                    hw.poke64(head,span)
+                }
+            }
+            if prev!=0 {
+                if hw.peek64(prev+8)==0 {hw.poke64(prev,hw.peek64(prev)+span)}
+            }
+            return 0
+        }
+        prev=head
+        pos=pos+span
+    }
+    return 0
+}
+func bmChecksum(p,count,initial) {
+    var sum=(initial & 65535)+((initial>>16) & 65535)+((initial>>32) & 65535)+((initial>>48) & 65535)
+    var i=0
+    while i+1<count {
+        sum=sum+(hw.peek8(p+i)<<8)+hw.peek8(p+i+1)
+        i=i+2
+    }
+    if i<count {sum=sum+(hw.peek8(p+i)<<8)}
+    while sum>65535 {sum=(sum & 65535)+(sum>>16)}
+    return sum
+}

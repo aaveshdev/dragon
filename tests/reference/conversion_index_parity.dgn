@@ -1,0 +1,53 @@
+showln(int("x"))
+showln(int(""))
+showln(int(" 12 "))
+showln(int("12abc"))
+showln(int("1.5"))
+showln(int("1e3"))
+showln(int("-7"))
+showln(int("0x10"))
+showln(float("x"))
+showln(float(" 1.5"))
+showln(float("-2.5e2"))
+showln(float(".5"))
+showln(int(-3.9))
+var a = [10, 20, 30, 40]
+showln(a[-1])
+showln(a[-4])
+showln(a[-5])
+a[-1] = 99
+showln(a)
+a[-2] += 5
+showln(a)
+var r = a.reverse()
+showln(r)
+showln(a)
+var t = a.sort()
+showln(t)
+showln(a)
+showln(str([1, "a"]))
+showln(str(2.5))
+showln(float("1e20"))
+showln(float("1e-7"))
+showln(float("123456789.5"))
+showln(float("2.5e-10"))
+showln(float("1e19"))
+showln(float("1.5e17"))
+showln(float("9.2e18"))
+showln(float("1e300"))
+showln(float("-0"))
+showln(float("0.1") + float("0.2"))
+try { raise [1,2] } catch (e) { showln(e, typeof(e)) }
+try { raise {"a": 1} } catch (e) { showln(e, typeof(e)) }
+try { raise 2.5 } catch (e) { showln(e, typeof(e)) }
+try { raise null } catch (e) { showln(e, typeof(e)) }
+try { raise True } catch (e) { showln(e, typeof(e)) }
+try { raise "s" } catch (e) { showln(e, typeof(e)) }
+try { raise 42 } catch (e) { showln(e, typeof(e)) }
+showln({})
+showln([{}, [], {"a": {}}])
+var big = []
+var bi = 0
+while (bi < 3000) { big.push(bi)  bi += 1 }
+var bs = str(big)
+showln(len(bs))

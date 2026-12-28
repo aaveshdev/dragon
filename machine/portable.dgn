@@ -1,0 +1,1091 @@
+// Dragon's own versions of functions that used to come from C libraries which some
+// targets do not ship: inflate and CRC-32 (ZIP), the hashes, HMAC, PBKDF2 and
+// AES-256-GCM (crypto on Apple and Android), and an XML reader (Android and Windows).
+// Only memcpy, memset, calloc and free are taken from the C library.
+//
+// Words are 64-bit and `>>` keeps the sign, so every right shift of a value that may
+// have its top bit set is masked. Helpers take at most six arguments.
+
+// Inflate (RFC 1951)
+// State, 8-byte slots: 0 source, 8 length, 16 position, 24 bit buffer, 32 bit count,
+// 40 destination, 48 capacity, 56 written, 64 error.
+func pxBits(s,need) {
+    var val=load(s+24) var cnt=load(s+32)
+    while cnt<need {
+        var pos=load(s+16)
+        if pos>=load(s+8) {store(s+64,1) return 0}
+        val=val | (octet(load(s)+pos)<<cnt)
+        store(s+16,pos+1)
+        cnt=cnt+8
+    }
+    store(s+24,val>>need) store(s+32,cnt-need)
+    return val & ((1<<need)-1)
+}
+// A canonical Huffman table is 16 counts followed by the symbols in code order.
+func pxTree(h,lengths,n) {
+    var i=0
+    while i<16 {store(h+i*8,0) i=i+1}
+    i=0
+    while i<n {var l=load(lengths+i*8) store(h+l*8,load(h+l*8)+1) i=i+1}
+    var left=1
+    i=1
+    while i<16 {
+        left=left*2-load(h+i*8)
+        if left<0 {return -1}
+        i=i+1
+    }
+    var offs=C_calloc(16,8)
+    i=1
+    while i<15 {store(offs+(i+1)*8,load(offs+i*8)+load(h+i*8)) i=i+1}
+    i=0
+    while i<n {
+        var len0=load(lengths+i*8)
+        if len0!=0 {
+            var at=load(offs+len0*8)
+            store(h+(16+at)*8,i)
+            store(offs+len0*8,at+1)
+        }
+        i=i+1
+    }
+    C_free(offs)
+    return left
+}
+func pxSymbol(s,h) {
+    var code=0 var first=0 var index0=0 var l=1
+    while l<16 {
+        code=code | pxBits(s,1)
+        var count=load(h+l*8)
+        if code-first<count {return load(h+(16+index0+code-first)*8)}
+        index0=index0+count
+        first=(first+count)*2
+        code=code*2
+        l=l+1
+    }
+    store(s+64,1)
+    return -1
+}
+func pxLengthBase(i) {
+    if i<8 {return i+3}
+    if i==28 {return 258}
+    var e=(i-4)>>2
+    return ((4+(i & 3))<<e)+3
+}
+func pxLengthExtra(i) {if i<8 or i==28 {return 0} return (i-4)>>2}
+func pxDistBase(i) {
+    if i<4 {return i+1}
+    var e=(i-2)>>1
+    return ((2+(i & 1))<<e)+1
+}
+func pxDistExtra(i) {if i<4 {return 0} return (i-2)>>1}
+func pxCodes(s,lit,dist) {
+    var out=load(s+40) var cap=load(s+48) var n=load(s+56)
+    while load(s+64)==0 {
+        var sym=pxSymbol(s,lit)
+        if sym<0 {break}
+        if sym==256 {store(s+56,n) return 0}
+        if sym<256 {
+            if n>=cap {break}
+            poke(out+n,sym) n=n+1
+            continue
+        }
+        sym=sym-257
+        if sym>=29 {break}
+        var len0=pxLengthBase(sym)+pxBits(s,pxLengthExtra(sym))
+        var d=pxSymbol(s,dist)
+        if d<0 or d>=30 {break}
+        var back=pxDistBase(d)+pxBits(s,pxDistExtra(d))
+        if back>n or len0>cap-n {break}
+        while len0>0 {poke(out+n,octet(out+n-back)) n=n+1 len0=len0-1}
+    }
+    store(s+64,1)
+    return -1
+}
+func pxStored(s) {
+    store(s+24,0) store(s+32,0)
+    var pos=load(s+16) var size=load(s+8) var src=load(s)
+    if pos+4>size {return -1}
+    var len0=octet(src+pos)+octet(src+pos+1)*256
+    var inverse=octet(src+pos+2)+octet(src+pos+3)*256
+    pos=pos+4
+    var n=load(s+56)
+    if (len0 ^ inverse)!=65535 or pos+len0>size or len0>load(s+48)-n {return -1}
+    C_memcpy(load(s+40)+n,src+pos,len0)
+    store(s+16,pos+len0) store(s+56,n+len0)
+    return 0
+}
+func pxFixed(s,lengths,lit,dist) {
+    var i=0
+    while i<288 {
+        var l=8
+        if i>=144 and i<256 {l=9}
+        if i>=256 and i<280 {l=7}
+        store(lengths+i*8,l) i=i+1
+    }
+    pxTree(lit,lengths,288)
+    i=0
+    while i<30 {store(lengths+i*8,5) i=i+1}
+    pxTree(dist,lengths,30)
+    return pxCodes(s,lit,dist)
+}
+// Order of the code length code lengths: 16 17 18 0 8 7 9 6 10 5 11 4 12 3 13 2 14 1 15.
+func pxOrder(i) {
+    if i<3 {return 16+i}
+    if i==3 {return 0}
+    if (i & 1)==0 {return 8+((i-4)>>1)}
+    return 7-((i-5)>>1)
+}
+func pxDynamic(s,lengths,lit,dist) {
+    var nlen=pxBits(s,5)+257 var ndist=pxBits(s,5)+1 var ncode=pxBits(s,4)+4
+    if nlen>286 or ndist>30 {return -1}
+    var i=0
+    while i<19 {store(lengths+i*8,0) i=i+1}
+    i=0
+    while i<ncode {store(lengths+pxOrder(i)*8,pxBits(s,3)) i=i+1}
+    if pxTree(lit,lengths,19)!=0 {return -1}
+    i=0
+    while i<nlen+ndist {
+        var sym=pxSymbol(s,lit)
+        if sym<0 or load(s+64)!=0 {return -1}
+        if sym<16 {store(lengths+i*8,sym) i=i+1 continue}
+        var value=0 var times=0
+        if sym==16 {
+            if i==0 {return -1}
+            value=load(lengths+(i-1)*8) times=3+pxBits(s,2)
+        } elif sym==17 {times=3+pxBits(s,3)}
+        else {times=11+pxBits(s,7)}
+        if i+times>nlen+ndist {return -1}
+        while times>0 {store(lengths+i*8,value) i=i+1 times=times-1}
+    }
+    if load(lengths+256*8)==0 {return -1}
+    if pxTree(lit,lengths,nlen)<0 {return -1}
+    if pxTree(dist,lengths+nlen*8,ndist)<0 {return -1}
+    return pxCodes(s,lit,dist)
+}
+// Raw deflate. Returns the number of bytes written to dst, or -1.
+func pxInflate(src,size,dst,cap) {
+    var s=C_calloc(9,8)
+    store(s,src) store(s+8,size) store(s+40,dst) store(s+48,cap)
+    var lengths=C_calloc(320,8) var lit=C_calloc(304,8) var dist=C_calloc(46,8)
+    var result=-1
+    while 1 {
+        var last=pxBits(s,1) var type0=pxBits(s,2)
+        var rc=-1
+        if load(s+64)!=0 {break}
+        if type0==0 {rc=pxStored(s)}
+        elif type0==1 {rc=pxFixed(s,lengths,lit,dist)}
+        elif type0==2 {rc=pxDynamic(s,lengths,lit,dist)}
+        if rc!=0 or load(s+64)!=0 {break}
+        if last {result=load(s+56) break}
+    }
+    C_free(lengths) C_free(lit) C_free(dist) C_free(s)
+    return result
+}
+func pxAdler32(p,n) {
+    var a=1 var b=0 var i=0
+    while i<n {
+        var stop=i+5000
+        if stop>n {stop=n}
+        while i<stop {a=a+octet(p+i) b=b+a i=i+1}
+        a=a%65521 b=b%65521
+    }
+    return (b<<16) | a
+}
+// Same arguments as zlib's uncompress: 0 on success, *capacity gets the length.
+func pxUncompress(dst,pcap,src,size) {
+    if size<6 or (octet(src) & 15)!=8 or (octet(src+1) & 32)!=0 or (octet(src)*256+octet(src+1))%31!=0 {return -3}
+    var got=pxInflate(src+2,size-6,dst,load(pcap))
+    if got<0 {return -3}
+    var t=src+size-4
+    var want=(octet(t)<<24) | (octet(t+1)<<16) | (octet(t+2)<<8) | octet(t+3)
+    if pxAdler32(dst,got)!=want {return -3}
+    store(pcap,got)
+    return 0
+}
+func pxCrc32(p,n) {
+    var table=C_calloc(256,8) var i=0
+    while i<256 {
+        var c=i var k=0
+        while k<8 {c=(c>>1) ^ (0xedb88320 & (0-(c & 1))) k=k+1}
+        store(table+i*8,c) i=i+1
+    }
+    var crc=0xffffffff
+    i=0
+    while i<n {crc=load(table+((crc ^ octet(p+i)) & 255)*8) ^ (crc>>8) i=i+1}
+    C_free(table)
+    return crc ^ 0xffffffff
+}
+
+// Hashes: 1 MD5, 2 SHA-1, 3 SHA-256, 4 SHA-512
+// A context is state (8 words), constants (80 words), schedule (80 words).
+func pxMdMd5() {return 1}
+func pxMdSha1() {return 2}
+func pxMdSha256() {return 3}
+func pxMdSha512() {return 4}
+func pxHexWord(text,digits) {
+    var v=0 var i=0
+    while i<digits {
+        var c=octet(text+i)
+        var d=c-48
+        if c>=97 {d=c-87}
+        v=(v<<4) | d
+        i=i+1
+    }
+    return v
+}
+func pxFill(at,text,count,digits) {
+    var i=0
+    while i<count {store(at+i*8,pxHexWord(text+i*digits,digits)) i=i+1}
+    return 0
+}
+func pxDigestSize(md) {
+    if md==1 {return 16}
+    if md==2 {return 20}
+    if md==3 {return 32}
+    return 64
+}
+func pxBlockSize(md) {if md==4 {return 128} return 64}
+func pxHashStart(md,c) {
+    if md==1 {pxFill(c,"67452301efcdab8998badcfe10325476",4,8) pxFill(c+64,"d76aa478e8c7b756242070dbc1bdceeef57c0faf4787c62aa8304613fd469501698098d88b44f7afffff5bb1895cd7be6b901122fd987193a679438e49b40821f61e2562c040b340265e5a51e9b6c7aad62f105d02441453d8a1e681e7d3fbc821e1cde6c33707d6f4d50d87455a14eda9e3e905fcefa3f8676f02d98d2a4c8afffa39428771f6816d9d6122fde5380ca4beea444bdecfa9f6bb4b60bebfbc70289b7ec6eaa127fad4ef308504881d05d9d4d039e6db99e51fa27cf8c4ac5665f4292244432aff97ab9423a7fc93a039655b59c38f0ccc92ffeff47d85845dd16fa87e4ffe2ce6e0a30143144e0811a1f7537e82bd3af2352ad7d2bbeb86d391",64,8)}
+    elif md==2 {pxFill(c,"67452301efcdab8998badcfe10325476c3d2e1f0",5,8)}
+    elif md==3 {pxFill(c,"6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19",8,8) pxFill(c+64,"428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2",64,8)}
+    else {pxFill(c,"6a09e667f3bcc908bb67ae8584caa73b3c6ef372fe94f82ba54ff53a5f1d36f1510e527fade682d19b05688c2b3e6c1f1f83d9abfb41bd6b5be0cd19137e2179",8,16) pxFill(c+64,"428a2f98d728ae227137449123ef65cdb5c0fbcfec4d3b2fe9b5dba58189dbbc3956c25bf348b53859f111f1b605d019923f82a4af194f9bab1c5ed5da6d8118d807aa98a303024212835b0145706fbe243185be4ee4b28c550c7dc3d5ffb4e272be5d74f27b896f80deb1fe3b1696b19bdc06a725c71235c19bf174cf692694e49b69c19ef14ad2efbe4786384f25e30fc19dc68b8cd5b5240ca1cc77ac9c652de92c6f592b02754a7484aa6ea6e4835cb0a9dcbd41fbd476f988da831153b5983e5152ee66dfaba831c66d2db43210b00327c898fb213fbf597fc7beef0ee4c6e00bf33da88fc2d5a79147930aa72506ca6351e003826f142929670a0e6e7027b70a8546d22ffc2e1b21385c26c9264d2c6dfc5ac42aed53380d139d95b3df650a73548baf63de766a0abb3c77b2a881c2c92e47edaee692722c851482353ba2bfe8a14cf10364a81a664bbc423001c24b8b70d0f89791c76c51a30654be30d192e819d6ef5218d69906245565a910f40e35855771202a106aa07032bbd1b819a4c116b8d2d0c81e376c085141ab532748774cdf8eeb9934b0bcb5e19b48a8391c0cb3c5c95a634ed8aa4ae3418acb5b9cca4f7763e373682e6ff3d6b2b8a3748f82ee5defb2fc78a5636f43172f6084c87814a1f0ab728cc702081a6439ec90befffa23631e28a4506cebde82bde9bef9a3f7b2c67915c67178f2e372532bca273eceea26619cd186b8c721c0c207eada7dd6cde0eb1ef57d4f7fee6ed17806f067aa72176fba0a637dc5a2c898a6113f9804bef90dae1b710b35131c471b28db77f523047d8432caab7b40c724933c9ebe0a15c9bebc431d67c49c100d4c4cc5d4becb3e42b6597f299cfc657e2a5fcb6fab3ad6faec6c44198c4a475817",80,16)}
+    return 0
+}
+func pxRotr32(x,n) {return ((x>>n) | (x<<(32-n))) & 0xffffffff}
+func pxRotl32(x,n) {return ((x<<n) | (x>>(32-n))) & 0xffffffff}
+func pxShr64(x,n) {return (x>>n) & ((1<<(64-n))-1)}
+func pxRotr64(x,n) {return pxShr64(x,n) | (x<<(64-n))}
+func pxBig(p,bytes0) {
+    var v=0 var i=0
+    while i<bytes0 {v=(v<<8) | octet(p+i) i=i+1}
+    return v
+}
+func pxLittle32(p) {return u32(p)}
+func pxMd5Shift(i) {
+    var r=i>>4 var k=i & 3
+    if r==0 {if k==0 {return 7} if k==1 {return 12} if k==2 {return 17} return 22}
+    if r==1 {if k==0 {return 5} if k==1 {return 9} if k==2 {return 14} return 20}
+    if r==2 {if k==0 {return 4} if k==1 {return 11} if k==2 {return 16} return 23}
+    if k==0 {return 6} if k==1 {return 10} if k==2 {return 15} return 21
+}
+func pxMd5Block(c,block) {
+    var a=load(c) var b=load(c+8) var d=load(c+24) var h=load(c+16)
+    var i=0
+    while i<64 {
+        var f=0 var g=0
+        if i<16 {f=(b & h) | ((b ^ 0xffffffff) & d) g=i}
+        elif i<32 {f=(d & b) | ((d ^ 0xffffffff) & h) g=(5*i+1) & 15}
+        elif i<48 {f=b ^ h ^ d g=(3*i+5) & 15}
+        else {f=h ^ (b | (d ^ 0xffffffff)) g=(7*i) & 15}
+        f=(f+a+load(c+64+i*8)+pxLittle32(block+g*4)) & 0xffffffff
+        a=d d=h h=b
+        b=(b+pxRotl32(f,pxMd5Shift(i))) & 0xffffffff
+        i=i+1
+    }
+    store(c,(load(c)+a) & 0xffffffff) store(c+8,(load(c+8)+b) & 0xffffffff)
+    store(c+16,(load(c+16)+h) & 0xffffffff) store(c+24,(load(c+24)+d) & 0xffffffff)
+    return 0
+}
+func pxSha1Block(c,block) {
+    var w=c+704
+    var i=0
+    while i<80 {
+        if i<16 {store(w+i*8,pxBig(block+i*4,4))}
+        else {store(w+i*8,pxRotl32(load(w+(i-3)*8) ^ load(w+(i-8)*8) ^ load(w+(i-14)*8) ^ load(w+(i-16)*8),1))}
+        i=i+1
+    }
+    var a=load(c) var b=load(c+8) var h=load(c+16) var d=load(c+24) var e=load(c+32)
+    i=0
+    while i<80 {
+        var f=0 var k=0
+        if i<20 {f=(b & h) | ((b ^ 0xffffffff) & d) k=0x5a827999}
+        elif i<40 {f=b ^ h ^ d k=0x6ed9eba1}
+        elif i<60 {f=(b & h) | (b & d) | (h & d) k=0x8f1bbcdc}
+        else {f=b ^ h ^ d k=0xca62c1d6}
+        var t=(pxRotl32(a,5)+f+e+k+load(w+i*8)) & 0xffffffff
+        e=d d=h h=pxRotl32(b,30) b=a a=t
+        i=i+1
+    }
+    store(c,(load(c)+a) & 0xffffffff) store(c+8,(load(c+8)+b) & 0xffffffff)
+    store(c+16,(load(c+16)+h) & 0xffffffff) store(c+24,(load(c+24)+d) & 0xffffffff)
+    store(c+32,(load(c+32)+e) & 0xffffffff)
+    return 0
+}
+func pxSha256Block(c,block) {
+    var w=c+704
+    var i=0
+    while i<64 {
+        if i<16 {store(w+i*8,pxBig(block+i*4,4))}
+        else {
+            var x=load(w+(i-15)*8) var y=load(w+(i-2)*8)
+            var s0=pxRotr32(x,7) ^ pxRotr32(x,18) ^ (x>>3)
+            var s1=pxRotr32(y,17) ^ pxRotr32(y,19) ^ (y>>10)
+            store(w+i*8,(load(w+(i-16)*8)+s0+load(w+(i-7)*8)+s1) & 0xffffffff)
+        }
+        i=i+1
+    }
+    var v=C_calloc(8,8)
+    C_memcpy(v,c,64)
+    i=0
+    while i<64 {
+        var a=load(v) var e=load(v+32)
+        var big1=pxRotr32(e,6) ^ pxRotr32(e,11) ^ pxRotr32(e,25)
+        var ch=(e & load(v+40)) ^ ((e ^ 0xffffffff) & load(v+48))
+        var t1=load(v+56)+big1+ch+load(c+64+i*8)+load(w+i*8)
+        var big0=pxRotr32(a,2) ^ pxRotr32(a,13) ^ pxRotr32(a,22)
+        var maj=(a & load(v+8)) ^ (a & load(v+16)) ^ (load(v+8) & load(v+16))
+        C_memmove(v+8,v,56)
+        store(v+32,(load(v+32)+t1) & 0xffffffff)
+        store(v,(t1+big0+maj) & 0xffffffff)
+        i=i+1
+    }
+    i=0
+    while i<8 {store(c+i*8,(load(c+i*8)+load(v+i*8)) & 0xffffffff) i=i+1}
+    C_free(v)
+    return 0
+}
+func pxSha512Block(c,block) {
+    var w=c+704
+    var i=0
+    while i<80 {
+        if i<16 {store(w+i*8,pxBig(block+i*8,8))}
+        else {
+            var x=load(w+(i-15)*8) var y=load(w+(i-2)*8)
+            var s0=pxRotr64(x,1) ^ pxRotr64(x,8) ^ pxShr64(x,7)
+            var s1=pxRotr64(y,19) ^ pxRotr64(y,61) ^ pxShr64(y,6)
+            store(w+i*8,load(w+(i-16)*8)+s0+load(w+(i-7)*8)+s1)
+        }
+        i=i+1
+    }
+    var v=C_calloc(8,8)
+    C_memcpy(v,c,64)
+    i=0
+    while i<80 {
+        var a=load(v) var e=load(v+32)
+        var big1=pxRotr64(e,14) ^ pxRotr64(e,18) ^ pxRotr64(e,41)
+        var ch=(e & load(v+40)) ^ ((e ^ -1) & load(v+48))
+        var t1=load(v+56)+big1+ch+load(c+64+i*8)+load(w+i*8)
+        var big0=pxRotr64(a,28) ^ pxRotr64(a,34) ^ pxRotr64(a,39)
+        var maj=(a & load(v+8)) ^ (a & load(v+16)) ^ (load(v+8) & load(v+16))
+        C_memmove(v+8,v,56)
+        store(v+32,load(v+32)+t1)
+        store(v,t1+big0+maj)
+        i=i+1
+    }
+    i=0
+    while i<8 {store(c+i*8,load(c+i*8)+load(v+i*8)) i=i+1}
+    C_free(v)
+    return 0
+}
+func pxBlock(md,c,block) {
+    if md==1 {return pxMd5Block(c,block)}
+    if md==2 {return pxSha1Block(c,block)}
+    if md==3 {return pxSha256Block(c,block)}
+    return pxSha512Block(c,block)
+}
+// Hashes the rest of a message of which `before` bytes (whole blocks) are already in
+// the context, then writes the digest.
+func pxFinish(md,c,data,size,before,out) {
+    var bs=pxBlockSize(md) var done=0
+    while size-done>=bs {pxBlock(md,c,data+done) done=done+bs}
+    var tail=C_calloc(2,128) var left0=size-done
+    if left0>0 {C_memcpy(tail,data+done,left0)}
+    poke(tail+left0,128)
+    var lenBytes=8
+    if md==4 {lenBytes=16}
+    var total=bs
+    if left0+1+lenBytes>bs {total=bs*2}
+    var bits=(before+size)*8
+    var i=0
+    while i<8 {
+        if md==1 {poke(tail+total-8+i,bits>>(8*i))}
+        else {poke(tail+total-1-i,bits>>(8*i))}
+        i=i+1
+    }
+    pxBlock(md,c,tail)
+    if total>bs {pxBlock(md,c,tail+bs)}
+    C_free(tail)
+    var n=pxDigestSize(md)
+    var word=4
+    if md==4 {word=8}
+    i=0
+    while i<n {
+        var v=load(c+(i/word)*8) var k=i%word
+        if md==1 {poke(out+i,v>>(8*k))} else {poke(out+i,v>>(8*(word-1-k)))}
+        i=i+1
+    }
+    return 0
+}
+func pxContext() {return C_calloc(168,8)}
+// EVP_Digest(data, size, out, *outlen, md, 0)
+func pxDigest(data,size,out,plen,md,engine) {
+    var c=pxContext()
+    pxHashStart(md,c)
+    pxFinish(md,c,data,size,0,out)
+    C_free(c)
+    store32(plen,pxDigestSize(md))
+    return 1
+}
+// Contexts that have absorbed the inner and outer HMAC pads.
+func pxPads(md,key,size,inner,outer) {
+    var bs=pxBlockSize(md) var pad=C_calloc(1,128) var c=pxContext()
+    if size>bs {pxHashStart(md,c) pxFinish(md,c,key,size,0,pad)}
+    elif size>0 {C_memcpy(pad,key,size)}
+    var i=0
+    while i<bs {poke(pad+i,octet(pad+i) ^ 0x36) i=i+1}
+    pxHashStart(md,inner) pxBlock(md,inner,pad)
+    i=0
+    while i<bs {poke(pad+i,octet(pad+i) ^ 0x6a) i=i+1}
+    pxHashStart(md,outer) pxBlock(md,outer,pad)
+    C_memset(pad,0,128)
+    C_free(pad) C_free(c)
+    return 0
+}
+func pxMac(md,pads,data,size,out,work) {
+    C_memcpy(work,load(pads),1344)
+    var mid=C_calloc(1,64)
+    pxFinish(md,work,data,size,pxBlockSize(md),mid)
+    C_memcpy(work,load(pads+8),1344)
+    pxFinish(md,work,mid,pxDigestSize(md),pxBlockSize(md),out)
+    C_free(mid)
+    return 0
+}
+// HMAC(md, key, keylen, data, size, out, 0): the arguments arrive as an array.
+func pxHmac(a) {
+    var md=load(a) var inner=pxContext() var outer=pxContext() var work=pxContext()
+    var pads=C_calloc(2,8)
+    store(pads,inner) store(pads+8,outer)
+    pxPads(md,load(a+8),load(a+16),inner,outer)
+    pxMac(md,pads,load(a+24),load(a+32),load(a+40),work)
+    C_free(inner) C_free(outer) C_free(work) C_free(pads)
+    return load(a+40)
+}
+// PKCS5_PBKDF2_HMAC(key, keylen, salt, saltlen, rounds, md, size, out) as an array.
+func pxPbkdf2(a) {
+    var saltSize=load(a+24) var rounds=load(a+32) var md=load(a+40) var size=load(a+48) var out=load(a+56)
+    var inner=pxContext() var outer=pxContext() var work=pxContext()
+    var pads=C_calloc(2,8)
+    store(pads,inner) store(pads+8,outer)
+    pxPads(md,load(a),load(a+8),inner,outer)
+    var seed=C_calloc(1,saltSize+4)
+    if saltSize>0 {C_memcpy(seed,load(a+16),saltSize)}
+    var hs=pxDigestSize(md)
+    var u=C_calloc(1,64) var t=C_calloc(1,64)
+    var done=0 var block=1
+    while done<size {
+        var i=0
+        while i<4 {poke(seed+saltSize+i,block>>(24-8*i)) i=i+1}
+        pxMac(md,pads,seed,saltSize+4,u,work)
+        C_memcpy(t,u,hs)
+        var r=1
+        while r<rounds {
+            pxMac(md,pads,u,hs,u,work)
+            i=0
+            while i<hs {store(t+i,load(t+i) ^ load(u+i)) i=i+8}
+            r=r+1
+        }
+        var part=size-done
+        if part>hs {part=hs}
+        C_memcpy(out+done,t,part)
+        done=done+part
+        block=block+1
+    }
+    C_free(inner) C_free(outer) C_free(work) C_free(pads) C_free(seed) C_free(u) C_free(t)
+    return 1
+}
+
+// AES-256-GCM
+// The S-box is a Boolean circuit (Boyar and Peralta) evaluated on bit planes, so no
+// memory address or branch depends on the key or the data.
+func pxTranspose(x) {
+    var t=(x ^ (x>>7)) & 0x00aa00aa00aa00aa
+    x=x ^ t ^ (t<<7)
+    t=(x ^ (x>>14)) & 0x0000cccc0000cccc
+    x=x ^ t ^ (t<<14)
+    t=(x ^ (x>>28)) & 0x00000000f0f0f0f0
+    return x ^ t ^ (t<<28)
+}
+func pxSboxPlanes(q) {
+    var U0=load(q+56) var U1=load(q+48) var U2=load(q+40) var U3=load(q+32)
+    var U4=load(q+24) var U5=load(q+16) var U6=load(q+8) var U7=load(q)
+    var T1=U0 ^ U3 var T2=U0 ^ U5 var T3=U0 ^ U6 var T4=U3 ^ U5 var T5=U4 ^ U6 var T6=T1 ^ T5
+    var T7=U1 ^ U2 var T8=U7 ^ T6 var T9=U7 ^ T7 var T10=T6 ^ T7 var T11=U1 ^ U5 var T12=U2 ^ U5
+    var T13=T3 ^ T4 var T14=T6 ^ T11 var T15=T5 ^ T11 var T16=T5 ^ T12 var T17=T9 ^ T16 var T18=U3 ^ U7
+    var T19=T7 ^ T18 var T20=T1 ^ T19 var T21=U6 ^ U7 var T22=T7 ^ T21 var T23=T2 ^ T22 var T24=T2 ^ T10
+    var T25=T20 ^ T17 var T26=T3 ^ T16 var T27=T1 ^ T12
+    var M1=T13 & T6 var M2=T23 & T8 var M3=T14 ^ M1 var M4=T19 & U7 var M5=M4 ^ M1 var M6=T3 & T16
+    var M7=T22 & T9 var M8=T26 ^ M6 var M9=T20 & T17 var M10=M9 ^ M6 var M11=T1 & T15 var M12=T4 & T27
+    var M13=M12 ^ M11 var M14=T2 & T10 var M15=M14 ^ M11 var M16=M3 ^ M2 var M17=M5 ^ T24 var M18=M8 ^ M7
+    var M19=M10 ^ M15 var M20=M16 ^ M13 var M21=M17 ^ M15 var M22=M18 ^ M13 var M23=M19 ^ T25 var M24=M22 ^ M23
+    var M25=M22 & M20 var M26=M21 ^ M25 var M27=M20 ^ M21 var M28=M23 ^ M25 var M29=M28 & M27 var M30=M26 & M24
+    var M31=M20 & M23 var M32=M27 & M31 var M33=M27 ^ M25 var M34=M21 & M22 var M35=M24 & M34 var M36=M24 ^ M25
+    var M37=M21 ^ M29 var M38=M32 ^ M33 var M39=M23 ^ M30 var M40=M35 ^ M36 var M41=M38 ^ M40 var M42=M37 ^ M39
+    var M43=M37 ^ M38 var M44=M39 ^ M40 var M45=M42 ^ M41 var M46=M44 & T6 var M47=M40 & T8 var M48=M39 & U7
+    var M49=M43 & T16 var M50=M38 & T9 var M51=M37 & T17 var M52=M42 & T15 var M53=M45 & T27 var M54=M41 & T10
+    var M55=M44 & T13 var M56=M40 & T23 var M57=M39 & T19 var M58=M43 & T3 var M59=M38 & T22 var M60=M37 & T20
+    var M61=M42 & T1 var M62=M45 & T4 var M63=M41 & T2
+    var L0=M61 ^ M62 var L1=M50 ^ M56 var L2=M46 ^ M48 var L3=M47 ^ M55 var L4=M54 ^ M58 var L5=M49 ^ M61
+    var L6=M62 ^ L5 var L7=M46 ^ L3 var L8=M51 ^ M59 var L9=M52 ^ M53 var L10=M53 ^ L4 var L11=M60 ^ L2
+    var L12=M48 ^ M51 var L13=M50 ^ L0 var L14=M52 ^ M61 var L15=M55 ^ L1 var L16=M56 ^ L0 var L17=M57 ^ L1
+    var L18=M58 ^ L8 var L19=M63 ^ L4 var L20=L0 ^ L1 var L21=L1 ^ L7 var L22=L3 ^ L12 var L23=L18 ^ L2
+    var L24=L15 ^ L9 var L25=L6 ^ L10 var L26=L7 ^ L9 var L27=L8 ^ L10 var L28=L11 ^ L14 var L29=L11 ^ L17
+    var S0=L6 ^ L24 var S1=L16 ^ L26 ^ -1 var S2=L19 ^ L28 ^ -1 var S3=L6 ^ L21
+    var S4=L20 ^ L22 var S5=L25 ^ L29 var S6=L13 ^ L27 ^ -1 var S7=L6 ^ L23 ^ -1
+    store(q+56,S0) store(q+48,S1) store(q+40,S2) store(q+32,S3)
+    store(q+24,S4) store(q+16,S5) store(q+8,S6) store(q,S7)
+    return 0
+}
+// Substitutes 64 bytes in place. q is scratch for 16 words.
+func pxSbox(buf,q) {
+    var j=0
+    while j<8 {store(q+64+j*8,pxTranspose(load(buf+j*8))) j=j+1}
+    var b=0
+    while b<8 {
+        var plane=0
+        j=0
+        while j<8 {plane=plane | (((load(q+64+j*8)>>(8*b)) & 255)<<(8*j)) j=j+1}
+        store(q+b*8,plane) b=b+1
+    }
+    pxSboxPlanes(q)
+    j=0
+    while j<8 {
+        var w=0
+        b=0
+        while b<8 {w=w | (((load(q+b*8)>>(8*j)) & 255)<<(8*b)) b=b+1}
+        store(buf+j*8,pxTranspose(w)) j=j+1
+    }
+    return 0
+}
+func pxExpandKey(key,rk,q) {
+    var t=C_calloc(1,64)
+    C_memcpy(rk,key,32)
+    var i=8 var rcon=1
+    while i<60 {
+        C_memcpy(t,rk+(i-1)*4,4)
+        if i%8==0 {
+            var first=octet(t)
+            poke(t,octet(t+1)) poke(t+1,octet(t+2)) poke(t+2,octet(t+3)) poke(t+3,first)
+            pxSbox(t,q)
+            poke(t,octet(t) ^ rcon) rcon=rcon*2
+        } elif i%8==4 {pxSbox(t,q)}
+        var k=0
+        while k<4 {poke(rk+i*4+k,octet(rk+(i-8)*4+k) ^ octet(t+k)) k=k+1}
+        i=i+1
+    }
+    C_free(t)
+    return 0
+}
+func pxDouble(v) {return ((v<<1) ^ ((v>>7)*27)) & 255}
+// ShiftRows of one block from src to dst.
+func pxShift(dst,src) {
+    var i=0
+    while i<16 {poke(dst+i,octet(src+((i+4*(i & 3)) & 15))) i=i+1}
+    return 0
+}
+func pxMix(p) {
+    var c=0
+    while c<16 {
+        var a=octet(p+c) var b=octet(p+c+1) var d=octet(p+c+2) var e=octet(p+c+3)
+        var all=a ^ b ^ d ^ e
+        poke(p+c,a ^ all ^ pxDouble(a ^ b))
+        poke(p+c+1,b ^ all ^ pxDouble(b ^ d))
+        poke(p+c+2,d ^ all ^ pxDouble(d ^ e))
+        poke(p+c+3,e ^ all ^ pxDouble(e ^ a))
+        c=c+4
+    }
+    return 0
+}
+func pxAddKey(p,rk) {
+    var i=0
+    while i<64 {
+        store(p+i,load(p+i) ^ load(rk))
+        store(p+i+8,load(p+i+8) ^ load(rk+8))
+        i=i+16
+    }
+    return 0
+}
+// Encrypts four blocks (64 bytes) in place. work holds 64 bytes and 16 words.
+func pxEncrypt4(p,rk,work) {
+    pxAddKey(p,rk)
+    var round=1
+    while round<=14 {
+        pxSbox(p,work+64)
+        C_memcpy(work,p,64)
+        var b=0
+        while b<64 {
+            pxShift(p+b,work+b)
+            if round<14 {pxMix(p+b)}
+            b=b+16
+        }
+        pxAddKey(p,rk+round*16)
+        round=round+1
+    }
+    return 0
+}
+// x = x * h in GF(2^128); both are two words, most significant first.
+func pxGfMul(x,h) {
+    var zh=0 var zl=0 var vh=load(h) var vl=load(h+8)
+    var i=0
+    while i<128 {
+        var word=load(x+(i>>6)*8)
+        var take0=0-((word>>(63-(i & 63))) & 1)
+        zh=zh ^ (vh & take0) zl=zl ^ (vl & take0)
+        var carry=0-(vl & 1)
+        vl=pxShr64(vl,1) | (vh<<63)
+        vh=pxShr64(vh,1) ^ (carry & (0xe1<<56))
+        i=i+1
+    }
+    store(x,zh) store(x+8,zl)
+    return 0
+}
+func pxGhash(y,h,p,size) {
+    var i=0
+    while i<size {
+        var block=C_calloc(1,16) var n=size-i
+        if n>16 {n=16}
+        C_memcpy(block,p+i,n)
+        store(y,load(y) ^ pxBig(block,8))
+        store(y+8,load(y+8) ^ pxBig(block+8,8))
+        pxGfMul(y,h)
+        C_free(block)
+        i=i+16
+    }
+    return 0
+}
+func pxCounter(block,iv,n) {
+    C_memcpy(block,iv,12)
+    var i=0
+    while i<4 {poke(block+12+i,n>>(24-8*i)) i=i+1}
+    return 0
+}
+// A cipher context: 0 key, 8 iv, 16 encrypting, 24 expected tag, 40 computed tag.
+func pxCipherNew() {return C_calloc(1,64)}
+func pxCipherKind() {return 1}
+func pxCipherInit(ctx,cipher,engine,key,iv,enc) {
+    store(ctx,key) store(ctx+8,iv) store(ctx+16,enc)
+    return 1
+}
+func pxCipherControl(ctx,command,size,p) {
+    if command==17 {C_memcpy(ctx+24,p,16)}
+    if command==16 {C_memcpy(p,ctx+40,16)}
+    return 1
+}
+func pxCipherUpdate(ctx,dst,plen,src,size) {
+    var rk=C_calloc(1,240) var work=C_calloc(1,192) var stream=C_calloc(1,64)
+    var h=C_calloc(1,16) var y=C_calloc(1,16) var first=C_calloc(1,16)
+    pxExpandKey(load(ctx),rk,work+64)
+    var iv=load(ctx+8) var enc=load(ctx+16)
+    // Block 0 gives the hash key, block 1 the counter block 1 that masks the tag.
+    pxCounter(stream+16,iv,1)
+    pxEncrypt4(stream,rk,work)
+    store(h,pxBig(stream,8)) store(h+8,pxBig(stream+8,8))
+    C_memcpy(first,stream+16,16)
+    if not enc {pxGhash(y,h,src,size)}
+    var done=0 var counter=2
+    while done<size {
+        var b=0
+        while b<4 {pxCounter(stream+b*16,iv,counter) counter=counter+1 b=b+1}
+        pxEncrypt4(stream,rk,work)
+        var n=size-done
+        if n>64 {n=64}
+        var i=0
+        while i<n {poke(dst+done+i,octet(src+done+i) ^ octet(stream+i)) i=i+1}
+        done=done+n
+    }
+    if enc {pxGhash(y,h,dst,size)}
+    store(y+8,load(y+8) ^ (size*8))
+    pxGfMul(y,h)
+    var k=0
+    while k<16 {
+        poke(ctx+40+k,(load(y+(k>>3)*8)>>(56-8*(k & 7))) ^ octet(first+k))
+        k=k+1
+    }
+    C_memset(rk,0,240) C_memset(work,0,192) C_memset(stream,0,64)
+    C_free(rk) C_free(work) C_free(stream) C_free(h) C_free(y) C_free(first)
+    store32(plen,size)
+    return 1
+}
+func pxCipherFinal(ctx,p,plen) {
+    store32(plen,0)
+    if load(ctx+16) {return 1}
+    var diff=(load(ctx+24) ^ load(ctx+40)) | (load(ctx+32) ^ load(ctx+48))
+    return diff==0
+}
+func pxCipherFree(ctx) {C_memset(ctx,0,64) C_free(ctx) return 0}
+
+// ZIP reading
+// An archive is 0 file, 8 central directory, 16 its size, 24 entry count, 32 bytes
+// placed in front of the archive. An entry is 0 name, 8 name length, 16 method,
+// 24 CRC, 32 compressed size, 40 size, 48 local header offset, 56 flags.
+func pxU16(p) {return octet(p)+octet(p+1)*256}
+func pxReadAt(f,at,buf,size) {
+    if C_fseek(f,at,0)!=0 {return 0}
+    return C_fread(buf,1,size,f)==size
+}
+func pxZipClose(z) {
+    C_fclose(load(z))
+    if load(z+8)!=0 {C_free(load(z+8))}
+    C_free(z)
+    return 0
+}
+// Finds the central directory from the end record. 1 on success.
+func pxZipDirectory(z,size) {
+    var f=load(z) var span=size
+    if span>65557 {span=65557}
+    if span<22 {return 0}
+    var tail=C_calloc(1,span)
+    var found=-1
+    if pxReadAt(f,size-span,tail,span) {
+        var i=span-22
+        while i>=0 {
+            if u32(tail+i)==0x06054b50 and pxU16(tail+i+20)==span-i-22 {found=i break}
+            i=i-1
+        }
+    }
+    if found<0 {C_free(tail) return 0}
+    var end=size-span+found
+    var count=pxU16(tail+found+10) var bytes0=u32(tail+found+12) var at=u32(tail+found+16)
+    C_free(tail)
+    if count==65535 or bytes0==0xffffffff or at==0xffffffff {
+        var rec=C_calloc(1,56) var ok=0
+        if end>=20 and pxReadAt(f,end-20,rec,20) and u32(rec)==0x07064b50 {
+            var where=load(rec+8)
+            if where>=0 and where<=size-56 and pxReadAt(f,where,rec,56) and u32(rec)==0x06064b50 {
+                count=load(rec+32) bytes0=load(rec+40) at=load(rec+48)
+                end=where ok=1
+            }
+        }
+        C_free(rec)
+        if not ok {return 0}
+    }
+    var skew=end-bytes0-at
+    if bytes0<0 or at<0 or skew<0 or bytes0>200000000 or count<0 or count>bytes0/46 {return 0}
+    var cd=C_calloc(1,bytes0+1)
+    store(z+8,cd) store(z+16,bytes0) store(z+24,count) store(z+32,skew)
+    if bytes0==0 {return 1}
+    return pxReadAt(f,at+skew,cd,bytes0)
+}
+func pxZipOpen(path) {
+    var f=C_fopen(path,"rb")
+    if f==0 {return 0}
+    var z=C_calloc(5,8)
+    store(z,f)
+    if C_fseek(f,0,2)!=0 or not pxZipDirectory(z,C_ftell(f)) {pxZipClose(z) return 0}
+    return z
+}
+// Reads the entry at `pos` of the central directory into `e`; returns the next
+// position, or -1 when the directory is damaged.
+func pxZipEntry(z,pos,e) {
+    var p=load(z+8)+pos var size=load(z+16)
+    if pos+46>size or u32(p)!=0x02014b50 {return -1}
+    var nameLen=pxU16(p+28) var extraLen=pxU16(p+30) var next=pos+46+nameLen+extraLen+pxU16(p+32)
+    if next>size {return -1}
+    store(e,p+46) store(e+8,nameLen) store(e+16,pxU16(p+10)) store(e+24,u32(p+16))
+    store(e+32,u32(p+20)) store(e+40,u32(p+24)) store(e+48,u32(p+42)) store(e+56,pxU16(p+8))
+    var x=p+46+nameLen var stop=x+extraLen
+    while x+4<=stop {
+        var id=pxU16(x) var len0=pxU16(x+2) var q=x+4
+        if id==1 and q+len0<=stop {
+            var limit=q+len0
+            if load(e+40)==0xffffffff and q+8<=limit {store(e+40,load(q)) q=q+8}
+            if load(e+32)==0xffffffff and q+8<=limit {store(e+32,load(q)) q=q+8}
+            if load(e+48)==0xffffffff and q+8<=limit {store(e+48,load(q))}
+        }
+        x=x+4+len0
+    }
+    return next
+}
+// Looks a name up; 1 when found, with `e` describing it.
+func pxZipFind(z,name,e) {
+    var want=C_strlen(name) var i=0 var pos=0 var count=load(z+24)
+    while i<count {
+        pos=pxZipEntry(z,pos,e)
+        if pos<0 {return 0}
+        if load(e+8)==want and C_memcmp(load(e),name,want)==0 {return 1}
+        i=i+1
+    }
+    return 0
+}
+// Unpacks entry `e` into `out`, which holds its size. 1 when the data and CRC agree.
+func pxZipLoad(z,e,out) {
+    var f=load(z) var how=load(e+16) var packed=load(e+32) var size=load(e+40)
+    if (load(e+56) & 1)!=0 or packed<0 or packed>200000000 {return 0}
+    if how!=0 and how!=8 {return 0}
+    var head=C_calloc(1,30) var at=load(e+48)+load(z+32)
+    var ok=pxReadAt(f,at,head,30) and u32(head)==0x04034b50
+    at=at+30+pxU16(head+26)+pxU16(head+28)
+    C_free(head)
+    if not ok {return 0}
+    if how==0 {
+        if packed!=size or not pxReadAt(f,at,out,size) {return 0}
+    } else {
+        var packedBytes=C_calloc(1,packed+1)
+        ok=pxReadAt(f,at,packedBytes,packed) and pxInflate(packedBytes,packed,out,size)==size
+        C_free(packedBytes)
+        if not ok {return 0}
+    }
+    return pxCrc32(out,size)==load(e+24)
+}
+
+// XML
+// A reader state is 0 position, 8 failed, 16 scratch buffer, 24 namespace chain.
+func pxSpace(c) {return c==32 or c==9 or c==10 or c==13}
+func pxBlank(x) {
+    var p=load(x)
+    while pxSpace(octet(p)) {p=p+1}
+    store(x,p)
+    return 0
+}
+func pxStarts(p,word) {return C_strncmp(p,word,C_strlen(word))==0}
+func pxBad(x) {store(x+8,1) return 0}
+func pxNameByte(c,first) {
+    if c>=128 or c==95 or c==58 {return 1}
+    var lower=c | 32
+    if lower>=97 and lower<=122 {return 1}
+    if first {return 0}
+    return c==45 or c==46 or (c>=48 and c<=57)
+}
+func pxName(x) {
+    var p=load(x) var start=p
+    if not pxNameByte(octet(p),1) {pxBad(x) return string("")}
+    while pxNameByte(octet(p),0) {p=p+1}
+    store(x,p)
+    return take(start,p-start)
+}
+func pxUtf8(out,c) {
+    if c<128 {poke(out,c) return 1}
+    if c<2048 {poke(out,192 | (c>>6)) poke(out+1,128 | (c & 63)) return 2}
+    if c<65536 {poke(out,224 | (c>>12)) poke(out+1,128 | ((c>>6) & 63)) poke(out+2,128 | (c & 63)) return 3}
+    poke(out,240 | (c>>18)) poke(out+1,128 | ((c>>12) & 63)) poke(out+2,128 | ((c>>6) & 63)) poke(out+3,128 | (c & 63))
+    return 4
+}
+// Decodes the reference at the position (an ampersand) into `out`.
+func pxReference(x,out) {
+    var p=load(x)+1
+    if pxStarts(p,"lt;") {poke(out,60) store(x,p+3) return 1}
+    if pxStarts(p,"gt;") {poke(out,62) store(x,p+3) return 1}
+    if pxStarts(p,"amp;") {poke(out,38) store(x,p+4) return 1}
+    if pxStarts(p,"quot;") {poke(out,34) store(x,p+5) return 1}
+    if pxStarts(p,"apos;") {poke(out,39) store(x,p+5) return 1}
+    if octet(p)!=35 {return pxBad(x)}
+    p=p+1
+    var base=10
+    if octet(p)==120 {base=16 p=p+1}
+    var code=0 var digits=0
+    while 1 {
+        var c=octet(p) var d=99
+        if c>=48 and c<=57 {d=c-48}
+        elif c>=97 and c<=102 {d=c-87}
+        elif c>=65 and c<=70 {d=c-55}
+        if d>=base {break}
+        if code<=1114111 {code=code*base+d}
+        digits=digits+1 p=p+1
+    }
+    if digits==0 or octet(p)!=59 or code==0 or code>1114111 {return pxBad(x)}
+    if (code<32 and not pxSpace(code)) or (code>=55296 and code<=57343) or code==65534 or code==65535 {return pxBad(x)}
+    store(x,p+1)
+    return pxUtf8(out,code)
+}
+func pxAttrValue(x) {
+    var mark0=octet(load(x))
+    if mark0!=34 and mark0!=39 {pxBad(x) return string("")}
+    store(x,load(x)+1)
+    var out=load(x+16) var n=0
+    while load(x+8)==0 {
+        var p=load(x) var c=octet(p)
+        if c==mark0 {store(x,p+1) break}
+        if c==0 or c==60 or (c<32 and not pxSpace(c)) {pxBad(x)}
+        elif c==38 {n=n+pxReference(x,out+n)}
+        else {
+            if c==13 and octet(p+1)==10 {p=p+1 c=10}
+            if pxSpace(c) {c=32}
+            poke(out+n,c) n=n+1
+            store(x,p+1)
+        }
+    }
+    return take(out,n)
+}
+// Skips a comment, processing instruction or DOCTYPE; 0 when none starts here.
+func pxSkipMisc(x,prolog) {
+    var p=load(x)
+    if pxStarts(p,"<!--") {
+        var q=C_strstr(p+4,"--")
+        if q==0 or octet(q+2)!=62 {pxBad(x) return 0}
+        store(x,q+3) return 1
+    }
+    if pxStarts(p,"<?") {
+        var q=C_strstr(p+2,"?>")
+        if q==0 {pxBad(x) return 0}
+        store(x,q+2) return 1
+    }
+    if prolog and pxStarts(p,"<!DOCTYPE") {
+        var depth=0 var mark0=0
+        p=p+9
+        while octet(p)!=0 {
+            var c=octet(p)
+            if mark0!=0 {if c==mark0 {mark0=0}}
+            elif c==34 or c==39 {mark0=c}
+            elif c==91 {depth=depth+1}
+            elif c==93 {depth=depth-1}
+            elif c==62 and depth<=0 {store(x,p+1) return 1}
+            p=p+1
+        }
+        pxBad(x)
+    }
+    return 0
+}
+// The namespace chain is a list of [prefix, uri] pairs; the last match wins.
+func pxLookup(x,prefix) {
+    var chain=load(x+24)
+    var i=length(chain)-2
+    while i>=0 {
+        if equal(iter(chain,i),prefix) {return iter(chain,i+1)}
+        i=i-2
+    }
+    return 0
+}
+func pxElement(x,depth) {
+    if depth>200 {return pxBad(x)}
+    store(x,load(x)+1)
+    var tag=pxName(x)
+    var names=list(4) var values=list(4)
+    var chain=load(x+24) var mark=length(chain)
+    var empty=0
+    while load(x+8)==0 {
+        var before=load(x)
+        pxBlank(x)
+        var p=load(x) var c=octet(p)
+        if c==62 {store(x,p+1) break}
+        if c==47 and octet(p+1)==62 {store(x,p+2) empty=1 break}
+        if p==before {pxBad(x) break}
+        var key=pxName(x)
+        pxBlank(x)
+        if octet(load(x))!=61 {pxBad(x) break}
+        store(x,load(x)+1)
+        pxBlank(x)
+        var value=pxAttrValue(x)
+        var i=0
+        while i<length(names) {if equal(iter(names,i),key) {pxBad(x)} i=i+1}
+        push(names,key) push(values,value)
+        if C_strcmp(key+8,"xmlns")==0 {push(chain,string("")) push(chain,value)}
+        elif pxStarts(key+8,"xmlns:") {push(chain,fromC(key+14)) push(chain,value)}
+    }
+    if load(x+8)!=0 {return 0}
+    var node=map() var attrs=map() var kids=list(4)
+    var text=string("") var inner=text
+    var colon=C_strchr(tag+8,58)
+    var uri=0 var local=tag
+    if colon==0 {uri=pxLookup(x,string(""))}
+    else {
+        var prefix=take(tag+8,colon-tag-8)
+        if C_strcmp(prefix+8,"xml")==0 {uri=string("http://www.w3.org/XML/1998/namespace")}
+        else {uri=pxLookup(x,prefix)}
+        if uri!=0 {local=fromC(colon+1)}
+    }
+    set(node,string("tag"),tag)
+    set(node,string("local"),local)
+    if uri!=0 and C_strlen(uri+8)>0 {set(node,string("ns"),uri)}
+    var i=0
+    while i<length(names) {
+        var key=iter(names,i)
+        if C_strcmp(key+8,"xmlns")!=0 and not pxStarts(key+8,"xmlns:") {set(attrs,key,iter(values,i))}
+        i=i+1
+    }
+    while not empty and load(x+8)==0 {
+        var p=load(x) var c=octet(p)
+        if c==0 {pxBad(x)}
+        elif pxStarts(p,"</") {
+            store(x,p+2)
+            var closing=pxName(x)
+            pxBlank(x)
+            if not equal(closing,tag) or octet(load(x))!=62 {pxBad(x)}
+            else {store(x,load(x)+1)}
+            break
+        } elif pxStarts(p,"<![CDATA[") {
+            var q=C_strstr(p+9,"]]>")
+            if q==0 {pxBad(x)}
+            else {
+                var s=take(p+9,q-p-9)
+                inner=add(inner,s) text=add(text,s)
+                store(x,q+3)
+            }
+        } elif pxSkipMisc(x,0) {}
+        elif c==60 {
+            var child=pxElement(x,depth+1)
+            if load(x+8)==0 {
+                push(kids,child)
+                inner=add(inner,lookup(child,string("inner_text")))
+            }
+        } else {
+            var out=load(x+16) var n=0
+            while load(x+8)==0 {
+                p=load(x) c=octet(p)
+                if c==0 or c==60 {break}
+                if (c<32 and not pxSpace(c)) or pxStarts(p,"]]>") {pxBad(x)}
+                elif c==38 {n=n+pxReference(x,out+n)}
+                else {
+                    if c==13 {
+                        c=10
+                        if octet(p+1)==10 {p=p+1}
+                    }
+                    poke(out+n,c) n=n+1
+                    store(x,p+1)
+                }
+            }
+            var s=take(out,n)
+            inner=add(inner,s) text=add(text,s)
+        }
+    }
+    // Forget the namespaces this element declared.
+    store(chain+8,mark)
+    set(node,string("attrs"),attrs) set(node,string("children"),kids)
+    set(node,string("text"),text) set(node,string("inner_text"),inner)
+    return node
+}
+// libxml2 refuses text that is not UTF-8; so does this reader.
+func pxValidUtf8(p) {
+    while octet(p)!=0 {
+        var c=octet(p) var more=0 var low=128 var high=191
+        if c<128 {p=p+1 continue}
+        if c>=194 and c<=223 {more=1}
+        elif c>=224 and c<=239 {
+            more=2
+            if c==224 {low=160}
+            if c==237 {high=159}
+        } elif c>=240 and c<=244 {
+            more=3
+            if c==240 {low=144}
+            if c==244 {high=143}
+        } else {return 0}
+        var i=1
+        while i<=more {
+            var d=octet(p+i)
+            if d<low or d>high {return 0}
+            low=128 high=191 i=i+1
+        }
+        p=p+more+1
+    }
+    return 1
+}
+func pxXmlParse(a,n) {
+    var p=cstr(param(a,n,0))
+    if not pxValidUtf8(p) {fail("Invalid XML")}
+    var x=C_calloc(4,8) var scratch=C_calloc(1,C_strlen(p)+8)
+    if octet(p)==239 and octet(p+1)==187 and octet(p+2)==191 {p=p+3}
+    var chain=list(8)
+    store(x,p) store(x+16,scratch) store(x+24,chain)
+    var root=0
+    while load(x+8)==0 {
+        pxBlank(x)
+        if not pxSkipMisc(x,1) {break}
+    }
+    if load(x+8)==0 and octet(load(x))==60 {root=pxElement(x,0)}
+    while load(x+8)==0 {
+        pxBlank(x)
+        if not pxSkipMisc(x,0) {break}
+    }
+    if load(x+8)!=0 or octet(load(x))!=0 {root=0}
+    C_free(x) C_free(scratch)
+    if root==0 {fail("Invalid XML")}
+    return root
+}

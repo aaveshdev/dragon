@@ -1,0 +1,1864 @@
+// Leaf counted loops. Plan a register for each live floating variable,
+// then a small stack of temporary XMM registers for the expression tree.
+// No call, poll, allocation or narrowing conversion in the loop body.
+var D_OP={"+":88,"-":92,"*":89}
+// A loop whose guard failed is retried a few times. Accumulators that start
+// at a whole number become doubles after an iteration or two of tagged code.
+var D_RETRY=null
+// Temporaries sit above the live variables. Four live doubles leave xmm4..7
+// for the expression stack; six leave only xmm6 and xmm7, so wider trees are
+// rejected. Hoisted literals always keep xmm8..15.
+var D_BASE=4
+// A subscript whose index is affine in the counter is read straight from the
+// list. Each read checks its own bounds and element tag, which is safe because
+// the fast loop commits nothing until it exits: a miss restarts the tagged
+// loop from the entry state.
+var D_IDX=[]
+var D_IDXMAP={}
+var D_LOOPIDX=null
+var D_SLOWLBL=null
+func dkey(e) {
+    var t=e[0]
+    if t=="Var" {return "v:"+e[2]}
+    if t=="Int" or t=="Number" {return "n:"+str(e[2])}
+    if t=="Binary" {return "b:"+e[2]+"("+dkey(e[3])+","+dkey(e[4])+")"}
+    return "?"
+}
+func dfree(e,idx) {
+    var t=e[0]
+    if t=="Var" {return e[2]!=idx}
+    if t=="Int" or t=="Number" {return True}
+    if t=="Binary" {return dfree(e[3],idx) and dfree(e[4],idx)}
+    return False
+}
+// Returns [stride, base] with both free of the counter, or null.
+func daffine(e,idx) {
+    if e[0]=="Var" and e[2]==idx {return [["Int",0,1],["Int",0,0]]}
+    if e[0]!="Binary" {return null}
+    var op=e[2] var l=e[3] var r=e[4]
+    if op=="+" {
+        if dfree(r,idx) {
+            var a=daffine(l,idx)
+            if a==null {return null}
+            return [a[0],["Binary",0,"+",a[1],r]]
+        }
+        if dfree(l,idx) {
+            var b=daffine(r,idx)
+            if b==null {return null}
+            return [b[0],["Binary",0,"+",l,b[1]]]
+        }
+        return null
+    }
+    if op=="*" {
+        if l[0]=="Var" and l[2]==idx and dfree(r,idx) {return [r,["Int",0,0]]}
+        if r[0]=="Var" and r[2]==idx and dfree(l,idx) {return [l,["Int",0,0]]}
+    }
+    return null
+}
+// L[affine], L[affine][invariant] or, for a declared list of lists,
+// L[invariant][affine]. Returns [name, stride, base, inner, row, packed].
+func dparse(e) {
+    if D_LOOPIDX==null {return null}
+    var node=e var inner=null
+    var kept=litem(e)
+    if kept and node[2][0]=="Index" and node[2][2][0]=="Var" and dfree(node[2][3],D_LOOPIDX) {
+        var along=daffine(node[3],D_LOOPIDX)
+        if along==null {return null}
+        return [node[2][2][2],along[0],along[1],null,node[2][3],True]
+    }
+    if node[2][0]=="Index" {
+        if not dfree(node[3],D_LOOPIDX) {return null}
+        inner=node[3] node=node[2]
+    }
+    if node[2][0]!="Var" {return null}
+    var aff=daffine(node[3],D_LOOPIDX)
+    if aff==null {return null}
+    return [node[2][2],aff[0],aff[1],inner,null,kept]
+}
+// An index part is read once at loop entry, so it must not allocate, raise
+// or depend on the path taken. Only immediate integer arithmetic qualifies:
+// 1 % j is invariant but would raise before the loop decided to use it.
+func dcansafe(e) {
+    var t=e[0]
+    if t=="Int" {return e[2]>=-2147483647 and e[2]<=2147483647}
+    if t=="Var" {return True}
+    if t!="Binary" {return False}
+    var op=e[2]
+    if op!="+" and op!="-" and op!="*" {return False}
+    return dcansafe(e[3]) and dcansafe(e[4])
+}
+func dindexkey(e) {
+    var p=dparse(e)
+    if p==null {return null}
+    var tail="-"
+    if p[3]!=null {tail=dkey(p[3])}
+    if p[4]!=null {tail="row "+dkey(p[4])}
+    return p[0]+"#"+dkey(p[1])+"#"+dkey(p[2])+"#"+tail
+}
+func dindex(e) {
+    if ARM or D_LOOPIDX==null {return null}
+    var p=dparse(e)
+    if p==null {return null}
+    if p[0]==D_LOOPIDX or M_BOX[g_mangle(p[0])]!=null {return null}
+    if not dcansafe(p[1]) or not dcansafe(p[2]) {return null}
+    if p[3]!=null and not dcansafe(p[3]) or p[4]!=null and not dcansafe(p[4]) {return null}
+    var key=dindexkey(e)
+    var found=D_IDXMAP[key]
+    if found!=null {return found}
+    if len(D_IDX)>=(p[5]?4:2) {return null}
+    D_IDX.push([p[0],p[1],p[2],0,0,0,0,p[3],0,p[4],p[5]])
+    D_IDXMAP[key]=len(D_IDX)-1
+    return len(D_IDX)-1
+}
+func dneed(e) {
+    if e[0]!="Binary" {return 1}
+    var left=dneed(e[3])
+    var right=1
+    if e[4][0]=="Var" {right=0} else {right=1+dneed(e[4])}
+    if right>left {return right}
+    return left
+}
+func dreg(vars,name) {
+    if vars[name]==null {vars[name]=len(vars)}
+    return vars[name]
+}
+// Result classification for one expression. Never convert integer-only
+// arithmetic into floating arithmetic. That could change wrapping or tags.
+func dcheck(e,vars,idx,bound,dep) {
+    var t=e[0]
+    if t=="Var" {
+        if e[2]==idx or e[2]==bound {return null}
+        dreg(vars,e[2]) return "D"
+    }
+    if t=="Int" {return "I"}
+    if t=="Number" {if cn_whole(e[2]) {return "I"} return "D"}
+    if t=="Index" {if dindex(e)==null {return null} return "D"}
+    if t!="Binary" or D_OP[e[2]]==null or dep>=3 {return null}
+    var left=dcheck(e[3],vars,idx,bound,dep)
+    var right=dcheck(e[4],vars,idx,bound,dep+1)
+    if left==null or right==null or left=="I" and right=="I" {return null}
+    return "D"
+}
+// XMM8..15 hold loop-invariant literals. Use full-register copies to
+// avoid false dependencies through the unused upper lane of MOVSD.
+var D_CONST={}
+func dhoist(e) {
+    if e[0]=="Binary" {dhoist(e[3]) dhoist(e[4])}
+    elif e[0]=="Int" or e[0]=="Number" {
+        var key=str(net.f64_bytes(float(e[2])))
+        if len(D_CONST)<8 and D_CONST[key]==null {
+            xdouble(float(e[2]))
+            if ARM {
+                dload(16+len(D_CONST)) D_CONST[key]=len(D_CONST)+16
+            } else {
+                x("664c0f6e") X_B.push(192+8*len(D_CONST))
+                D_CONST[key]=len(D_CONST)+8
+            }
+        }
+    }
+}
+func dconstant(e) {
+    if len(D_CONST)==0 or e[0]!="Int" and e[0]!="Number" {return null}
+    return D_CONST[str(net.f64_bytes(float(e[2])))]
+}
+func dmov(dst,src) {
+    if ARM {x32(0x1e604000+src*32+dst) return null}
+    if src>=8 {x("66410f28")} else {x("660f28")}
+    X_B.push(192+8*dst+(src & 7))
+}
+func dload(dst) {if RV {x32(rv_f(0x79,0,10+dst,5,0)) return null} if ARM {x32(0x9e670120+dst) return null} x("66480f6e") X_B.push(192+8*dst)}
+// rax = counter*stride + base, bounds checked unsigned so a negative or
+// wrapped index also leaves the fast loop.
+func delem(id,dst) {
+    var d=D_IDX[id]
+    if d[10] {
+        // Most declared lists are read at the counter itself.
+        var unit=d[1][0]=="Int" and d[1][2]==1
+        if not unit {mmem(139,1,d[5])}
+        mi("from4") x("48d1f8")
+        if not unit {x("480fafc1")}
+        if d[2][0]!="Int" or d[2][2]!=0 {mmem(3,0,d[6])}
+        mmem(59,0,d[4]) xj(131,D_SLOWLBL)
+        mmem(139,1,d[3])
+        if d[7]!=null {
+            x("488b0cc1")
+            x("4885c9") xj(132,D_SLOWLBL)
+            x("f6c107") xj(133,D_SLOWLBL)
+            x("4883390b") xj(133,D_SLOWLBL)
+            mmem(139,0,d[8])
+            x("483b4108") xj(131,D_SLOWLBL)
+            x("488b4918")
+        }
+        x("f20f10") X_B.push(4+8*dst) X_B.push(193)
+        return null
+    }
+    mmem(139,1,d[5])
+    mi("from4") x("48d1f8") x("480fafc1")
+    mmem(3,0,d[6])
+    mmem(59,0,d[4]) xj(131,D_SLOWLBL)
+    mmem(139,1,d[3])
+    x("488b0cc1")
+    if d[7]!=null {
+        // The element must itself be a list; its own length is checked here.
+        x("4885c9") xj(132,D_SLOWLBL)
+        x("f6c107") xj(133,D_SLOWLBL)
+        x("48833905") xj(133,D_SLOWLBL)
+        mmem(139,0,d[8])
+        x("483b4108") xj(131,D_SLOWLBL)
+        x("488b4918")
+        x("488b0cc1")
+    }
+    x("4885c9") xj(132,D_SLOWLBL)
+    x("f6c107") xj(133,D_SLOWLBL)
+    x("48833903") xj(133,D_SLOWLBL)
+    x("f20f10") X_B.push(65+8*dst) X_B.push(8)
+}
+func dsmall(slow) {
+    x("483dffffff7f") xj(143,slow)
+    x("483d01000080") xj(140,slow)
+}
+// Every leaf must already be an immediate integer and every step stays
+// inside 32 bits, so the multiply by the counter cannot wrap.
+func draw(e,slow) {
+    var t=e[0]
+    if t=="Int" {mnum(e[2]) return null}
+    if t=="Var" and tplainvar(g_mangle(e[2])) {
+        // Tagging it could call a helper, which would lose the counter.
+        mget(M_L[g_mangle(e[2])]) dsmall(slow)
+        return null
+    }
+    if t=="Var" {
+        mload(g_mangle(e[2]))
+        mi("testOdd") xj(132,slow)
+        x("48d1f8") dsmall(slow)
+        return null
+    }
+    draw(e[3],slow)
+    var hold=mslot(1) mput(hold)
+    draw(e[4],slow)
+    mmem(139,1,hold)
+    if e[2]=="+" {x("4801c1")}
+    elif e[2]=="-" {x("4829c1")}
+    else {x("480fafc8")}
+    x("4889c8") dsmall(slow)
+}
+func dsetup(id,slow) {
+    var d=D_IDX[id]
+    d[3]=mslot(1) d[4]=mslot(1) d[5]=mslot(1) d[6]=mslot(1)
+    mload(g_mangle(d[0]))
+    mi("test") xj(132,slow)
+    mi("testBits") xj(133,slow)
+    if d[9]!=null {
+        x("48833805") xj(133,slow)
+        var rows=mslot(1) mput(rows)
+        draw(d[9],slow)
+        mmem(139,1,rows)
+        x("483b4108") xj(131,slow)
+        x("488b4918488b04c1")
+        mi("test") xj(132,slow)
+        mi("testBits") xj(133,slow)
+    }
+    if d[10] and d[7]==null {x("4883380b")} else {x("48833805")}
+    xj(133,slow)
+    x("488b4818") mmem(137,1,d[3])
+    x("488b4808") mmem(137,1,d[4])
+    draw(d[1],slow) mput(d[5])
+    draw(d[2],slow) mput(d[6])
+    if d[7]!=null {
+        d[8]=mslot(1)
+        draw(d[7],slow) mput(d[8])
+    }
+}
+func dexpr(e,regs,dst) {
+    if e[0]=="Index" {delem(D_IDXMAP[dindexkey(e)],dst)}
+    elif e[0]=="Var" {dmov(dst,regs[e[2]])}
+    elif e[0]=="Binary" {
+        dexpr(e[3],regs,dst)
+        var rhs=e[4] var reg=dst+1
+        if rhs[0]=="Var" {reg=regs[rhs[2]]}
+        elif dconstant(rhs)!=null {reg=dconstant(rhs)}
+        else {dexpr(rhs,regs,reg)}
+        if ARM {
+            var ops={"+":0x1e602800,"-":0x1e603800,"*":0x1e600800}
+            x32(ops[e[2]]+(reg<<16)+dst*33)
+        } else {
+            if reg>=8 {x("f2410f")} else {x("f20f")}
+            X_B.push(D_OP[e[2]]) X_B.push(192+8*dst+(reg & 7))
+        }
+    } elif dconstant(e)!=null {dmov(dst,dconstant(e))}
+    else {xdouble(float(e[2])) dload(dst)}
+}
+// A node holds a double whenever the tagged helpers would also produce one:
+// a literal that is not a whole number, a variable the entry guard proved,
+// or a binary with at least one such operand. Integer-only arithmetic never
+// qualifies, so a proof here means the two paths agree bit for bit.
+func dsure(e,sure) {
+    var t=e[0]
+    if t=="Index" {return True}
+    if t=="Var" {return sure[e[2]]!=null}
+    if t=="Number" {return not cn_whole(e[2])}
+    if t=="Binary" {return dsure(e[3],sure) or dsure(e[4],sure)}
+    return False
+}
+// The proof has to hold at every binary node, not only at the root. In
+// (x + 1) + 0.5 the outer addition is a double because of the literal, but
+// the inner one still has two integer operands and must wrap at the signed
+// 64-bit boundary. An integer leaf is fine: converting it is what dbl() does.
+func dpure(e,sure) {
+    if e[0]!="Binary" {return True}
+    if not dsure(e,sure) {return False}
+    return dpure(e[3],sure) and dpure(e[4],sure)
+}
+func dnames(e,regs,out) {
+    if e[0]=="Var" {if regs[e[2]]!=null {out[e[2]]=1}}
+    elif e[0]=="Binary" {dnames(e[3],regs,out) dnames(e[4],regs,out)}
+}
+// `if <double expr> < or > <leaf> { break }`. The right side stays a leaf so
+// the left can use the whole temporary bank. A literal must convert exactly,
+// because the tagged comparison would otherwise take its integer path.
+func dexact(e) {
+    if e[0]!="Int" and e[0]!="Number" {return False}
+    return e[2]>=-9007199254740992.0 and e[2]<=9007199254740992.0
+}
+func dtest(st,regs,idx,bound) {
+    if ARM or len(st[2])!=1 {return null}
+    var clause=st[2][0]
+    if clause[0]==null {return null}
+    var inner=clause[1]
+    if inner[0]!="Block" or len(inner[2])!=1 or inner[2][0][0]!="Break" {return null}
+    var c=clause[0]
+    if not sbinop(c,"<") and not sbinop(c,">") {return null}
+    if dcheck(c[3],regs,idx,bound,0)!="D" {return null}
+    var rhs=c[4]
+    if rhs[0]=="Var" {
+        if dcheck(rhs,regs,idx,bound,0)!="D" {return null}
+    } elif not dexact(rhs) {return null}
+    return c
+}
+// Written variables may enter as small or full-width integers. The guard
+// converts them, which matches dbl() in the tagged helpers. Read-only
+// variables stay strict because only they can carry the proof above.
+func dplan(seq,count,tests,regs,writes) {
+    var strict={}
+    // A break can leave the loop before a given assignment has ever run, so
+    // the exit would store an entry value. Only a value that was already a
+    // double survives that unchanged, so a break makes every variable strict.
+    var escapes=len(tests)>0
+    for v in regs.keys() {if writes[v]==null or ARM or escapes {strict[v]=1}}
+    var guard=16
+    while guard>0 {
+        guard=guard-1
+        var sure={}
+        for v in strict.keys() {sure[v]=1}
+        var ok=True var j=0
+        while j<count {
+            var probe=tests[str(j)]
+            var rhs=null var target=null
+            if probe!=null {rhs=probe[3]} else {rhs=seq[j][2][3] target=seq[j][2][2][2]}
+            // A comparison needs the same proof: both sides must already be
+            // doubles, or the tagged helper would compare integers exactly.
+            var proved=dsure(rhs,sure) and dpure(rhs,sure)
+            if proved and probe!=null and probe[4][0]=="Var" {proved=sure[probe[4][2]]!=null}
+            if not proved {
+                var found={}
+                dnames(rhs,regs,found)
+                if probe!=null and probe[4][0]=="Var" {dnames(probe[4],regs,found)}
+                var grew=False
+                for v2 in found.keys() {if strict[v2]==null {strict[v2]=1 grew=True}}
+                if not grew {return null}
+                ok=False j=count
+            } else {
+                if target!=null {sure[target]=1}
+                j=j+1
+            }
+        }
+        if ok {return strict}
+    }
+    return null
+}
+func dguard(reg,slow) {
+    var imm=xlabel() var have=xlabel() var isd=xlabel()
+    x("a801") xj(132,imm)
+    x("48d1f8") x("f2480f2a") X_B.push(192+8*reg)
+    xjmp(have) xmark(imm)
+    mi("test") xj(132,slow)
+    mi("testBits") xj(133,slow)
+    x("48833803") xj(132,isd)
+    x("48833802") xj(133,slow)
+    x("f2480f2a") X_B.push(64+8*reg) X_B.push(8)
+    xjmp(have) xmark(isd)
+    x("f20f10") X_B.push(64+8*reg) X_B.push(8)
+    xmark(have)
+}
+func dloop(cond,body,step,done) {
+    if cond==null or not sbinop(cond,"<") or cond[3][0]!="Var" or body[0]!="Block" {return null}
+    var idx=cond[3][2] var limit=cond[4] var bound=null
+    if limit[0]=="Var" {bound=limit[2]}
+    elif not ssmall(limit) {return null}
+    if idx==bound or tplainvar(g_mangle(idx)) and M_TY[g_mangle(idx)]!="N" {return null}
+    var seq=body[2] var count=len(seq)
+    if step==null {
+        count=count-1
+        if count<1 or seq[count][0]!="Expr" {return null}
+        step=seq[count][2]
+    }
+    if count<1 or not sstep(step,idx) {return null}
+    D_IDX=[] D_IDXMAP={} D_LOOPIDX=idx
+    if bound!=null and tplainvar(g_mangle(bound)) and M_TY[g_mangle(bound)]!="N" {return null}
+    var regs={} var writes={} var tests={} var j=0
+    while j<count {
+        if seq[j][0]=="IfChain" {
+            var test=dtest(seq[j],regs,idx,bound)
+            if test==null {return null}
+            tests[str(j)]=test j=j+1
+        } else {
+            if seq[j][0]!="Expr" {return null}
+            var e=seq[j][2]
+            if e[0]!="Assign" or e[2][0]!="Var" {return null}
+            var name=e[2][2]
+            if name==idx or name==bound {return null}
+            if dcheck(e[3],regs,idx,bound,0)!="D" {return null}
+            dreg(regs,name) writes[name]=1 j=j+1
+        }
+    }
+    if len(regs)>6 or len(writes)==0 or not tloopnames(seq,regs.keys(),idx,bound) {D_LOOPIDX=null return null}
+    // The stride and base are read once at entry, so neither may name a
+    // variable the loop keeps in a register, and the list itself must not
+    // be reassigned.
+    for desc in D_IDX {
+        if writes[desc[0]]!=null or regs[desc[0]]!=null {D_LOOPIDX=null return null}
+        var used={}
+        dnames(desc[1],regs,used) dnames(desc[2],regs,used)
+        if desc[7]!=null {dnames(desc[7],regs,used)}
+        if desc[9]!=null {dnames(desc[9],regs,used)}
+        if len(used)>0 {D_LOOPIDX=null return null}
+        if M_BOX[g_mangle(desc[0])]!=null {D_LOOPIDX=null return null}
+    }
+    D_BASE=4
+    if len(regs)>4 {D_BASE=6}
+    var room=8-D_BASE
+    j=0
+    while j<count {
+        var wide=tests[str(j)]
+        var tree=null
+        if wide!=null {tree=wide[3] if room<2 {D_LOOPIDX=null return null}} else {tree=seq[j][2][3]}
+        if dneed(tree)>room {D_LOOPIDX=null return null}
+        j=j+1
+    }
+    for key in regs.keys() {if M_BOX[g_mangle(key)]!=null {D_LOOPIDX=null return null}}
+    var strict=dplan(seq,count,tests,regs,writes)
+    if strict==null {D_LOOPIDX=null return null}
+    var slow=xlabel() var repeat=xlabel() var guardtop=xlabel()
+    var slot=null
+    if not ARM {slot=mslot(1) mnum(4) mput(slot)}
+    xmark(guardtop)
+    // Keep counter and bound tagged. Strict '<' means the increment cannot
+    // overflow an immediate before reaching the bound.
+    tcounter(cond[3],slow) mi("arg4")
+    tcounter(limit,slow) mi("arg5")
+    mi("counterCmp") xj(141,done)
+    D_SLOWLBL=slow
+    if len(D_IDX)>0 {
+        // Bound the counter and the limit so the index multiply cannot wrap.
+        mi("from4") x("48d1f8") dsmall(slow)
+        x("4c89c8") x("48d1f8") dsmall(slow)
+        var at=0
+        while at<len(D_IDX) {dsetup(at,slow) at=at+1}
+    }
+    for v in regs.keys() {
+        // Loading a declared float the ordinary way would call a helper here.
+        if M_L[g_mangle(v)]!=null and M_TY[g_mangle(v)]=="F" {mget(M_L[g_mangle(v)]) dload(regs[v]) continue}
+        mload(g_mangle(v))
+        if strict[v]==null {dguard(regs[v],slow)}
+        else {
+            mi("test") xj(132,slow)
+            mi("testBits") xj(133,slow)
+            mi("testDouble") xj(133,slow)
+            if ARM {x32(0xfd400520+regs[v])} else {x("f20f10") X_B.push(64+8*regs[v]) X_B.push(8)}
+        }
+    }
+    j=0
+    while j<count {
+        var probe=tests[str(j)]
+        if probe!=null {dhoist(probe[3]) dhoist(probe[4])} else {dhoist(seq[j][2][3])}
+        j=j+1
+    }
+    var broke=null
+    xmark(repeat) j=0
+    while j<count {
+        var probe2=tests[str(j)]
+        if probe2!=null {
+            if broke==null {broke=xlabel()}
+            dexpr(probe2[3],regs,D_BASE)
+            dexpr(probe2[4],regs,D_BASE+1)
+            // ucomisd matches dlt(): above means strictly ordered, and an
+            // unordered pair leaves CF set so the branch is not taken.
+            x("660f2e")
+            if probe2[2]=="<" {X_B.push(192+8*(D_BASE+1)+D_BASE)} else {X_B.push(192+8*D_BASE+D_BASE+1)}
+            xj(135,broke)
+        } else {
+            var assign=seq[j][2]
+            dexpr(assign[3],regs,D_BASE)
+            dmov(regs[assign[2][2]],D_BASE)
+        }
+        j=j+1
+    }
+    D_CONST={}
+    mi("counterNext") xj(140,repeat)
+    if broke!=null {xmark(broke)}
+    mi("from4") mstore(g_mangle(idx))
+    var results={}
+    for dest in writes.keys() {
+        dbits(regs[dest]) results[dest]=msave()
+    }
+    for dest2 in writes.keys() {
+        mget(results[dest2])
+        if tplainvar(g_mangle(dest2)) {mput(M_L[g_mangle(dest2)])}
+        else {mone("number") mstore(g_mangle(dest2))}
+    }
+    xjmp(done) xmark(slow)
+    D_LOOPIDX=null
+    if slot!=null {D_RETRY=[slot,guardtop]}
+}
+
+// Library leaves that fit the SysV XMM argument bank can return straight
+// from registers. Reject references to globals and integer-only subtrees.
+func dleaf(f,hasMath) {
+    if f[6] or f[4]!=len(f[3]) or len(f[3])>4 {return null}
+    var params={}
+    for p in f[3] {
+        if cn_ann(p[1])!="F" or params[p[0]]!=null or p[0]=="math" {return null}
+        dreg(params,p[0])
+    }
+    var body=cn_strip_marker(f[5])[2]
+    if len(body)!=1 or body[0][0]!="Return" or body[0][2]==null {return null}
+    var e=body[0][2] var op=""
+    if e[0]=="Call" and len(e[3])==1 {
+        if not hasMath or e[2][0]!="GetAttr" or not sis(e[2][2],"math") {return null}
+        op=e[2][3]
+        if op!="sqrt" and op!="abs" {return null}
+        e=e[3][0]
+    }
+    if dcheck(e,params,null,null,0)!="D" or len(params)!=len(f[3]) {return null}
+    return [e,params,op]
+}
+func dleafemit(name,plan) {
+    var lab="double:"+name
+    msym(lab) xexport(name,lab)
+    dexpr(plan[0],plan[1],4)
+    if ARM and plan[2]=="sqrt" {x32(0x1e61c080)}
+    elif ARM and plan[2]=="abs" {x32(0x1e60c080)}
+    elif plan[2]=="sqrt" {x("f20f51c4")}
+    elif plan[2]=="abs" {
+        x("66480f7ee0480fbaf03f") // clear the sign bit
+        dload(0)
+    } else {dmov(0,4)}
+    mi("leaf")
+}
+
+// Decimal formulas outside those loops. A tree of + - * / whose variable
+// parts all turn out to be doubles is worked out in registers and boxed once.
+// The parts are read first, in source order, and kept in the frame, so when one
+// is not a double the ordinary helpers finish the job from the same values.
+var T_OP={"+":88,"-":92,"*":89,"/":94}
+var T_ARM={"+":0x1e602800,"-":0x1e603800,"*":0x1e600800,"/":0x1e601800}
+var T_COND={"<":4,"<=":9,">":12,">=":10,"==":0,"!=":1}
+func tused() {return not M_RAW and not S_DISABLE and not S_ACTIVE and not A32 and not RV}
+func tnode(e) {return e[0]=="Binary" and T_OP[e[2]]!=null}
+// The double a literal stands for. A whole literal is an integer to the
+// helpers, so it has no negative zero and must convert exactly.
+func tliteral(e) {
+    if e[0]=="Unary" and e[2]=="-" {
+        var v=tliteral(e[3])
+        if v==null or v==0 {return v}
+        return 0.0-v
+    }
+    if not dexact(e) {return null}
+    return float(e[2])
+}
+// 0: only reads, 1: runs other code, 2: assigns.
+func teffect(e) {
+    if typeof(e)!="list" or len(e)==0 {return 0}
+    var t=e[0] var most=0
+    if t=="Assign" or t=="PostOp" or t=="PreOp" or t=="Await" or t=="FuncExpr" {return 2}
+    if t=="Call" or t=="New" or t=="Super" {most=1}
+    for child in e {
+        var found=teffect(child)
+        if found>most {most=found}
+    }
+    return most
+}
+// Reading every part before doing any arithmetic must not be noticeable, so
+// other code may only run before the first operation of the tree.
+func tscan(e,st) {
+    if tliteral(e)!=null {
+        if e[0]=="Number" or e[0]=="Unary" and e[3][0]=="Number" {st["number"]=1} else {st["int"]=1}
+        return True
+    }
+    if twhole(e) {
+        var runs=teffect(e)
+        return runs==0 or runs==1 and st["ops"]==0
+    }
+    if tnode(e) {
+        if tliteral(e[3])!=null and tliteral(e[4])!=null {return False}
+        if not tscan(e[3],st) or not tscan(e[4],st) {return False}
+        st["ops"]=st["ops"]+1
+        if e[2]=="*" or e[2]=="/" {st["product"]=1}
+        return True
+    }
+    if not ["Var","This","GetAttr","Index","Call"].contains(e[0]) {return False}
+    var effect=teffect(e)
+    if tplain(e) {st["number"]=1}
+    return effect==0 or effect==1 and st["ops"]==0
+}
+func tneed(e) {
+    if not tnode(e) or twhole(e) {return 1}
+    var left=tneed(e[3]) var right=tneed(e[4])+1
+    if left>right {return left}
+    return right
+}
+// Whole-number formulas are far more common, so look for a sign of decimals.
+func tlikely(st) {
+    if st["number"]!=null {return st["ops"]>0}
+    return st["ops"]>1 and st["product"]!=null and st["int"]==null
+}
+func tstate() {return {"ops":0}}
+// Whole-number formulas of declared ints. They are worked out as usual and
+// then converted, because their own steps must stay whole.
+func twhole(e) {
+    var t=e[0]
+    if t=="Var" {
+        var key=g_mangle(e[2])
+        return M_L[key]!=null and M_TY[key]=="N"
+    }
+    if t=="Unary" {return e[2]=="-" and twhole(e[3])}
+    if t=="GetAttr" {return tused() and ckind(e)=="I"}
+    if t=="Binary" {
+        if M_FAST[e[2]]==null and e[2]!="%" {return False}
+        if e[2]=="%" and e[4][0]=="Int" and e[4][2]==0 {return False}
+        if not tint(e[3]) or not tint(e[4]) {return False}
+        return twhole(e[3]) or twhole(e[4])
+    }
+    if t!="Call" {return False}
+    if e[2][0]=="GetAttr" {
+        var found=tsignature(e)
+        return found!=null and found[1]=="I"
+    }
+    if e[2][0]!="Var" {return False}
+    if tbuiltin(e,"floor_int") {
+        var whole=e[3][0]
+        if sbinop(whole,"/") {return tint(whole[3]) and tint(whole[4]) and (twhole(whole[3]) or twhole(whole[4]))}
+        return twhole(whole)
+    }
+    var sig=tsignature(e)
+    if sig!=null and sig[1]=="I" {return True}
+    if S_FN[e[2][2]]==null or M_L[g_mangle(e[2][2])]!=null or len(S_FN[e[2][2]][3])!=len(e[3]) {return False}
+    var any=False
+    for a in e[3] {
+        if not tint(a) {return False}
+        if twhole(a) {any=True}
+    }
+    return any
+}
+// Also true for the parts that say nothing about the rest of a formula.
+func tint(e) {
+    if e[0]=="Int" {return True}
+    if e[0]=="Unary" and e[2]=="-" and e[3][0]=="Int" {return True}
+    return tbuiltin(e,"len") or twhole(e)
+}
+func tbuiltin(e,name) {
+    if e[0]!="Call" or e[2][0]!="Var" or e[2][2]!=name or len(e[3])!=1 or g_has_named_pack(e[3]) {return False}
+    var key=g_mangle(name)
+    return M_L[key]==null and M_G[key]==null and M_FUN[key]==null
+}
+func tplainvar(key) {
+    return M_L[key]!=null and (M_TY[key]=="F" or M_TY[key]=="N")
+}
+// Known to be a double without looking: a declared float or the result of a
+// function declared to return one.
+func tplain(e) {
+    if e[0]=="Var" {
+        var key=g_mangle(e[2])
+        return M_L[key]!=null and M_TY[key]=="F"
+    }
+    if e[0]=="Index" {return tused() and litem(e)}
+    if e[0]=="GetAttr" {return tused() and ckind(e)=="F"}
+    if e[0]!="Call" {return False}
+    var sig=tsignature(e)
+    return sig!=null and sig[1]=="F"
+}
+func tsure(e) {
+    if e[0]=="Number" {return not cn_whole(e[2])}
+    if tnode(e) and not twhole(e) {return tsure(e[3]) or tsure(e[4])}
+    return tplain(e)
+}
+// The operation at e certainly works on doubles once the guards have passed.
+func tfirm(e) {
+    if tliteral(e)!=null {return tsure(e)}
+    if twhole(e) {return False}
+    if tnode(e) {return tfirm(e[3]) or tfirm(e[4])}
+    return True
+}
+// Whole numbers next to a double are converted in place. The conversion must
+// be exact, or the answer would differ from the helper's.
+func tpart(e,guards,loose,firm) {
+    if firm and tliteral(e)==null and twhole(e) {twords(e) return ["W",msave()]}
+    return tread(e,guards,loose)
+}
+// `loose`: the other operand is certainly a double, so a whole number here
+// is converted by the arithmetic anyway and need not end the fast path.
+func tread(e,guards,loose) {
+    var v=tliteral(e)
+    if v!=null {return ["C",v,e]}
+    if tnode(e) and not twhole(e) {
+        // A quotient that becomes a double anyway may start from doubles.
+        var free=loose and e[2]=="/"
+        var left=tpart(e[3],guards,tsure(e[4]),free or tfirm(e[4]))
+        return ["B",e[2],left,tpart(e[4],guards,tsure(e[3]),free or tfirm(e[3]))]
+    }
+    if twhole(e) {
+        // Two whole numbers may divide exactly, so leave it to the helper.
+        twords(e) ttag()
+        var whole=msave()
+        guards[str(whole)]=whole
+        return ["L",whole]
+    }
+    if tplain(e) {
+        if e[0]=="Var" {return ["R",M_L[g_mangle(e[2])]]}
+        if e[0]=="Index" {lload(e)} elif e[0]=="GetAttr" {cnumber(e)} else {tcall(e,tsignature(e))}
+        return ["R",msave()]
+    }
+    var at=null
+    if e[0]=="Var" {
+        var key=g_mangle(e[2])
+        if M_BOX[key]==null {at=M_L[key]}
+    }
+    if at==null {
+        mex(e) at=msave()
+    }
+    if loose {return ["M",at]}
+    guards[str(at)]=at
+    return ["L",at]
+}
+func tguard(guards,slow) {
+    for name in guards.keys() {
+        mget(guards[name])
+        mi("test") xj(132,slow)
+        mi("testBits") xj(133,slow)
+        mi("testDouble") xj(133,slow)
+    }
+}
+func tdouble(dst) {
+    if ARM {x32(0xfd400520+dst)} else {x("f20f10") X_B.push(64+8*dst) X_B.push(8)}
+}
+func tcompute(n,dst,slow) {
+    if n[0]=="R" {mget(n[1]) dload(dst) return null}
+    if n[0]=="W" {
+        // In range when n + 2^53 is an unsigned number up to 2^54.
+        if ARM {
+            aim(10,9007199254740992) mget(n[1]) afastAdd(12,9,10)
+            afastAdd(10,10,10) afastCmp(12,10) acond(8,slow)
+            x32(0x9e620120+dst)
+        } else {
+            x("48b9") x64(9007199254740992) mget(n[1])
+            x("4801c84801c9") x("4839c8") xj(135,slow) mget(n[1])
+            x("f2480f2a") X_B.push(192+8*dst)
+        }
+        return null
+    }
+    if n[0]=="M" {
+        var other=xlabel() var have=xlabel()
+        mget(n[1]) mi("testOdd") xj(132,other)
+        if ARM {x32(0x9341fd29) x32(0x9e620120+dst)}
+        else {x("48d1f8f2480f2a") X_B.push(192+8*dst)}
+        xjmp(have) xmark(other)
+        mi("test") xj(132,slow)
+        mi("testBits") xj(133,slow)
+        mi("testDouble") xj(133,slow)
+        tdouble(dst) xmark(have)
+        return null
+    }
+    if n[0]=="L" {
+        mget(n[1]) tdouble(dst)
+        return null
+    }
+    if n[0]=="C" {xdouble(n[1]) dload(dst) return null}
+    tcompute(n[2],dst,slow) tcompute(n[3],dst+1,slow)
+    if n[1]=="/" {
+        // The helper reports a zero divisor.
+        if ARM {x32(0x1e602008+((dst+1)<<5)) acond(0,slow)}
+        else {x("66480f7e") X_B.push(200+8*dst) x("48d1e0") xj(132,slow)}
+    }
+    if ARM {x32(T_ARM[n[1]]+((dst+1)<<16)+dst*33)}
+    else {x("f20f") X_B.push(T_OP[n[1]]) X_B.push(193+9*dst)}
+}
+func thelper(op) {
+    if M_LIB and op=="+" {return "libAdd"}
+    return M_OP[op]
+}
+func tslow(n) {
+    if n[0]=="L" or n[0]=="M" {mget(n[1]) return null}
+    if n[0]=="R" {mget(n[1]) mone("number") return null}
+    if n[0]=="W" {mget(n[1]) ttag() return null}
+    if n[0]=="C" {mex(n[2]) return null}
+    tslow(n[2]) var left=msave()
+    tslow(n[3]) mtwo(thelper(n[1]),left)
+}
+func ttree(e) {return tformula(e,False,null)}
+// Leave the value of a formula as an ordinary value, or as the bits of a
+// double when plain. False when it is not a decimal formula.
+func tformula(e,plain,name) {
+    if not tused() or not tnode(e) or twhole(e) {return False}
+    var st=tstate()
+    var ratio=plain and e[2]=="/" and tint(e[3]) and tint(e[4])
+    if not ratio and (not tscan(e,st) or not tlikely(st)) or tneed(e)>6 {return False}
+    var guards={} var slow=xlabel() var done=xlabel()
+    var tree=tread(e,guards,plain)
+    tguard(guards,slow) tcompute(tree,0,slow)
+    dbits(0)
+    if not plain {mone("number")}
+    if tcertain(tree) {return True}
+    xjmp(done)
+    xmark(slow) tslow(tree)
+    if plain {tunbox(name)}
+    xmark(done)
+    return True
+}
+// No part of the tree can send it to the helpers.
+func tcertain(n) {
+    if n[0]=="B" {return n[1]!="/" and tcertain(n[2]) and tcertain(n[3])}
+    return n[0]=="R" or n[0]=="C"
+}
+// Comparisons with a decimal literal or formula on either side.
+func trelation(e) {
+    if not tused() or e[0]!="Binary" or T_COND[e[2]]==null {return False}
+    if e[3][0]=="Null" or e[4][0]=="Null" {return False}
+    if tint(e[3]) and tint(e[4]) {return twhole(e[3]) or twhole(e[4])}
+    var st=tstate()
+    if tliteral(e[3])!=null and tliteral(e[4])!=null {return False}
+    if not tscan(e[3],st) or not tscan(e[4],st) {return False}
+    if st["number"]==null and not tlikely(st) {return False}
+    return tneed(e[3])<=6 and tneed(e[4])<=5
+}
+// Jump to target when the comparison of the first two registers equals sense.
+// Every relation except != is false when either side is not a number.
+func tdecide(op,target,sense) {
+    if ARM {
+        x32(0x1e612000)
+        if sense {acond(T_COND[op],target)} else {acond(T_COND[op] ^ 1,target)}
+        return null
+    }
+    if op=="==" or op=="!=" {
+        x("660f2ec1")
+        if (op=="==")==sense {
+            var skip=xlabel()
+            xj(138,skip) xj(132,target) xmark(skip)
+        } else {xj(133,target) xj(138,target)}
+        return null
+    }
+    if op=="<" or op=="<=" {x("660f2ec8")} else {x("660f2ec1")}
+    if op=="<" or op==">" {
+        if sense {xj(135,target)} else {xj(134,target)}
+    } elif sense {xj(131,target)} else {xj(130,target)}
+}
+func tcompare(e,target,sense) {
+    if tint(e[3]) and tint(e[4]) {
+        twords(e[3])
+        var plain=e[4]
+        if plain[0]=="Int" and plain[2]>=0 and plain[2]<=2147483647 {
+            if ARM {aim(10,plain[2]) afastCmp(9,10)} else {x("483d") x32(plain[2])}
+        } elif plain[0]=="Var" {mmem(59,0,M_L[g_mangle(plain[2])])}
+        else {
+            var first=msave()
+            twords(plain) mi("arg3") mget(first)
+            if ARM {afastCmp(9,3)} else {x("4839c8")}
+        }
+        if ARM {acond(A_TEST[e[2]] ^ (sense?0:1),target)}
+        else {xj((M_CC[e[2]]-16) ^ (sense?0:1),target)}
+        return null
+    }
+    var guards={} var slow=xlabel() var done=xlabel()
+    var left=tpart(e[3],guards,False,tfirm(e[4])) var right=tpart(e[4],guards,False,tfirm(e[3]))
+    tguard(guards,slow) tcompute(left,0,slow) tcompute(right,1,slow)
+    tdecide(e[2],target,sense) xjmp(done)
+    xmark(slow) tslow(["B",e[2],left,right]) mtest()
+    if sense {xj(133,target)} else {xj(132,target)}
+    xmark(done)
+}
+// Jump to target when the truth of e equals sense, otherwise fall through.
+func mcond(e,target,sense) {
+    var old=M_TOP
+    if tused() and e[0]=="Unary" and (e[2]=="not" or e[2]=="!") {mcond(e[3],target,not sense)}
+    elif tused() and e[0]=="Binary" and (e[2]=="and" or e[2]=="or") {
+        // `and` is settled by a false left side, `or` by a true one.
+        var settles=e[2]=="or"
+        if sense==settles {mcond(e[3],target,sense) mcond(e[4],target,sense)}
+        else {
+            var skip=xlabel()
+            mcond(e[3],skip,settles) mcond(e[4],target,sense)
+            xmark(skip)
+        }
+    } elif trelation(e) {tcompare(e,target,sense)}
+    else {
+        if tused() and twhole(e) {twords(e) mi("test")} else {mex(e) mtest()}
+        if sense {xj(133,target)} else {xj(132,target)}
+    }
+    M_TOP=old
+}
+
+// Declared types. `var x: float` and float parameters keep the bits of a
+// double in the frame, with no object behind them. Every way into such a
+// variable converts a whole number and refuses anything else.
+var T_SIG={}
+var T_DROP=False
+var T_QUEUED={}
+func tdropped(e) {
+    var to=null
+    if e[0]=="Assign" {to=e[2]} elif e[0]=="PostOp" or e[0]=="PreOp" {to=e[3]}
+    if to!=null and to[0]=="GetAttr" and tused() {
+        var held=ckind(to)
+        return held=="F" or held=="I"
+    }
+    if to==null or to[0]!="Var" {return False}
+    var key=g_mangle(to[2])
+    return tplainvar(key)
+}
+// `number` has always meant either kind, so it is not checked.
+func tkind(name) {
+    if name==null or name=="number" {return null}
+    if p_depth(name)>0 {return "L"+str(p_depth(name))}
+    if T_CLS[name]!=null {return "C:"+name}
+    if name.starts_with("list[") {
+        var item=name.substring(5,len(name)-1)
+        if T_CLS[item]!=null {return "K:"+item}
+    }
+    var kind=cn_ann(name)
+    // A library's callers and its own code have always converted freely.
+    if kind=="F" or kind=="I" and not M_LIB {return kind}
+    return null
+}
+func tdeclared(v) {
+    if v!=null and v[0]=="Call" and v[2][0]=="Var" {
+        if v[2][2]=="__float" {return "F"}
+        if v[2][2]=="__int" {return "I"}
+        if v[2][2]=="__floats" {return "L"+str(v[3][2][2])}
+        if v[2][2]=="__typed" {return tkind(v[3][2][2])}
+    }
+    return null
+}
+// Declarations of one function, without those of the functions inside it.
+func tdecls(node,out) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var tag=node[0]
+    if tag=="FuncDef" or tag=="FuncExpr" or tag=="ClassDef" {return null}
+    if tag=="Assign" and len(node)>=5 and tdeclared(node[3])!=null {
+        var key=g_mangle(node[2][2]) var type=tdeclared(node[3])
+        if out[key]!=null and out[key]!=type {raise node[2][2]+" is declared with two types at line "+str(node[1])}
+        out[key]=type
+    }
+    for child in node {tdecls(child,out)}
+}
+func tprogram(ast) {
+    T_SIG={} T_QUEUED={} M_GT={}
+    cprogram(ast) irprogram(ast)
+    tdecls(ast,M_GT)
+    for st in ast[2] {
+        if st[0]!="FuncDef" or st[6] or M_FUN[g_mangle(st[2])]==null or st[4]!=len(st[3]) {continue}
+        var kinds=[] var useful=False
+        for p in st[3] {
+            var kind=tkind(p[1])
+            if kind=="F" or kind=="I" {useful=True}
+            if p[0].starts_with("...") {useful=False kinds=null break}
+            kinds.push(kind)
+        }
+        if kinds==null {continue}
+        var gives=tresult(st[5])
+        if (useful or gives!=null or irwhy(st)) and not tdefines(st[5]) {T_SIG[st[2]]=[kinds,gives,st]}
+    }
+}
+// Methods have fixed labels, so a body that defines a class is compiled once.
+func tdefines(node) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if node[0]=="ClassDef" {return True}
+    for child in node {if tdefines(child) {return True}}
+    return False
+}
+func tresult(body) {
+    var mark=cn_ret_marker(body)
+    if mark==null {return null}
+    return tkind(mark)
+}
+// [parameter kinds, result kind, definition] when a call can pass plain
+// doubles to a function that never changes.
+func tsignature(e) {
+    if not tused() or e[0]!="Call" {return null}
+    if e[2][0]=="GetAttr" {return cmethod(e)}
+    if e[2][0]!="Var" {return null}
+    var sig=T_SIG[e[2][2]]
+    if sig==null or len(sig[0])!=len(e[3]) or M_L[g_mangle(e[2][2])]!=null or g_has_named_pack(e[3]) {return null}
+    return sig
+}
+func targument(e,sig,i) {
+    var par=g_param_name(sig[2][3][i][0])
+    if sig[0][i]=="F" {tplainly(e,par)}
+    elif sig[0][i]=="I" {tworded(e,par)}
+    else {mex(e)}
+}
+func tcannotfail(e,kind) {
+    if kind=="F" {return tliteral(e)!=null or twhole(e) or tplain(e) and e[0]!="Index" and e[0]!="GetAttr"}
+    return kind!="I" or tint(e)
+}
+func tcall(e,sig) {
+    var args=e[3] var name=e[2][2] var owner=null
+    var n=len(args) var at=0 var i=0
+    // A method finds its object in front of the arguments.
+    if e[2][0]=="GetAttr" {name=e[2][3] owner=sig[3] at=mslot(n+1)+8}
+    elif n>0 {at=mslot(n)}
+    // The function checks its parameters once every argument has a value. When
+    // a later argument runs other code, a refusal here must wait for it too.
+    var risky=False var wait=False
+    while i<n {
+        if risky and teffect(args[i])>0 {wait=True}
+        if not tcannotfail(args[i],sig[0][i]) {risky=True}
+        i=i+1
+    }
+    i=0
+    while i<n {
+        if wait and not tcannotfail(args[i],sig[0][i]) {mex(args[i])}
+        else {targument(args[i],sig,i)}
+        mput(at+i*8) i=i+1
+    }
+    i=0
+    while wait and i<n {
+        if not tcannotfail(args[i],sig[0][i]) {
+            var par=g_param_name(sig[2][3][i][0])
+            mget(at+i*8)
+            if sig[0][i]=="F" {tunbox(par)} else {tuntag(par)}
+            mput(at+i*8)
+        }
+        i=i+1
+    }
+    var lab="t:"+name var ps=sig[2][3]
+    if owner!=null {
+        lab="k:"+owner+"."+name
+        ps=[["this",owner]]
+        for p in sig[2][3] {ps.push(p)}
+        cvalue(e[2][2]) mput(at-8)
+        var there=xlabel()
+        mi("test") xj(133,there) mcall("noMethod") xmark(there)
+        at=at-8 n=n+1
+    }
+    if T_QUEUED[lab]==null {
+        T_QUEUED[lab]=1
+        M_QUEUE.push([lab,ps,sig[2][5],{},owner,False])
+    }
+    mpair(at,n) mi("clear2") xcall(lab)
+}
+// Entered only from a call that already gave the parameters their final form.
+func tdirect(lab) {return lab.starts_with("t:") or lab.starts_with("k:")}
+// Ordinary value to the bits of a double.
+func tunbox(name) {
+    var other=xlabel() var slow=xlabel() var done=xlabel()
+    mi("testOdd") xj(132,other)
+    if ARM {x32(0x9341fd29)} else {x("48d1f8")}
+    mi("i2d") xjmp(done)
+    xmark(other)
+    mi("test") xj(132,slow)
+    mi("testBits") xj(133,slow)
+    mi("testDouble") xj(133,slow)
+    if ARM {amemoff(True,9,9,8)} else {x("488b4008")}
+    xjmp(done)
+    xmark(slow) tchecked("asFloat",name) xmark(done)
+}
+func tchecked(helper,name) {
+    var value=msave()
+    if name==null {mi("clear1")} else {mtag(name) mi("arg1")}
+    marg(0,value) mcall(helper)
+}
+// The bits of a double for any expression.
+func tplainly(e,name) {
+    var old=M_TOP
+    var v=tliteral(e)
+    if tdeclared(e)=="F" {tplainly(e[3][0],name)}
+    elif v!=null {xdouble(v)}
+    elif tplain(e) {
+        if e[0]=="Var" {mget(M_L[g_mangle(e[2])])}
+        elif e[0]=="Index" {lload(e)}
+        elif e[0]=="GetAttr" {cnumber(e)}
+        else {tcall(e,tsignature(e))}
+    } elif twhole(e) {twords(e) mi("i2d")}
+    elif not tformula(e,True,name) {mex(e) tunbox(name)}
+    M_TOP=old
+}
+func tassign(name,key,v,inc,post) {
+    var drop=T_DROP var before=null
+    T_DROP=False
+    if inc!=null {
+        if post and not drop {mload(key) before=msave()}
+        if drop and M_TY[key]=="N" and (inc=="INC" or inc=="++") {mmem(255,0,M_L[key]) return null}
+        var op="-"
+        if inc=="INC" or inc=="++" {op="+"}
+        v=["Binary",0,op,["Var",0,name],["Int",0,1]]
+    }
+    var whole=M_TY[key]=="N"
+    if whole {tworded(v,name)} else {tplainly(v,name)}
+    mput(M_L[key])
+    if drop {return null}
+    if before!=null {mget(before)} elif whole {ttag()} else {mone("number")}
+}
+// Ordinary value in, for every other kind of store. True when finished.
+func tkeep(key) {
+    T_DROP=False
+    var type=null
+    if M_L[key]!=null {type=M_TY[key]} else {type=M_GT[key]}
+    if type==null {return False}
+    var name=key.substring(3,len(key))
+    if treference(type) {lcheck(type,name) return False}
+    if type=="F" and M_L[key]!=null {tunbox(name) mput(M_L[key]) return True}
+    if type=="N" and M_L[key]!=null {tuntag(name) mput(M_L[key]) return True}
+    if type=="I" {
+        var fine=xlabel()
+        mi("testOdd") xj(133,fine) tchecked("toInt",name) xmark(fine)
+    } else {tchecked("toFloat",name)}
+    return False
+}
+func treturn(e) {
+    if M_RET=="F" {
+        if e==null {mnum(0) tchecked("asFloat","the result")} else {tplainly(e,"the result")}
+        if not M_PLAIN {mone("number")}
+        return null
+    }
+    if treference(M_RET) {
+        if e==null {mnum(0)} else {mex(e)}
+        lcheck(M_RET,"the result")
+        return null
+    }
+    if e!=null and tused() {
+        tworded(e,"the result")
+        if not M_PLAIN {ttag()}
+        return null
+    }
+    if e==null {mnum(0)} else {mex(e)}
+    var fine=xlabel()
+    mi("testOdd") xj(133,fine) tchecked("toInt","the result") xmark(fine)
+}
+// Defaults first, then the declared parameters take their final form.
+func tbody(lab,ps,body,cap) {
+    var inner={} var seq=body[2] var at=0
+    if lab!="top" {tdecls(body,inner)}
+    M_PLAIN=tdirect(lab)
+    for held in cap.keys() {
+        if typeof(cap[held])=="string" {M_TY[held]=cap[held]}
+    }
+    for key in inner.keys() {
+        if M_L[key]==null or M_TY[key]!=null {continue}
+        M_TY[key]=inner[key]
+        if M_BOX[key]==null and tused() {
+            if inner[key]=="I" {M_TY[key]="N"}
+        } elif inner[key]=="F" {M_TY[key]="f"}
+    }
+    var params={}
+    for p in ps {params[g_mangle(g_param_name(p[0]))]=tkind(p[1])}
+    for key2 in params.keys() {
+        // A parameter declared again with `var` starts as an ordinary value.
+        if M_TY[key2]=="F" {M_TY[key2]="f"}
+        if M_TY[key2]=="N" {M_TY[key2]="I"}
+    }
+    if lab!="top" {
+        while at<len(seq) and tdefault(seq[at],params) {mstmt(seq[at]) at=at+1}
+    }
+    for p2 in ps {
+        var key3=g_mangle(g_param_name(p2[0])) var type=params[key3]
+        if type==null or p2[0].starts_with("...") {continue}
+        if inner[key3]!=null and inner[key3]!=type {raise "parameter "+p2[0]+" is declared again as another type"}
+        var plain=M_BOX[key3]==null and tused()
+        if plain and type=="I" {type="N"}
+        if M_PLAIN and plain and not treference(type) {M_TY[key3]=type continue}
+        // The caller has looked at the object already.
+        if M_PLAIN and key3=="_v_this" {M_TY[key3]=type continue}
+        // Whatever an earlier declaration of the same name decided, the slot
+        // still holds the ordinary value the caller passed.
+        M_TY[key3]=null
+        mload(key3)
+        if type=="F" and not plain {type="f"}
+        M_TY[key3]=type
+        mstore(key3)
+    }
+    if at>0 {body=["Block",body[1],seq.slice(at,len(seq))]}
+    if lab!="top" {
+        M_RET=tresult(body)
+        cloops(body,params,inner)
+    }
+    mstmt(body)
+    // Running off the end gives null, which a declared result does not allow.
+    if M_RET!=null and not sreturns(body) {treturn(null)}
+}
+func tdefault(s,params) {
+    if s[0]!="Expr" or s[2][0]!="Assign" or s[2][2][0]!="Var" {return False}
+    var v=s[2][3]
+    if v[0]!="Binary" or v[2]!="??" or v[3][0]!="Var" or v[3][2]!=s[2][2][2] {return False}
+    var key=g_mangle(s[2][2][2])
+    return len(s[2])==4 and params.contains(key)
+}
+// The register loops cannot call a helper once they start loading, so every
+// declared float they mention has to be one of the variables they hold.
+func tloopnames(node,held,idx,bound) {
+    if typeof(node)!="list" or len(node)==0 {return True}
+    if node[0]=="Var" and len(node)==3 {
+        if not tplainvar(g_mangle(node[2])) or node[2]==idx or node[2]==bound {return True}
+        // A declared int that is not held can only be part of a subscript.
+        return held.contains(node[2])==(M_TY[g_mangle(node[2])]=="F")
+    }
+    for child in node {if not tloopnames(child,held,idx,bound) {return False}}
+    return True
+}
+// The counter or the bound of such a loop as an ordinary small number.
+func tcounter(e,slow) {
+    if e[0]=="Var" and tplainvar(g_mangle(e[2])) {
+        mget(M_L[g_mangle(e[2])])
+        if ARM {x32(0xab090129) acond(6,slow) adisplace(9,9,1)}
+        else {x("4801c0") xj(128,slow) x("48ffc0")}
+    } else {mex(e) mi("testOdd") xj(132,slow)}
+}
+// Plain whole number to an ordinary value.
+func ttag() {
+    var big=xlabel() var done=xlabel()
+    if ARM {x32(0xab09012a) acond(6,big) adisplace(9,10,1)}
+    else {x("4889c14801c9") xj(128,big) x("488d4101")}
+    xjmp(done)
+    xmark(big) mone("integer") xmark(done)
+}
+// And back, refusing anything that is not a whole number.
+func tuntag(name) {
+    var other=xlabel() var done=xlabel()
+    mi("testOdd") xj(132,other)
+    if ARM {x32(0x9341fd29)} else {x("48d1f8")}
+    xjmp(done)
+    xmark(other) tchecked("asInt",name) xmark(done)
+}
+// The plain whole number of any expression.
+func tworded(e,name) {
+    var old=M_TOP
+    if tdeclared(e)=="I" {tworded(e[3][0],name)}
+    elif tint(e) {twords(e)}
+    else {mex(e) tuntag(name)}
+    M_TOP=old
+}
+// Evaluate a formula tint() accepts. Every step wraps at 64 bits, exactly as
+// the helpers do.
+func twords(e) {
+    var old=M_TOP
+    twordtree(e)
+    M_TOP=old
+}
+func tzero(rest) {
+    var fine=xlabel()
+    if ARM {afastZero(3)} else {x("4885c9")}
+    xj(133,fine) miarg(0,rest) mcall("zeroDivide") xmark(fine)
+}
+func twordtree(e) {
+    var t=e[0]
+    if t=="Int" {mnum(e[2]) return null}
+    if t=="Var" {mget(M_L[g_mangle(e[2])]) return null}
+    if t=="Unary" {twords(e[3]) mi("neg") return null}
+    if t=="GetAttr" {cnumber(e) return null}
+    if t=="Call" and e[2][0]=="GetAttr" {tcall(e,tsignature(e)) return null}
+    if t=="Call" {
+        if tbuiltin(e,"floor_int") {
+            if sbinop(e[3][0],"/") {tfloor(e[3][0][3],e[3][0][4])} else {twords(e[3][0])}
+            return null
+        }
+        if tbuiltin(e,"len") {
+            if ltype(e[3][0])>0 {llength(e[3][0]) return null}
+            var list=margs(e[3])
+            mpair(list,1) mcall("b_len")
+            if ARM {x32(0x9341fd29)} else {x("48d1f8")}
+            return null
+        }
+        var name=e[2][2] var n=len(e[3]) var i=0
+        if S_FN[name]==null or not twholeargs(e[3]) {tcall(e,tsignature(e)) return null}
+        var at=0
+        if n>0 {at=mslot(n)}
+        while i<n {twords(e[3][i]) mput(at+i*8) i=i+1}
+        mregisters(at,n) xcall("s:"+name)
+        return null
+    }
+    var op=e[2] var right=e[4]
+    twords(e[3])
+    if right[0]=="Int" and right[2]>=0 and right[2]<=2147483647 and sbinary(op,right) {return null}
+    if right[0]=="Var" {mmem(139,1,M_L[g_mangle(right[2])])}
+    else {
+        var left=msave()
+        twords(right) mi("arg3") mget(left)
+    }
+    if op=="%" {tzero(1)}
+    if ARM {abinary(op)}
+    elif op=="%" {x("4883f9ff750748f7d831d2eb05489948f7f94889d0")}
+    else {x(M_FAST[op])}
+}
+func twholeargs(args) {
+    for a in args {if not tint(a) {return False}}
+    return True
+}
+// floor_int(a / b) without leaving whole numbers.
+func tfloor(a,b) {
+    twords(a)
+    if b[0]=="Int" and b[2]>0 and (b[2] & (b[2]-1))==0 {
+        var shift=0
+        while (1<<shift)<b[2] {shift=shift+1}
+        if shift>0 {
+            if ARM {x32(0x9340fd29+(shift<<16))} else {x("48c1f8") X_B.push(shift)}
+        }
+        return null
+    }
+    var left=msave() var end=xlabel()
+    twords(b) mi("arg3") mget(left)
+    if b[0]!="Int" or b[2]==0 {tzero(0)}
+    if ARM {
+        // Quotient, remainder, then one less when their signs disagree.
+        x32(0x9ac30d2a) x32(0x9b03a54c)
+        afastZero(12) acond(0,end)
+        x32(0xca03018c) afastZero(12) acond(10,end)
+        x32(0xd100054a)
+        xmark(end) amov(9,10)
+    } else {
+        var usual=xlabel()
+        x("4883f9ff") xj(133,usual)
+        mi("neg") xjmp(end)
+        xmark(usual) x("489948f7f9")
+        x("4885d2") xj(132,end)
+        x("4831ca") xj(137,end)
+        x("48ffc8") xmark(end)
+    }
+}
+// Every function and loop asks whether memory should be cleaned up. Two
+// words settle that almost every time.
+func tpoll() {
+    if not tused() or M_PAR or len(M_LOOP)>0 and not ARM {mcall("poll") return null}
+    var no=xlabel()
+    mget(mglobal("raw_v_W_total")) mmem(59,0,mglobal("raw_v_W_limit"))
+    if ARM {acond(13,no)} else {xj(142,no)}
+    mcall("poll") xmark(no)
+}
+// The microcontroller back ends only have whole numbers, so a declaration
+// there is just its value.
+func tplainast(node) {
+    if typeof(node)!="list" {return node}
+    if len(node)>3 and node[0]=="Call" and node[2][0]=="Var" and ["__float","__int","__floats","__typed"].contains(node[2][2]) {
+        return tplainast(node[3][0])
+    }
+    var out=[]
+    for child in node {out.push(tplainast(child))}
+    return out
+}
+
+// Lists declared as list[float] or list[list[float]].
+// How many lists deep e is known to be, or 0. The declaration says what to
+// expect; every use still looks at the list itself, because undeclared code
+// may have changed it.
+func ltype(e) {
+    var type=etype(e)
+    if type==null or type[0]!="L" {return 0}
+    return floor_int(float(type.substring(1,len(type))))
+}
+func litem(e) {return e[0]=="Index" and ltype(e[2])==1}
+// Tasks share lists, and one of them could change the form of a list while
+// another reads it, so programs with tasks keep ordinary lists.
+func lpacks() {return tused() and not M_PAR}
+// Leave when the list in the slot is not of this kind, or the plain whole
+// number in the result register is not one of its positions.
+func lguard(slot,want,miss) {
+    mmem(139,1,slot)
+    if ARM {
+        afastZero(3) acond(0,miss)
+        aim(10,7) afastAnd(12,3,10) afastZero(12) acond(1,miss)
+        amemoff(True,12,3,0) aim(10,want) afastCmp(12,10) acond(1,miss)
+        amemoff(True,12,3,8) afastCmp(9,12) acond(2,miss)
+        amemoff(True,10,3,24)
+    } else {
+        x("4885c9") xj(132,miss)
+        x("f6c107") xj(133,miss)
+        x("488339") X_B.push(want) xj(133,miss)
+        x("483b4108") xj(131,miss)
+        x("488b4918")
+    }
+}
+func lindex(e) {
+    if tint(e) {twords(e) return null}
+    var other=xlabel() var done=xlabel()
+    mex(e) mi("testOdd") xj(132,other)
+    if ARM {x32(0x9341fd29)} else {x("48d1f8")}
+    xjmp(done) xmark(other) mone("un") xmark(done)
+}
+// An unboxed local cannot change while the rest of the statement runs.
+func lhold(e) {
+    if e[0]=="Var" {
+        var key=g_mangle(e[2])
+        if M_L[key]!=null and M_BOX[key]==null {return M_L[key]}
+    }
+    lvalue(e)
+    return msave()
+}
+// Any list expression as an ordinary value.
+func lvalue(e) {
+    if e[0]!="Index" or ltype(e[2])<2 or not tused() {mex(e) return null}
+    lfetch(e,5)
+}
+func lload(e) {
+    var old=M_TOP
+    lfetch(e,11)
+    M_TOP=old
+}
+func lfetch(e,want) {
+    var miss=xlabel() var done=xlabel()
+    var list=lhold(e[2])
+    lindex(e[3])
+    lguard(list,want,miss)
+    if ARM {x32(0xf8697949)} else {x("488b04c1")}
+    xjmp(done) xmark(miss)
+    if want==5 {ttag()}
+    mi("arg1") marg(0,list)
+    if want==5 {mcall("index")} else {mcall("getFloat")}
+    xmark(done)
+}
+func llength(e) {
+    var miss=xlabel() var done=xlabel()
+    var want=5
+    if ltype(e)==1 {want=11}
+    lvalue(e)
+    mi("test") xj(132,miss)
+    mi("testBits") xj(133,miss)
+    if ARM {
+        amemoff(True,12,9,0) aim(10,want) afastCmp(12,10) acond(1,miss)
+        amemoff(True,9,9,8)
+    } else {x("488338") X_B.push(want) xj(133,miss) x("488b4008")}
+    xjmp(done) xmark(miss) mone("length") xmark(done)
+}
+func lstore(t,v) {
+    var old=M_TOP
+    if not tused() {
+        mex(t[2]) var o=msave() mex(t[3]) var ix=msave()
+        mex(v) tchecked("toFloat","list item")
+        mi("arg2") marg(0,o) marg(1,ix) mcall("assign")
+        M_TOP=old
+        return null
+    }
+    var miss=xlabel() var done=xlabel()
+    var list=lhold(t[2])
+    lindex(t[3]) var at=msave()
+    tplainly(v,"list item") var bits=msave()
+    mget(at)
+    lguard(list,11,miss)
+    mmem(139,2,bits)
+    if ARM {x32(0xf8297942)} else {x("488914c1")}
+    xjmp(done) xmark(miss)
+    marg(0,list) marg(1,at) marg(2,bits) mcall("setFloat")
+    xmark(done)
+    M_TOP=old
+}
+func lpush(c,args) {
+    if c[0]!="GetAttr" or c[3]!="push" or len(args)!=1 or g_has_named_pack(args) or ltype(c[2])!=1 {return False}
+    if not tused() {
+        if tdeclared(args[0])==null {args[0]=["Call",0,["Var",0,"__float"],[args[0],["String",0,"list item"]]]}
+        return False
+    }
+    tplainly(args[0],"list item")
+    var bits=msave()
+    lvalue(c[2])
+    mi("arg0") marg(1,bits) mcall("pushFloat")
+    return True
+}
+// Items in arithmetic and comparisons have to be numbers.
+func loperand(e,whole) {
+    mex(e)
+    if T_OP[whole[2]]==null and T_COND[whole[2]]==null or whole[3][0]=="Null" or whole[4][0]=="Null" {return null}
+    if litem(e) {tchecked("toFloat","list item")}
+    elif ckind(e)=="F" {tchecked("toFloat",e[3])}
+    elif ckind(e)=="I" {tchecked("toInt",e[3])}
+}
+// An ordinary value on its way into something declared with a list type.
+func lcheck(type,name) {
+    if type[0]=="C" {ccheck(type.substring(2,len(type)),name) return null}
+    if type[0]=="K" {
+        var list=msave()
+        mtag(name) mi("arg1") marg(0,list) mcall("toList")
+        return null
+    }
+    var ready=xlabel()
+    if type=="L1" and lpacks() {
+        var ask=xlabel()
+        mi("test") xj(132,ask)
+        mi("testBits") xj(133,ask)
+        if ARM {amemoff(True,12,9,0) aim(10,11) afastCmp(12,10) acond(0,ready)}
+        else {x("4883380b") xj(132,ready)}
+        xmark(ask)
+    }
+    var value=msave()
+    mtag(name) mi("arg1")
+    miarg(2,floor_int(float(type.substring(1,len(type)))))
+    miarg(3,lpacks()?1:0)
+    marg(0,value) mcall("toFloats")
+    xmark(ready)
+}
+
+// Classes with declared fields. Every instance starts with those fields, the
+// parent's first, so their positions are known here.
+// T_CLS: top-level classes by name, as {parent, own, methods}.
+// T_ALL: every class anywhere, as [name, parent, methods].
+var T_CLS={}
+var T_ALL=[]
+func cprogram(ast) {
+    T_CLS={} T_ALL=[]
+    var top=[] var seen={} var changed={}
+    ctop(ast,top) g_collect_all_mutated(ast,changed)
+    cgather(ast,top)
+    for st in top {
+        if seen[st[2]]!=null or changed[g_mangle(st[2])]!=null {seen[st[2]]=2} else {seen[st[2]]=1}
+    }
+    for st in top {
+        var own=cdeclared(st)
+        if seen[st[2]]==2 {
+            if len(own)>0 {raise "class "+st[2]+" declares fields, so its name cannot be used for anything else"}
+            continue
+        }
+        T_CLS[st[2]]={"parent":st[3],"own":own,"methods":cmethods(st),"all":null}
+    }
+    for name in T_CLS.keys() {cfields(name)}
+}
+func ctop(node,out) {
+    for st in node[2] {
+        if st[0]=="ClassDef" {out.push(st)}
+        elif st[0]=="Block" or st[0]=="Multi" {ctop(st,out)}
+    }
+}
+func cgather(node,top) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if node[0]=="ClassDef" {
+        T_ALL.push([node[2],node[3],cmethods(node)])
+        if len(cdeclared(node))>0 {
+            var outside=False
+            for st in top {if st[1]==node[1] and st[2]==node[2] {outside=True}}
+            if not outside {raise "class "+node[2]+" declares fields, so it has to be at the top level of its file"}
+        }
+    }
+    for child in node {cgather(child,top)}
+}
+func cdeclared(st) {
+    var out=[]
+    if st[4][0]!="Block" {return out}
+    for s in st[4][2] {
+        if s[0]=="Expr" and s[2][0]=="Assign" and len(s[2])>6 {out.push([s[2][2][2],s[2][5]])}
+    }
+    return out
+}
+func cmethods(st) {
+    var out={}
+    if st[4][0]=="Block" {
+        for s in st[4][2] {if s[0]=="FuncDef" {out[s[2]]=s}}
+    }
+    return out
+}
+// [name, kind] of every declared field, in order. V is a field whose type is
+// only for the reader.
+func cfields(name) {
+    var c=T_CLS[name]
+    if c==null {return []}
+    if c["all"]!=null {return c["all"]}
+    var out=[] var parent=c["parent"]
+    c["all"]=out
+    if parent!=null {
+        if T_CLS[parent]==null and len(c["own"])>0 {
+            raise "class "+name+" declares fields, so its parent has to be a class at the top level of a file"
+        }
+        for f in cfields(parent) {out.push(f)}
+    }
+    for own in c["own"] {
+        var kind=tkind(own[1])
+        if own[1]=="int" {kind="I"}
+        if kind==null {kind="V"}
+        var known=False
+        for f in out {
+            if f[0]==own[0] {
+                if f[1]!=kind {raise "field "+own[0]+" of class "+name+" already has another type"}
+                known=True
+            }
+        }
+        if not known {out.push([own[0],kind])}
+    }
+    for f in out {
+        if cfind(name,f[0])!=null {raise "class "+name+" has both a field and a method called "+f[0]}
+    }
+    return out
+}
+// The class whose method a call on this class reaches.
+func cfind(name,method) {
+    var guard=0
+    while name!=null and T_CLS[name]!=null and guard<100 {
+        if T_CLS[name]["methods"][method]!=null {return name}
+        name=T_CLS[name]["parent"] guard=guard+1
+    }
+    return null
+}
+func cbelow(name,above) {
+    var guard=0
+    while name!=null and guard<100 {
+        if name==above {return True}
+        var next=null
+        for c in T_ALL {if c[0]==name {next=c[1]}}
+        name=next guard=guard+1
+    }
+    return False
+}
+// What is known about the value of e: the kind of its declaration.
+func etype(e) {
+    if M_RAW or S_ACTIVE {return null}
+    var t=e[0]
+    if t=="Var" or t=="This" {
+        var key="_v_this"
+        if t=="Var" {key=g_mangle(e[2])}
+        if M_L[key]!=null {return M_TY[key]}
+        return M_GT[key]
+    }
+    if t=="Index" {
+        var outer=etype(e[2])
+        if outer==null {return null}
+        if outer[0]=="K" {return "C"+outer.substring(1,len(outer))}
+        if outer[0]=="L" and outer!="L1" {return "L"+str(floor_int(float(outer.substring(1,len(outer))))-1)}
+        return null
+    }
+    if t=="GetAttr" {return ckind(e)}
+    if t=="Call" or t=="New" {
+        if e[2][0]=="Var" and T_CLS[e[2][2]]!=null and M_L[g_mangle(e[2][2])]==null {return "C:"+e[2][2]}
+        if t=="Call" {
+            var sig=tsignature(e)
+            if sig!=null {return sig[1]}
+        }
+    }
+    return null
+}
+func cclass(e) {
+    var type=etype(e)
+    if type==null or type[0]!="C" {return null}
+    return type.substring(2,len(type))
+}
+// Position and kind of a declared field, or null.
+func cplace(e) {
+    if e[0]!="GetAttr" {return null}
+    var name=cclass(e[2])
+    if name==null {return null}
+    var i=0
+    for f in cfields(name) {
+        if f[0]==e[3] {return [i,f[1]]}
+        i=i+1
+    }
+    return null
+}
+func ckind(e) {
+    var place=cplace(e)
+    if place==null {return null}
+    return place[1]
+}
+// An object in the result register, or null, that is certainly of its class.
+func cvalue(e) {
+    mex(e)
+    if e[0]=="GetAttr" {ccheck(cclass(e),e[3])}
+    elif e[0]=="Index" {ccheck(cclass(e),"list item")}
+}
+func ccheck(name,what) {
+    var fine=xlabel() var ask=xlabel()
+    mi("test") xj(132,fine)
+    if tused() {
+        var kind=9
+        if len(cfields(name))>0 {kind=12}
+        mi("testBits") xj(133,ask)
+        if ARM {
+            amemoff(True,12,9,0) aim(10,kind) afastCmp(12,10) acond(1,ask)
+            amemoff(True,3,9,40)
+        } else {
+            x("488338") X_B.push(kind) xj(133,ask)
+            x("488b4828")
+        }
+        mmem(59,1,mglobal(g_mangle(name))) xj(132,fine)
+    }
+    xmark(ask)
+    var value=msave()
+    mtag(what) mi("arg1") marg(0,value) marg(2,mglobal(g_mangle(name))) mcall("toObject")
+    xmark(fine)
+}
+func chold(e) {
+    if e[0]=="Var" or e[0]=="This" {
+        var key="_v_this"
+        if e[0]=="Var" {key=g_mangle(e[2])}
+        if M_L[key]!=null and M_BOX[key]==null {return M_L[key]}
+    }
+    cvalue(e)
+    return msave()
+}
+// The stored word of a field. Jumps when there is no object.
+func cload(held,at,none) {
+    mmem(139,1,held)
+    if ARM {
+        afastZero(3) acond(0,none)
+        amemoff(True,10,3,24) amemoff(True,9,10,at*16+8)
+    } else {
+        x("4885c9") xj(132,none)
+        x("488b4918488b81") x32(at*16+8)
+    }
+}
+func cnumber(e) {
+    var old=M_TOP var place=cplace(e)
+    var none=xlabel() var done=xlabel()
+    cload(chold(e[2]),place[0],none)
+    xjmp(done) xmark(none)
+    mnum(0)
+    if place[1]=="F" {tchecked("asFloat",e[3])} else {tchecked("asInt",e[3])}
+    xmark(done)
+    M_TOP=old
+}
+// A field as an ordinary value.
+func cread(e) {
+    if not tused() {return False}
+    var place=cplace(e)
+    if place==null {return False}
+    var none=xlabel() var done=xlabel()
+    var held=chold(e[2])
+    cload(held,place[0],none)
+    if place[1]=="F" {mone("number")}
+    elif place[1]=="I" {ttag()}
+    else {
+        // A function may need binding to its object.
+        mi("test") xj(132,done)
+        mi("testBits") xj(133,done)
+        if ARM {amemoff(True,12,9,0) aim(10,7) afastCmp(12,10) acond(1,done)}
+        else {x("48833807") xj(133,done)}
+        mtag(e[3]) mi("arg1") marg(0,held) miarg(2,mkeyhash(e[3])) mcall("memberKnown")
+    }
+    xjmp(done) xmark(none) mnum(0) xmark(done)
+    return True
+}
+func cwrite(t,v,inc,post) {
+    var place=cplace(t)
+    if place==null {return False}
+    var kind=place[1]
+    if not tused() {
+        // Numbers are checked where they are stored.
+        if inc!=null or not treference(kind) {return False}
+        mex(t[2]) var object=msave()
+        mex(v) lcheck(kind,t[3]) var checked=msave()
+        mtag(t[3]) mi("arg1") marg(0,object) marg(2,checked) mcall("assign")
+        return True
+    }
+    if inc!=null and kind!="F" and kind!="I" {return False}
+    var drop=T_DROP var before=null
+    T_DROP=False
+    var held=chold(t[2])
+    if inc!=null {
+        if post and not drop {cread(t) before=msave()}
+        var op="-"
+        if inc=="INC" or inc=="++" {op="+"}
+        v=["Binary",0,op,t,["Int",0,1]]
+    }
+    if kind=="F" {tplainly(v,t[3])}
+    elif kind=="I" {tworded(v,t[3])}
+    else {
+        mex(v)
+        if treference(kind) {lcheck(kind,t[3])}
+    }
+    var value=msave() var none=xlabel()
+    mmem(139,1,held)
+    if ARM {
+        afastZero(3) acond(0,none)
+        amemoff(True,10,3,24) amemoff(False,9,10,place[0]*16+8)
+    } else {
+        x("4885c9") xj(132,none)
+        x("488b4918488981") x32(place[0]*16+8)
+    }
+    xmark(none)
+    if drop {return True}
+    if before!=null {mget(before)}
+    elif kind=="F" {mget(value) mone("number")}
+    elif kind=="I" {mget(value) ttag()}
+    else {mget(value)}
+    return True
+}
+func treference(kind) {return kind[0]=="L" or kind[0]=="C" or kind[0]=="K"}
+// [parameter kinds, result kind, definition, class] when a call can only
+// reach one method. Assigning over a method of such a class is an error, so
+// no other can take its place later.
+func cmethod(e) {
+    var name=cclass(e[2][2]) var method=e[2][3]
+    if name==null or len(cfields(name))==0 or g_has_named_pack(e[3]) or cplace(e[2])!=null {return null}
+    var owner=cfind(name,method)
+    if owner==null {return null}
+    for c in T_ALL {if c[0]!=name and c[2][method]!=null and cbelow(c[0],name) {return null}}
+    var st=T_CLS[owner]["methods"][method]
+    if st[6] or st[4]!=len(st[3]) or len(st[3])!=len(e[3]) or tdefines(st[5]) {return null}
+    var kinds=[]
+    for p in st[3] {
+        if p[0].starts_with("...") {return null}
+        kinds.push(tkind(p[1]))
+    }
+    return [kinds,tresult(st[5]),st,owner]
+}
+// Does this method touch declared fields of its own object? Then its general
+// form looks at `this` once, on entry.
+func cuses(node,name) {
+    var names={}
+    for f in cfields(name) {names[f[0]]=1}
+    if len(names)==0 or node[2]=="__fields" {return False}
+    return creaches(node[5],names)
+}
+func creaches(node,names) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if node[0]=="GetAttr" and node[2][0]=="This" and names[node[3]]!=null {return True}
+    if node[0]=="ClassDef" {return False}
+    for child in node {if creaches(child,names) {return True}}
+    return False
+}
+// `for b in balls` over a declared list gives b its class, as long as nothing
+// else in the function assigns to b.
+func cloops(body,params,inner) {
+    var loops=[] var set={}
+    cscan(body,loops,set,False)
+    var round=0
+    while round<3 {
+        var found={}
+        for s in loops {
+            var key=g_mangle(s[2]) var type=etype(s[4])
+            if set[key]!=null or params.contains(key) or inner[key]!=null or M_L[key]==null or M_BOX[key]!=null {continue}
+            if type==null or type[0]!="K" or found[key]!=null and found[key]!=type {found[key]="" continue}
+            found[key]=type
+        }
+        for key in found.keys() {
+            if found[key]!="" {M_TY[key]="C"+found[key].substring(1,len(found[key]))}
+            elif M_TY[key]!=null {M_TY[key]=null}
+        }
+        round=round+1
+    }
+}
+func cscan(node,loops,set,inside) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var t=node[0]
+    if t=="ClassDef" {return null}
+    if t=="For" {
+        if inside or node[3]!=null {set[g_mangle(node[2])]=1}
+        else {loops.push(node)}
+        if node[3]!=null {set[g_mangle(node[3])]=1}
+    }
+    if t=="Assign" {g_collect_assign_targets(node[2],set)}
+    if (t=="PostOp" or t=="PreOp") and node[3][0]=="Var" {set[g_mangle(node[3][2])]=1}
+    if t=="Try" and node[3]!=null {set[g_mangle(node[3])]=1}
+    if t=="FuncDef" and node[2]!="" {set[g_mangle(node[2])]=1}
+    for child in node {cscan(child,loops,set,inside or t=="FuncDef" or t=="FuncExpr")}
+}
+// The next item of a for loop. Ordinary lists are read in place.
+func liter(list,idx) {
+    if not tused() {marg(0,list) marg(1,idx) mcall("iter") return null}
+    var miss=xlabel() var done=xlabel()
+    mget(idx)
+    lguard(list,5,miss)
+    if ARM {x32(0xf8697949)} else {x("488b04c1")}
+    xjmp(done) xmark(miss)
+    marg(0,list) marg(1,idx) mcall("iter")
+    xmark(done)
+}

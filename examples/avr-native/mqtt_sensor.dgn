@@ -1,0 +1,17 @@
+import "avr/native"
+import "MQTT.h"
+func setup() {
+ pinMode(LED_BUILTIN,OUTPUT)
+ if WiFi.begin(9600) and WiFi.join("YOUR_SSID","YOUR_PASSWORD") {
+  if MQTT_connect(0,"192.168.1.100",1883,"dragon") {
+   MQTT_subscribe("dragon/control")
+   MQTT_publish("dragon/status","online",0)
+  }
+ }
+}
+func loop() {
+ if MQTT_poll()==1 {
+  if MQTT_payloadByte(0)==49 { digitalWrite(LED_BUILTIN,HIGH) }
+  else { digitalWrite(LED_BUILTIN,LOW) }
+ }
+}

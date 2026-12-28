@@ -1,0 +1,618 @@
+// The runtime on WebAssembly. The host offers the WASI functions, and what
+// else a program expects from an operating system is built on them here.
+
+// Start and end
+func wasmBoot() {
+    var list0=wasmArguments()
+    // The loader for pages and Node says where relative paths start.
+    var from=c_getenv("DRAGON_START")
+    if from!=0 {
+        if octet(from+1)!=0 {W_cwd=from}
+    }
+    boot(W_argc,list0,stackHigh())
+    return invoke(code("top"),0,0,0)
+}
+func wasmStart() {wasmBoot() wasmFlush() return 0}
+func wasmOpen() {wasmBoot() wasmFlush() return 0}
+func wasmArguments() {
+    var box0=c_calloc(1,16)
+    H_args_sizes_get(box0,box0+8)
+    var n=u32(box0) var size=u32(box0+8)
+    var short=c_calloc(1,n*4+8) var text=c_calloc(1,size+1) var out=c_calloc(1,n*8+8) var i=0
+    H_args_get(short,text)
+    while i<n {store(out+i*8,u32(short+i*4)) i=i+1}
+    W_argc=n
+    return out
+}
+func c_exit(code0) {
+    wasmFlush() H_proc_exit(code0 & 255)
+}
+func c__exit(code0) {c_exit(code0) return 0}
+func c_abort() {
+    wasmError("Dragon error: out of memory\n") H_proc_exit(134)
+}
+func wasmError(text) {
+    wasmFlush() wasmOut(2,text,C_strlen(text))
+}
+// Called when the frames have used up their part of memory.
+func deep() {
+    if W_deep!=0 {return 0}
+    W_deep=1
+    fail("Too much recursion")
+}
+func dgn_alloc(n) {return c_calloc(1,n)}
+func dgn_free(p) {c_free(p) return 0}
+func dgn_free_strlist(p) {
+    var i=0
+    while i<load(p+8) {c_free(load(load(p)+i*8)) i=i+1}
+    c_free(load(p)) c_free(p) return 0
+}
+
+// Memory
+func metalHeap() {
+    var base=(stackHigh()+15) & -16
+    var end=memorySize()<<16
+    C_memset(base,0,512)
+    W_bins=base
+    var first=base+512
+    store(end-16,1) store(end-8,end-16-first) store(first+8,0)
+    W_heapSize=end-first
+    metalLink(first,end-16-first)
+}
+func c_malloc(n) {
+    if W_bins==0 {metalHeap()}
+    if n<0 {return 0}
+    var need=(n+31) & -16
+    if need<32 {need=32}
+    while 1==1 {
+        var i=metalLog(need) var p=load(W_bins+i*8)
+        while p!=0 and load(p)<need {p=load(p+16)}
+        while p==0 and i<63 {i=i+1 p=load(W_bins+i*8)}
+        if p!=0 {
+            metalUnlink(p)
+            var size=load(p)
+            if size-need>=32 {store(p+need+8,need) metalLink(p+need,size-need) size=need}
+            store(p,size+1) store(p+size+8,size)
+            W_heapUsed=W_heapUsed+size
+            return p+16
+        }
+        if wasmGrow(need)==0 {return 0}
+    }
+}
+// More memory joins the free block at the end, if there is one.
+func wasmGrow(need) {
+    var old=memorySize()<<16 var pages=(need>>16)+2 var some=memorySize()>>3
+    if pages<some {pages=some}
+    if memoryGrow(pages)<0 {
+        pages=(need>>16)+2
+        if memoryGrow(pages)<0 {return 0}
+    }
+    var end=memorySize()<<16 var p=old-16
+    store(end-16,1) store(end-8,end-16-p)
+    store(p,end-16-p+1)
+    W_heapUsed=W_heapUsed+end-16-p
+    c_free(p+16)
+    return 1
+}
+
+// Text
+func c_strlen(s) {
+    var p=s
+    while octet(p)!=0 {p=p+1}
+    return p-s
+}
+func c_strcmp(a,b) {
+    while octet(a)==octet(b) {
+        if octet(a)==0 {return 0}
+        a=a+1 b=b+1
+    }
+    if octet(a)<octet(b) {return 4294967295}
+    return 1
+}
+func c_strncmp(a,b,n) {
+    while n>0 {
+        if octet(a)!=octet(b) {
+            if octet(a)<octet(b) {return 4294967295}
+            return 1
+        }
+        if octet(a)==0 {return 0}
+        a=a+1 b=b+1 n=n-1
+    }
+    return 0
+}
+func c_memcmp(a,b,n) {
+    while n>0 {
+        if octet(a)!=octet(b) {
+            if octet(a)<octet(b) {return 4294967295}
+            return 1
+        }
+        a=a+1 b=b+1 n=n-1
+    }
+    return 0
+}
+func c_strpbrk(s,set0) {
+    while octet(s)!=0 {
+        if c_strchr(set0,octet(s))!=0 {return s}
+        s=s+1
+    }
+    return 0
+}
+func c_atoi(s) {return c_strtoll(s,0,10)}
+func c_swap(at,n) {return 0}
+func c_tsc() {return wasmClock(1)}
+func c_pause() {return 0}
+
+// Printing
+func wasmOut(fd,p,n) {
+    if W_vec==0 {W_vec=c_calloc(1,64)}
+    while n>0 {
+        store32(W_vec,p) store32(W_vec+4,n)
+        if H_fd_write(fd,W_vec,1,W_vec+8)!=0 {return 0}
+        var done=u32(W_vec+8)
+        if done==0 {return 0}
+        p=p+done n=n-done
+    }
+    return 0
+}
+func wasmFlush() {
+    var n=W_outCount
+    W_outCount=0
+    if n>0 {wasmOut(1,W_outText,n)}
+    return 0
+}
+// Text waits for a full buffer, or for the end of a line now and then.
+func metalChar(c) {
+    if W_outText==0 {W_outText=c_malloc(8192)}
+    if W_errorTo!=0 {poke(W_outText+W_outCount,c) W_outCount=W_outCount+1 if W_outCount==8192 {wasmOut(2,W_outText,8192) W_outCount=0} return c}
+    poke(W_outText+W_outCount,c) W_outCount=W_outCount+1
+    if W_outCount==8192 {wasmFlush()}
+    elif c==10 {
+        W_lines=W_lines+1
+        if (W_lines & 15)==1 {
+            var now0=wasmClock(1)
+            if now0-W_shown>20000000 {W_shown=now0 wasmFlush()}
+        }
+    }
+    return c
+}
+func c_write(fd,p,n) {
+    if fd==1 {
+        var i=0
+        while i<n {metalChar(octet(p+i)) i=i+1}
+        return n
+    }
+    wasmFlush() wasmOut(fd,p,n)
+    return n
+}
+func c_dprintf(fd,f,a,b,c) {
+    wasmFlush()
+    if fd==2 {W_errorTo=1}
+    metalStart(0,0) metalFormat(f,a,b,c) metalEnd()
+    if fd==2 {wasmOut(2,W_outText,W_outCount) W_outCount=0 W_errorTo=0}
+    return 0
+}
+func c_fflush(f) {return wasmFlush()}
+func c_getchar() {
+    if W_inText==0 {W_inText=c_malloc(4096)}
+    if W_inAt==W_inEnd {
+        wasmFlush()
+        if W_vec==0 {W_vec=c_calloc(1,64)}
+        store32(W_vec,W_inText) store32(W_vec+4,4096) store32(W_vec+8,0)
+        W_inAt=0 W_inEnd=0
+        if H_fd_read(0,W_vec,1,W_vec+8)!=0 {return 4294967295}
+        W_inEnd=u32(W_vec+8)
+        if W_inEnd==0 {return 4294967295}
+    }
+    W_inAt=W_inAt+1
+    return octet(W_inText+W_inAt-1)
+}
+
+// Files
+// The host opens some folders for the program. Every path is given as one of
+// them and the rest of the way.
+func wasmFolders() {
+    var last=0 var fd=3 var box0=c_calloc(1,16)
+    while H_fd_prestat_get(fd,box0)==0 {
+        var n=u32(box0+4) var item=c_calloc(1,32+n)
+        H_fd_prestat_dir_name(fd,item+24,n)
+        store(item+8,fd) store(item+16,C_strlen(item+24))
+        if last==0 {W_folders=item} else {store(last,item)}
+        last=item fd=fd+1
+    }
+    if W_folders==0 {W_folders=-1}
+    return 0
+}
+func wasmFull(path) {
+    if octet(path)==47 or W_cwd==0 {return path}
+    var n=C_strlen(W_cwd) var m=C_strlen(path) var out=leaf(n+m+2)
+    C_memcpy(out,W_cwd,n) poke(out+n,47) C_memcpy(out+n+1,path,m+1)
+    return out
+}
+// Sets W_wayFolder and gives the rest of the way.
+func wasmWay(path) {
+    if W_folders==0 {wasmFolders()}
+    path=wasmFull(path)
+    W_wayFolder=-1
+    if W_folders<0 {return path}
+    var best=0 var rest0=path var item=W_folders
+    while item!=0 {
+        var name=item+24 var n=load(item+16) var fits=0 var skip=n
+        if octet(name)==46 and n==1 {
+            if octet(path)!=47 {fits=1 skip=0}
+        } elif octet(name)==47 and n==1 {
+            fits=1 skip=octet(path)==47
+        } elif C_strncmp(path,name,n)==0 and (octet(path+n)==47 or octet(path+n)==0) {fits=1}
+        if fits!=0 and (W_wayFolder<0 or n>best) {
+            best=n W_wayFolder=load(item+8) rest0=path+skip
+        }
+        item=load(item)
+    }
+    if W_wayFolder<0 and octet(path)!=47 {
+        var whole=leaf(C_strlen(path)+2)
+        poke(whole,47) C_memcpy(whole+1,path,C_strlen(path)+1)
+        return wasmWay(whole)
+    }
+    while octet(rest0)==47 {rest0=rest0+1}
+    if octet(rest0)==0 {return "."}
+    return rest0
+}
+func wasmOpenAt(path,create,rights,append) {
+    var way=wasmWay(path)
+    if W_wayFolder<0 {return -1}
+    if W_vec==0 {W_vec=c_calloc(1,64)}
+    if H_path_open(W_wayFolder,1,way,C_strlen(way),create,rights,rights,append,W_vec+16)!=0 {return -1}
+    return u32(W_vec+16)
+}
+// A file: its number and whether its end was reached.
+func c_fopen(path,mode) {
+    var first=octet(mode) var more=C_strchr(mode,43) var create=0 var rights=0x200026 var append=0
+    if first!=114 {
+        create=1 rights=0x600064
+        if first==119 {create=9} else {append=1}
+        if more!=0 {rights=0x600066}
+    } elif more!=0 {rights=0x600066}
+    var fd=wasmOpenAt(path,create,rights,append)
+    if fd<0 {return 0}
+    var f=c_calloc(1,16)
+    store(f,fd)
+    return f
+}
+func c_fclose(f) {
+    var bad=H_fd_close(load(f))
+    c_free(f)
+    if bad!=0 {return 4294967295}
+    return 0
+}
+func c_fread(p,size,n,f) {
+    var left=size*n var got=0
+    if W_vec==0 {W_vec=c_calloc(1,64)}
+    while left>0 {
+        store32(W_vec,p+got) store32(W_vec+4,left) store32(W_vec+8,0)
+        if H_fd_read(load(f),W_vec,1,W_vec+8)!=0 {break}
+        var some=u32(W_vec+8)
+        if some==0 {break}
+        got=got+some left=left-some
+    }
+    if size==0 {return 0}
+    return got/size
+}
+func c_fwrite(p,size,n,f) {
+    var left=size*n var done=0
+    if W_vec==0 {W_vec=c_calloc(1,64)}
+    while left>0 {
+        store32(W_vec,p+done) store32(W_vec+4,left)
+        if H_fd_write(load(f),W_vec,1,W_vec+8)!=0 {break}
+        done=done+u32(W_vec+8) left=left-u32(W_vec+8)
+    }
+    if size==0 {return 0}
+    return done/size
+}
+func c_fseek(f,by,from) {
+    if W_vec==0 {W_vec=c_calloc(1,64)}
+    if H_fd_seek(load(f),by,from,W_vec+16)!=0 {return -1}
+    return 0
+}
+func c_ftell(f) {
+    if c_fseek(f,0,1)!=0 {return -1}
+    return load(W_vec+16)
+}
+func c_rewind(f) {return c_fseek(f,0,0)}
+func wasmKind(path) {
+    var way=wasmWay(path)
+    if W_wayFolder<0 {return -1}
+    if W_stat==0 {W_stat=c_calloc(1,80)}
+    if H_path_filestat_get(W_wayFolder,1,way,C_strlen(way),W_stat)!=0 {return -1}
+    return octet(W_stat+16)
+}
+func c_access(path,mode) {if wasmKind(path)<0 {return -1} return 0}
+func c_unlink(path) {
+    var way=wasmWay(path)
+    if W_wayFolder<0 {return -1}
+    if H_path_unlink_file(W_wayFolder,way,C_strlen(way))!=0 {return -1}
+    return 0
+}
+func c_mkdir(path,mode) {
+    var way=wasmWay(path)
+    if W_wayFolder<0 {return -1}
+    if H_path_create_directory(W_wayFolder,way,C_strlen(way))!=0 {return -1}
+    return 0
+}
+func c_rmdir(path) {
+    var way=wasmWay(path)
+    if W_wayFolder<0 {return -1}
+    if H_path_remove_directory(W_wayFolder,way,C_strlen(way))!=0 {return -1}
+    return 0
+}
+func c_rename(from,to) {
+    var way=wasmWay(from) var folder=W_wayFolder var other=wasmWay(to)
+    if folder<0 or W_wayFolder<0 {return -1}
+    if H_path_rename(folder,way,C_strlen(way),W_wayFolder,other,C_strlen(other))!=0 {return -1}
+    return 0
+}
+// An open folder: number, text read so far, its size, place in it, and an entry
+// in the form the runtime expects.
+func c_opendir(path) {
+    if wasmKind(path)!=3 {return 0}
+    var fd=wasmOpenAt(path,2,0x204000,0)
+    if fd<0 {return 0}
+    var d=c_calloc(1,4500) var size=0 var cap=4096 var text=c_malloc(cap) var cookie=0
+    while 1==1 {
+        if cap-size<4096 {cap=cap*2 text=c_realloc(text,cap)}
+        if H_fd_readdir(fd,text+size,cap-size,cookie,W_vec+16)!=0 {break}
+        var used=u32(W_vec+16) var room=cap-size var p=text+size var end=p+used
+        while p+24<=end and p+24+u32(p+16)<=end {cookie=load(p) p=p+24+u32(p+16)}
+        if p==text+size {
+            if used<room {break}
+            cap=cap*2 text=c_realloc(text,cap)
+            continue
+        }
+        size=p-text
+        if used<room {break}
+    }
+    H_fd_close(fd)
+    store(d,text) store(d+8,size)
+    return d
+}
+func c_readdir(d) {
+    var at=load(d+16)
+    if at>=load(d+8) {return 0}
+    var p=load(d)+at var n=u32(p+16)
+    store(d+16,at+24+n)
+    if n>4000 {n=4000}
+    C_memcpy(d+64+19,p+24,n) poke(d+64+19+n,0)
+    return d+64
+}
+func c_closedir(d) {c_free(load(d)) c_free(d) return 0}
+func c_getcwd(out,size) {
+    var text="/"
+    if W_cwd!=0 {text=W_cwd}
+    if C_strlen(text)+1>size {return 0}
+    C_memcpy(out,text,C_strlen(text)+1)
+    return out
+}
+func c_chdir(path) {
+    if wasmKind(path)!=3 {return -1}
+    W_cwd=c_strdup(wasmFull(path))
+    return 0
+}
+func c_realpath(path,out) {
+    if wasmKind(path)<0 {return 0}
+    return c_strdup(wasmFull(path))
+}
+
+// The environment
+func wasmVariables() {
+    var box0=c_calloc(1,16) var i=0
+    H_environ_sizes_get(box0,box0+8)
+    var n=u32(box0) var short=c_calloc(1,n*4+8) var text=c_calloc(1,u32(box0+8)+1)
+    H_environ_get(short,text)
+    while i<n {wasmAdd(u32(short+i*4)) i=i+1}
+    return 0
+}
+func wasmAdd(line) {
+    var item=c_calloc(1,16)
+    store(item,W_env) store(item+8,line) W_env=item
+    return 0
+}
+func c_getenv(name) {
+    if W_envRead==0 {W_envRead=1 wasmVariables()}
+    var n=C_strlen(name) var item=W_env
+    while item!=0 {
+        if C_strncmp(load(item+8),name,n)==0 and octet(load(item+8)+n)==61 {return load(item+8)+n+1}
+        item=load(item)
+    }
+    return 0
+}
+func c_setenv(name,value,over) {
+    c_getenv(name)
+    var n=C_strlen(name) var m=C_strlen(value) var line=c_malloc(n+m+2)
+    C_memcpy(line,name,n) poke(line+n,61) C_memcpy(line+n+1,value,m+1)
+    wasmAdd(line)
+    return 0
+}
+
+// Time and chance
+func wasmClock(which) {
+    if W_vec==0 {W_vec=c_calloc(1,64)}
+    H_clock_time_get(which,1000,W_vec+24)
+    return load(W_vec+24)
+}
+func metalClock() {return 0}
+func metalMicros() {return wasmClock(1)/1000}
+func metalDate() {return wasmClock(0)/1000000000}
+func c_clock_gettime(which,out) {
+    var now0=wasmClock(which!=0)
+    store(out,now0/1000000000) store(out+8,now0%1000000000)
+    return 0
+}
+func c_time(out) {
+    var sec=metalDate()
+    if out!=0 {store(out,sec)}
+    return sec
+}
+func metalSleep(us) {
+    wasmFlush()
+    var p=c_calloc(1,96)
+    store32(p+16,1) store(p+24,us*1000) store(p+32,1000)
+    H_poll_oneoff(p,p+48,1,p+88)
+    c_free(p)
+    return 0
+}
+func c_getrandom(p,n,flags) {
+    var i=0
+    while i<n {
+        var some=n-i
+        if some>65536 {some=65536}
+        if H_random_get(p+i,some)!=0 {return i}
+        i=i+some
+    }
+    return n
+}
+func metalPoll() {if W_total>W_limit and W_bottom!=0 {collect()} return 0}
+
+// The page
+// js.call(name, values...) runs a function of the page. Values go and come
+// back as JSON.
+func m_js_get(a,n) {return m_js_call(a,1)}
+func m_js_set(a,n) {
+    var row=scratchWords(8)
+    store(row,cat(string("="),param(a,n,0))) store(row+8,param(a,n,1))
+    return m_js_call(row,2)
+}
+func m_js_call(a,n) {
+    var given=list(n) var i=1
+    while i<n {push(given,load(a+i*8)) i=i+1}
+    var text=jsonCompact(given) var name=param(a,n,0)
+    wasmFlush()
+    var size=H_js_call(cstr(name),C_strlen(cstr(name)),text+8,C_strlen(text+8))
+    if size<0 {throwValue(wasmAnswer(0-size-1))}
+    var back=wasmAnswer(size)
+    return m_json_decode(address(back),1)
+}
+func wasmAnswer(size) {
+    var out=strbuf(size)
+    H_js_answer(out+8,size)
+    return out
+}
+
+// Helpers of wasm.dgn
+func wideFloat(v,name) {
+    if v & 1 {return i2d(v>>1)}
+    if v!=0 and (v & 7)==0 {
+        if load(v)==3 {return load(v+8)}
+    }
+    return asFloat(v,name)
+}
+func wideInt(v,name) {
+    if v & 1 {return v>>1}
+    return asInt(v,name)
+}
+func wideObject(v,name,c,want) {
+    if v==0 {return v}
+    if (v & 7)==0 and c!=0 {
+        if load(v)==want and load(v+40)==c {return v}
+    }
+    return toObject(v,name,c)
+}
+func wideLength(v) {
+    if v!=0 and (v & 7)==0 {
+        var t=load(v)
+        if t==5 or t==11 {return load(v+8)}
+    }
+    return length(v)
+}
+// The number of items when the list is packed, otherwise 0.
+func widePacked(l) {
+    if l!=0 and (l & 7)==0 {
+        if load(l)==11 {return load(l+8)}
+    }
+    return 0
+}
+func wideAt(l,i) {
+    if l!=0 and (l & 7)==0 {
+        if load(l)==5 {
+            if i>=0 and i<load(l+8) {return load(load(l+24)+i*8)}
+        }
+    }
+    return index(l,integer(i))
+}
+func wideNext(l,i) {
+    if l!=0 and (l & 7)==0 {
+        if load(l)==5 and i<load(l+8) {return load(load(l+24)+i*8)}
+    }
+    return iter(l,i)
+}
+func wideSet(l,i,v) {
+    if l!=0 and (l & 7)==0 {
+        if load(l)==5 {
+            if i>=0 and i<load(l+8) {store(load(l+24)+i*8,v) return v}
+        }
+    }
+    return assign(l,integer(i),v)
+}
+func wideBound(f,v,k,h) {
+    if f!=0 and (f & 7)==0 {
+        if load(f)==7 {return memberKnown(v,k,h)}
+    }
+    return f
+}
+// The row where this place in the program found the field last time.
+func wideGet(v,k,h,slot) {
+    if v!=0 and (v & 7)==0 {
+        var t=load(v)
+        if t==9 or t==6 {
+            var row=load(slot)
+            if row<load(v+8) {
+                var d=load(v+24)+row*16
+                if load(d)==k {
+                    var x=load(d+8)
+                    if x==0 or (x & 7)!=0 {if x!=0 {return x}}
+                    elif load(x)!=7 {return x}
+                }
+            }
+        }
+    }
+    return memberCached(v,k,h,slot)
+}
+func widePut(v,k,x,h,slot) {
+    if v!=0 and (v & 7)==0 {
+        var t=load(v)
+        if t==9 or t==6 {
+            var row=load(slot)
+            if row<load(v+8) {
+                var d=load(v+24)+row*16
+                if load(d)==k {store(d+8,x) return x}
+            }
+        }
+    }
+    return assignCached(v,k,x,h,slot)
+}
+func wideQuotient(a,b) {
+    if b==-1 {return 0-a}
+    return quotient(a,b)
+}
+func wideDivide(a,b) {
+    if b==0 {fail("Division by zero")}
+    if b==-1 {return integer(0-a)}
+    if a%b==0 {return integer(quotient(a,b))}
+    return number(ddiv(i2d(a),i2d(b)))
+}
+func wideRatio(a,b) {
+    if b==0 {fail("Division by zero")}
+    if b!=-1 {
+        if a%b==0 {return i2d(quotient(a,b))}
+    }
+    return ddiv(i2d(a),i2d(b))
+}
+func wideRest(a,b) {
+    if b==0 {fail("Modulo by zero")}
+    if b==-1 {return 0}
+    return a%b
+}
+func wideFloor(a,b) {
+    if b==0 {fail("Division by zero")}
+    if b==-1 {return 0-a}
+    var q=quotient(a,b)
+    if q*b!=a and (a ^ b)<0 {return q-1}
+    return q
+}

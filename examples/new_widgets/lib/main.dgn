@@ -1,0 +1,69 @@
+// One screen that tries the newer widgets. The large title collapses as you scroll.
+import "dragon/ui" as *
+import "dragon/extras" as *
+
+var cart = []
+var price = {low: 20, high: 80}
+var trip = "no dates chosen"
+
+class Demo extends Component {
+    func build(ctx, s) {
+        var names = ["Keyboard", "Mouse", "Monitor", "Cable", "Webcam", "Dock", "Speaker", "Chair", "Lamp", "Hub", "Pad", "Stand"]
+        var rows = []
+        var i = 0
+        while i < names.length {
+            rows.push([names[i], (i * 7) % 12 + 1])
+            i = i + 1
+        }
+        return Screen(body: CollapsingHeader("Widgets", Box(padding: Insets.all(16), child: Col([
+            heading("Range slider"),
+            RangeSlider(price.low, price.high, step: 5, onChange: func(low, high) {
+                price.low = low
+                price.high = high
+            }),
+
+            heading("Date range"),
+            Text(trip),
+            Button("Choose dates", onTap: func() {
+                showDateRangePicker(func(from, to) { trip = x_date_text(from) + " to " + x_date_text(to) })
+            }),
+
+            heading("Zoom: pinch, or use the buttons"),
+            ZoomView(Box(width: 240, height: 140, alignment: Alignment.center,
+                decoration: Look(color: Color(0xff90caf9), borderRadius: 12), child: Text("Zoom me", size: 24)), height: 200),
+
+            heading("Data table: tap a heading to sort"),
+            DataTable([DataColumn("Item"), DataColumn("Stock", align: "right")], rows, pageSize: 5),
+
+            heading("Drag a fruit into the basket"),
+            DragArea(func(board) {
+                return Col([
+                    Row([board.item("apple", chip("Apple")), board.item("mango", chip("Mango"))], gap: 12),
+                    board.zone("basket", Box(height: 90, padding: Insets.all(12), alignment: Alignment.center,
+                        child: Text(cart.length == 0 ? "Basket is empty" : "Basket: " + str(cart))),
+                        func(fruit) { cart.push(fruit) })
+                ], mainSize: "min", cross: "stretch", gap: 12)
+            }),
+
+            heading("Frosted glass over a blurred block"),
+            Box(height: 120, child: Layers([
+                Pin.fill(Blur(Box(height: 120, color: Color(0xffffb74d), alignment: Alignment.center, child: Text("BLURRED", size: 40)), radius: 8)),
+                Pin(left: 24, right: 24, top: 30, height: 60, child: Frosted(Box(height: 60, alignment: Alignment.center, child: Text("Frosted panel"))))
+            ], fit: "expand")),
+
+            heading("Screen reader"),
+            Semantics(Text("$ 49"), label: "Price, 49 dollars"),
+            Space(height: 400)
+        ], mainSize: "min", cross: "stretch", gap: 8)), actions: [IconButton(func() {}, icon: Icons.search, tooltip: "Search")]))
+    }
+}
+
+func heading(text) { return Semantics(Box(padding: Insets.only(top: 16), child: Text(text, size: 16, bold: True)), role: "header") }
+func chip(text) {
+    return Box(padding: Insets.symmetric(horizontal: 20, vertical: 12),
+        decoration: Look(color: Color(0xffffe082), borderRadius: 24), child: Text(text))
+}
+
+func main() {
+    runApp(App(home: Demo()))
+}

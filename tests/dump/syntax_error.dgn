@@ -1,0 +1,3 @@
+var s = "tab\there\n"
+var r = `raw`
+var x = 1 +

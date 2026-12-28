@@ -1,0 +1,7 @@
+func upperText(a: str) -> str {return a.upper()}
+func lowerText(a: str) -> str {return a.lower()}
+func mixed(a: int, b: float, c: int, d: float, e: float, f: float, g: float, h: float, i: float, j: float, k: float, l: int, m: int, n: int, o: int, p: int) -> float {
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p
+}
+func chain(a: str) -> str {return a.substring(1,4).substring(1,3)}
+func scaled(a: float, b: float) -> float {return a/b}

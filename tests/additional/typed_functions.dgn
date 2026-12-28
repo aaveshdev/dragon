@@ -1,0 +1,119 @@
+import math
+// Declared types: numbers, lists, objects, errors and memory together.
+var calls: int = 0
+class Node {
+    left: Node
+    right: Node
+    val: float = 0
+    name = ""
+    items: list[float]
+    func init(d: int) { this.val = d this.name = "n" + str(d) this.items = [d, d + 0.5] }
+    func total() -> float {
+        var s: float = this.val + this.items[1]
+        if this.left != null { s = s + this.left.total() }
+        if this.right != null { s = s + this.right.total() }
+        return s
+    }
+}
+func build(d: int) -> Node {
+    var n: Node = Node(d)
+    if d > 0 { n.left = build(d - 1) n.right = build(d - 1) }
+    return n
+}
+func churn(n: int) -> float {
+    var keep: list[Node] = []
+    var sum: float = 0
+    var i: int = 0
+    while i < n {
+        var t: Node = build(i % 5)
+        if i % 7 == 0 { keep.push(t) }
+        var text = "x" + str(i) + "y"
+        var l: list[float] = fill_list(10, 1.5)
+        l[3] = t.total()
+        l.push(i / 3)
+        sum = sum + l[3] + l[10] + len(text)
+        i = i + 1
+    }
+    for k in keep { sum = sum + k.total() + len(k.name) }
+    return sum
+}
+func swap(a: Node, b: Node, n: int) -> Node {
+    var i: int = 0
+    while i < n { var t: Node = a a = b b = t if i % 3 == 0 { a = Node(i) a.left = b } i = i + 1 }
+    return a
+}
+func many(a: float, b: int, c: float, d: int, e: Node, f: list[float], g, h: float, i: int) -> float {
+    var s = str(b) + str(d) + str(a) + str(g)
+    var q: Node = Node(b)
+    return a + b + c + d + e.total() + f[0] + len(s) + h + i + q.total()
+}
+// A failure that is caught further down must leave the variables here alone.
+func fails(n: int, l: list[float]) -> float {
+    calls += 1
+    if n % 2 == 0 { return l[n + 50] + 1.0 }
+    return 10 / (n - n)
+}
+func guard(n: int) {
+    var before = n * 3
+    try { fails(n, [1, 2]) } catch (e) { return str(before) + ":" + str(e) }
+    return "no error"
+}
+func around(a: int, b: int, x: float) {
+    var c: int = a * 7 var d: int = b - a var e: int = a ^ b var f: int = a + 100 var y: float = x * 3.0
+    var i: int = 0 var text = ""
+    while i < 4 { text = text + guard(i) + " " c = c + i d = d - i e = e + 1 f = f * 2 y = y + 0.5 i = i + 1 }
+    return [text, c, d, e, f, y]
+}
+func same(x: float) -> float { return x }
+func ident(n: int) -> int { return n }
+// The sums ahead of a loop that never runs must not change an argument.
+func still(n: int, x: float, y: float) -> float {
+    for (var i: int = 0; i < n; i++) { y = -1.0 - x }
+    return (x - y) * (y + x)
+}
+func whole(a: int, b: int) {
+    var out = []
+    out.push(a + b) out.push(a - b) out.push(a * b) out.push(a & b) out.push(a | b) out.push(a ^ b)
+    out.push(a << (b & 63)) out.push(a >> (b & 63)) out.push(-a) out.push(a % 7) out.push(a % 8) out.push(a % -3)
+    if b != 0 { out.push(a % b) out.push(floor_int((a % 100003) / b)) out.push(int((a % 100003) / b)) }
+    out.push(floor_int((a % 100003) / 3)) out.push(int((a % 100003) / 16)) out.push(floor_int((a % 100003) / -5))
+    out.push(a < b) out.push(a == b) out.push(a >= b) out.push(abs(a)) out.push(min(a, b)) out.push(max(a, b))
+    return out
+}
+func mixed(a: int, x: float) {
+    return [a < x, a <= x, a == x, a != x, a > x, a >= x, x < a, a + x, a * x, a - x, x / 4, math.floor(x), floor_int(x), int(x)]
+}
+func edges(l: list[float], i: int) {
+    var out = [l[i], l[i] == null, l[i] ?? 7.5, len(l)]
+    l[i] = 9.5 l[0] += 0.25 l.push(i)
+    out.push(l[-1]) out.push(len(l)) out.push(l[0])
+    return out
+}
+func loops(n: int) -> int {
+    var s: int = 0
+    for (var i: int = 0; i < n; i++) {
+        if i == 3 { continue }
+        var j: int = 0
+        do { j = j + 1 if j * i > 20 { break } s = s + j * i } while j < 5
+        if s > 500 { return s }
+    }
+    return -s
+}
+
+showln(churn(120))
+showln(swap(Node(1), Node(2), 200).total())
+var r: float = 0
+for (var i = 0; i < 60; i++) { r = r + many(i + 0.5, i, 2, 3, Node(i), [i], "g" + str(i), 0.25, 9) }
+showln(r)
+showln(around(5, 9, 1.25), calls)
+showln(ident(3), ident(-9223372036854775807), same(2), same(2.5), still(0, 2.75, -0.5), still(2, 2.75, -0.5))
+for a in [0, 1, -1, 7, -13, 65536, 4611686018427387904, 9223372036854775807, -9223372036854775807] {
+    for b in [0, 1, -1, 3, -2147483648] { showln(a, b, whole(a, b)) }
+}
+for a in [0, 3, -3, 9007199254740993] {
+    for x in [0.0, 3.0, -2.5, 1e18, 9007199254740992.0] { showln(a, x, mixed(a, x)) }
+}
+for i in [0, 2, 3, -1, -3, -4, 100] { var l = [1, 2.5, -3] showln(i, edges(l, i), l) }
+showln(loops(3), loops(6), loops(40))
+for bad in ["x", null, [1]] { try { showln(ident(bad)) } catch (e) { showln(e) } }
+try { showln(Node(1).left.total()) } catch (e) { showln(e) }

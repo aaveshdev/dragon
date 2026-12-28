@@ -1,0 +1,7 @@
+import "arduino"
+import "board.h"
+pin_mode(LED_BUILTIN,OUTPUT)
+pin_mode(BUTTON,INPUT_PULLUP)
+while True {
+    digital_write(LED_BUILTIN,digital_read(BUTTON)==LOW)
+}

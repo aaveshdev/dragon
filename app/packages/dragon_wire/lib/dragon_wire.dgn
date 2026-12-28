@@ -1,0 +1,819 @@
+import "ffi"
+import "mem"
+import "os"
+import "math"
+
+var DW_NET = null
+var DW_SSL = null
+var DW_MD5_K = null
+
+func dw_open(names) {
+    var dwl_found = null
+    for dwl_name in names {
+        if dwl_found == null {
+            try { dwl_found = ffi.loadlib(dwl_name) } catch (dwl_ignored) {}
+        }
+    }
+    return dwl_found
+}
+
+func dw_bytes(s) {
+    var dwl_raw = bytes(s)
+    var dwl_out = []
+    var dwl_i = 0
+    while dwl_i < len(dwl_raw) { dwl_out.push(int(dwl_raw[dwl_i])) dwl_i = dwl_i + 1 }
+    return dwl_out
+}
+
+func dw_append(out, more) {
+    var dwl_i = 0
+    while dwl_i < len(more) { out.push(more[dwl_i]) dwl_i = dwl_i + 1 }
+    return out
+}
+
+func dw_cut(data, start, end) {
+    var dwl_out = []
+    var dwl_i = start
+    while dwl_i < end { dwl_out.push(data[dwl_i]) dwl_i = dwl_i + 1 }
+    return dwl_out
+}
+
+func dw_buffer(data) {
+    var dwl_n = len(data)
+    var dwl_b = mem.alloc(dwl_n + 1)
+    var dwl_i = 0
+    while dwl_i < dwl_n { mem.write_byte(dwl_b, dwl_i, data[dwl_i]) dwl_i = dwl_i + 1 }
+    mem.write_byte(dwl_b, dwl_n, 0)
+    return dwl_b
+}
+
+func dw_text(data, start, end) {
+    if end <= start { return "" }
+    var dwl_b = dw_buffer(dw_cut(data, start, end))
+    return mem.read_string(mem.addr(dwl_b))
+}
+
+func dw_hex(data) {
+    var dwl_digits = "0123456789abcdef"
+    var dwl_out = []
+    var dwl_i = 0
+    while dwl_i < len(data) {
+        dwl_out.push(dwl_digits[data[dwl_i] >> 4])
+        dwl_out.push(dwl_digits[data[dwl_i] & 15])
+        dwl_i = dwl_i + 1
+    }
+    return dwl_out.join("")
+}
+
+func dw_unhex_digit(c) {
+    var dwl_n = ord(c)
+    if dwl_n >= 48 and dwl_n <= 57 { return dwl_n - 48 }
+    if dwl_n >= 97 and dwl_n <= 102 { return dwl_n - 87 }
+    return dwl_n - 55
+}
+
+func dw_xor(a, b) {
+    var dwl_out = []
+    var dwl_i = 0
+    while dwl_i < len(a) { dwl_out.push(a[dwl_i] ^ b[dwl_i % len(b)]) dwl_i = dwl_i + 1 }
+    return dwl_out
+}
+
+func dw_b64_encode(data) {
+    var dwl_abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var dwl_out = []
+    var dwl_i = 0
+    var dwl_n = len(data)
+    while dwl_i < dwl_n {
+        var dwl_v = data[dwl_i] << 16
+        if dwl_i + 1 < dwl_n { dwl_v = dwl_v | (data[dwl_i + 1] << 8) }
+        if dwl_i + 2 < dwl_n { dwl_v = dwl_v | data[dwl_i + 2] }
+        dwl_out.push(dwl_abc[(dwl_v >> 18) & 63])
+        dwl_out.push(dwl_abc[(dwl_v >> 12) & 63])
+        if dwl_i + 1 < dwl_n { dwl_out.push(dwl_abc[(dwl_v >> 6) & 63]) } else { dwl_out.push("=") }
+        if dwl_i + 2 < dwl_n { dwl_out.push(dwl_abc[dwl_v & 63]) } else { dwl_out.push("=") }
+        dwl_i = dwl_i + 3
+    }
+    return dwl_out.join("")
+}
+
+func dw_b64_decode(text) {
+    var dwl_out = []
+    var dwl_acc = 0
+    var dwl_bits = 0
+    var dwl_i = 0
+    while dwl_i < len(text) {
+        var dwl_c = ord(text[dwl_i])
+        var dwl_v = -1
+        if dwl_c >= 65 and dwl_c <= 90 { dwl_v = dwl_c - 65 }
+        elif dwl_c >= 97 and dwl_c <= 122 { dwl_v = dwl_c - 71 }
+        elif dwl_c >= 48 and dwl_c <= 57 { dwl_v = dwl_c + 4 }
+        elif dwl_c == 43 { dwl_v = 62 }
+        elif dwl_c == 47 { dwl_v = 63 }
+        if dwl_v >= 0 {
+            dwl_acc = ((dwl_acc << 6) | dwl_v) & 16777215
+            dwl_bits = dwl_bits + 6
+            if dwl_bits >= 8 {
+                dwl_bits = dwl_bits - 8
+                dwl_out.push((dwl_acc >> dwl_bits) & 255)
+            }
+        }
+        dwl_i = dwl_i + 1
+    }
+    return dwl_out
+}
+
+func dw_rotl(x, n) { return ((x & ((1 << (32 - n)) - 1)) << n) | (x >> (32 - n)) }
+
+func dw_pad(data, big) {
+    var dwl_out = dw_append([], data)
+    var dwl_bits = len(data) * 8
+    dwl_out.push(128)
+    while len(dwl_out) % 64 != 56 { dwl_out.push(0) }
+    var dwl_i = 0
+    while dwl_i < 8 {
+        var dwl_shift = dwl_i * 8
+        if big { dwl_shift = (7 - dwl_i) * 8 }
+        dwl_out.push((dwl_bits >> dwl_shift) & 255)
+        dwl_i = dwl_i + 1
+    }
+    return dwl_out
+}
+
+func dw_words_out(words) {
+    var dwl_out = []
+    for dwl_w in words {
+        dwl_out.push((dwl_w >> 24) & 255)
+        dwl_out.push((dwl_w >> 16) & 255)
+        dwl_out.push((dwl_w >> 8) & 255)
+        dwl_out.push(dwl_w & 255)
+    }
+    return dwl_out
+}
+
+func dw_sha1(data) {
+    var dwl_m = dw_pad(data, True)
+    var dwl_h = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+    var dwl_w = []
+    var dwl_i = 0
+    while dwl_i < 80 { dwl_w.push(0) dwl_i = dwl_i + 1 }
+    var dwl_at = 0
+    while dwl_at < len(dwl_m) {
+        var dwl_t = 0
+        while dwl_t < 16 {
+            var dwl_p = dwl_at + dwl_t * 4
+            dwl_w[dwl_t] = (dwl_m[dwl_p] << 24) | (dwl_m[dwl_p + 1] << 16) | (dwl_m[dwl_p + 2] << 8) | dwl_m[dwl_p + 3]
+            dwl_t = dwl_t + 1
+        }
+        while dwl_t < 80 {
+            dwl_w[dwl_t] = dw_rotl(dwl_w[dwl_t - 3] ^ dwl_w[dwl_t - 8] ^ dwl_w[dwl_t - 14] ^ dwl_w[dwl_t - 16], 1)
+            dwl_t = dwl_t + 1
+        }
+        var dwl_a = dwl_h[0]
+        var dwl_b = dwl_h[1]
+        var dwl_c = dwl_h[2]
+        var dwl_d = dwl_h[3]
+        var dwl_e = dwl_h[4]
+        dwl_t = 0
+        while dwl_t < 80 {
+            var dwl_f = 0
+            var dwl_k = 0
+            if dwl_t < 20 { dwl_f = (dwl_b & dwl_c) | ((dwl_b ^ 4294967295) & dwl_d) dwl_k = 1518500249 }
+            elif dwl_t < 40 { dwl_f = dwl_b ^ dwl_c ^ dwl_d dwl_k = 1859775393 }
+            elif dwl_t < 60 { dwl_f = (dwl_b & dwl_c) | (dwl_b & dwl_d) | (dwl_c & dwl_d) dwl_k = 2400959708 }
+            else { dwl_f = dwl_b ^ dwl_c ^ dwl_d dwl_k = 3395469782 }
+            var dwl_next = (dw_rotl(dwl_a, 5) + dwl_f + dwl_e + dwl_k + dwl_w[dwl_t]) & 4294967295
+            dwl_e = dwl_d
+            dwl_d = dwl_c
+            dwl_c = dw_rotl(dwl_b, 30)
+            dwl_b = dwl_a
+            dwl_a = dwl_next
+            dwl_t = dwl_t + 1
+        }
+        dwl_h = [(dwl_h[0] + dwl_a) & 4294967295, (dwl_h[1] + dwl_b) & 4294967295, (dwl_h[2] + dwl_c) & 4294967295, (dwl_h[3] + dwl_d) & 4294967295, (dwl_h[4] + dwl_e) & 4294967295]
+        dwl_at = dwl_at + 64
+    }
+    return dw_words_out(dwl_h)
+}
+
+var DW_SHA256_K = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
+
+func dw_sha256_blocks(h, m) {
+    var dwl_w = []
+    var dwl_i = 0
+    while dwl_i < 64 { dwl_w.push(0) dwl_i = dwl_i + 1 }
+    var dwl_at = 0
+    while dwl_at < len(m) {
+        var dwl_t = 0
+        while dwl_t < 16 {
+            var dwl_p = dwl_at + dwl_t * 4
+            dwl_w[dwl_t] = (m[dwl_p] << 24) | (m[dwl_p + 1] << 16) | (m[dwl_p + 2] << 8) | m[dwl_p + 3]
+            dwl_t = dwl_t + 1
+        }
+        while dwl_t < 64 {
+            var dwl_x = dwl_w[dwl_t - 15]
+            var dwl_y = dwl_w[dwl_t - 2]
+            var dwl_s0 = dw_rotl(dwl_x, 25) ^ dw_rotl(dwl_x, 14) ^ (dwl_x >> 3)
+            var dwl_s1 = dw_rotl(dwl_y, 15) ^ dw_rotl(dwl_y, 13) ^ (dwl_y >> 10)
+            dwl_w[dwl_t] = (dwl_w[dwl_t - 16] + dwl_s0 + dwl_w[dwl_t - 7] + dwl_s1) & 4294967295
+            dwl_t = dwl_t + 1
+        }
+        var dwl_a = h[0]
+        var dwl_b = h[1]
+        var dwl_c = h[2]
+        var dwl_d = h[3]
+        var dwl_e = h[4]
+        var dwl_f = h[5]
+        var dwl_g = h[6]
+        var dwl_j = h[7]
+        dwl_t = 0
+        while dwl_t < 64 {
+            var dwl_e1 = dw_rotl(dwl_e, 26) ^ dw_rotl(dwl_e, 21) ^ dw_rotl(dwl_e, 7)
+            var dwl_ch = (dwl_e & dwl_f) ^ ((dwl_e ^ 4294967295) & dwl_g)
+            var dwl_t1 = dwl_j + dwl_e1 + dwl_ch + DW_SHA256_K[dwl_t] + dwl_w[dwl_t]
+            var dwl_a0 = dw_rotl(dwl_a, 30) ^ dw_rotl(dwl_a, 19) ^ dw_rotl(dwl_a, 10)
+            var dwl_maj = (dwl_a & dwl_b) ^ (dwl_a & dwl_c) ^ (dwl_b & dwl_c)
+            dwl_j = dwl_g
+            dwl_g = dwl_f
+            dwl_f = dwl_e
+            dwl_e = (dwl_d + dwl_t1) & 4294967295
+            dwl_d = dwl_c
+            dwl_c = dwl_b
+            dwl_b = dwl_a
+            dwl_a = (dwl_t1 + dwl_a0 + dwl_maj) & 4294967295
+            dwl_t = dwl_t + 1
+        }
+        h = [(h[0] + dwl_a) & 4294967295, (h[1] + dwl_b) & 4294967295, (h[2] + dwl_c) & 4294967295, (h[3] + dwl_d) & 4294967295,
+            (h[4] + dwl_e) & 4294967295, (h[5] + dwl_f) & 4294967295, (h[6] + dwl_g) & 4294967295, (h[7] + dwl_j) & 4294967295]
+        dwl_at = dwl_at + 64
+    }
+    return h
+}
+
+func dw_sha256_start() {
+    return [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+}
+
+func dw_sha256(data) { return dw_words_out(dw_sha256_blocks(dw_sha256_start(), dw_pad(data, True))) }
+
+func dw_md5(data) {
+    if DW_MD5_K == null {
+        DW_MD5_K = []
+        var dwl_q = 0
+        while dwl_q < 64 {
+            var dwl_v = math.sin(float(dwl_q + 1))
+            if dwl_v < 0.0 { dwl_v = 0.0 - dwl_v }
+            DW_MD5_K.push(int(dwl_v * 4294967296.0))
+            dwl_q = dwl_q + 1
+        }
+    }
+    var dwl_shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+    var dwl_m = dw_pad(data, False)
+    var dwl_h = [1732584193, 4023233417, 2562383102, 271733878]
+    var dwl_at = 0
+    while dwl_at < len(dwl_m) {
+        var dwl_w = []
+        var dwl_t = 0
+        while dwl_t < 16 {
+            var dwl_p = dwl_at + dwl_t * 4
+            dwl_w.push(dwl_m[dwl_p] | (dwl_m[dwl_p + 1] << 8) | (dwl_m[dwl_p + 2] << 16) | (dwl_m[dwl_p + 3] << 24))
+            dwl_t = dwl_t + 1
+        }
+        var dwl_a = dwl_h[0]
+        var dwl_b = dwl_h[1]
+        var dwl_c = dwl_h[2]
+        var dwl_d = dwl_h[3]
+        dwl_t = 0
+        while dwl_t < 64 {
+            var dwl_f = 0
+            var dwl_g = 0
+            if dwl_t < 16 { dwl_f = (dwl_b & dwl_c) | ((dwl_b ^ 4294967295) & dwl_d) dwl_g = dwl_t }
+            elif dwl_t < 32 { dwl_f = (dwl_d & dwl_b) | ((dwl_d ^ 4294967295) & dwl_c) dwl_g = (5 * dwl_t + 1) % 16 }
+            elif dwl_t < 48 { dwl_f = dwl_b ^ dwl_c ^ dwl_d dwl_g = (3 * dwl_t + 5) % 16 }
+            else { dwl_f = dwl_c ^ (dwl_b | (dwl_d ^ 4294967295)) dwl_g = (7 * dwl_t) % 16 }
+            var dwl_sum = (dwl_a + dwl_f + DW_MD5_K[dwl_t] + dwl_w[dwl_g]) & 4294967295
+            var dwl_next = (dwl_b + dw_rotl(dwl_sum, dwl_shifts[(dwl_t >> 4) * 4 + (dwl_t & 3)])) & 4294967295
+            dwl_a = dwl_d
+            dwl_d = dwl_c
+            dwl_c = dwl_b
+            dwl_b = dwl_next
+            dwl_t = dwl_t + 1
+        }
+        dwl_h = [(dwl_h[0] + dwl_a) & 4294967295, (dwl_h[1] + dwl_b) & 4294967295, (dwl_h[2] + dwl_c) & 4294967295, (dwl_h[3] + dwl_d) & 4294967295]
+        dwl_at = dwl_at + 64
+    }
+    var dwl_out = []
+    for dwl_word in dwl_h {
+        dwl_out.push(dwl_word & 255)
+        dwl_out.push((dwl_word >> 8) & 255)
+        dwl_out.push((dwl_word >> 16) & 255)
+        dwl_out.push((dwl_word >> 24) & 255)
+    }
+    return dwl_out
+}
+
+func dw_hmac_pads(key) {
+    if len(key) > 64 { key = dw_sha256(key) }
+    var dwl_inner = []
+    var dwl_outer = []
+    var dwl_i = 0
+    while dwl_i < 64 {
+        var dwl_k = 0
+        if dwl_i < len(key) { dwl_k = key[dwl_i] }
+        dwl_inner.push(dwl_k ^ 54)
+        dwl_outer.push(dwl_k ^ 92)
+        dwl_i = dwl_i + 1
+    }
+    return [dw_sha256_blocks(dw_sha256_start(), dwl_inner), dw_sha256_blocks(dw_sha256_start(), dwl_outer)]
+}
+
+func dw_sha256_after(state, data) {
+    var dwl_m = dw_pad(data, True)
+    var dwl_n = len(dwl_m)
+    var dwl_bits = (len(data) + 64) * 8
+    var dwl_i = 0
+    while dwl_i < 8 { dwl_m[dwl_n - 1 - dwl_i] = (dwl_bits >> (dwl_i * 8)) & 255 dwl_i = dwl_i + 1 }
+    return dw_words_out(dw_sha256_blocks(state, dwl_m))
+}
+
+func dw_hmac_with(pads, data) { return dw_sha256_after(pads[1], dw_sha256_after(pads[0], data)) }
+
+func dw_hmac_sha256(key, data) { return dw_hmac_with(dw_hmac_pads(key), data) }
+
+func dw_pbkdf2_sha256(password, salt, rounds) {
+    var dwl_pads = dw_hmac_pads(password)
+    var dwl_u = dw_hmac_with(dwl_pads, dw_append(dw_append([], salt), [0, 0, 0, 1]))
+    var dwl_out = dw_append([], dwl_u)
+    var dwl_i = 1
+    while dwl_i < rounds {
+        dwl_u = dw_hmac_with(dwl_pads, dwl_u)
+        var dwl_k = 0
+        while dwl_k < 32 { dwl_out[dwl_k] = dwl_out[dwl_k] ^ dwl_u[dwl_k] dwl_k = dwl_k + 1 }
+        dwl_i = dwl_i + 1
+    }
+    return dwl_out
+}
+
+func dw_random(n) {
+    var dwl_b = mem.alloc(n + 1)
+    var dwl_ok = False
+    if os.name() == "windows" {
+        var dwl_adv = dw_open(["advapi32.dll"])
+        ffi.def(dwl_adv, "SystemFunction036", "int", ["pointer", "int"])
+        dwl_ok = (ffi.call(dwl_adv, "SystemFunction036", mem.addr(dwl_b), n) & 255) != 0
+    } else {
+        var dwl_libc = dw_open(["libc.so.6", "libSystem.B.dylib"])
+        ffi.def(dwl_libc, "getentropy", "int", ["pointer", "long"])
+        dwl_ok = ffi.call(dwl_libc, "getentropy", mem.addr(dwl_b), n) == 0
+    }
+    if not dwl_ok { raise "dragon_wire: the system random generator failed" }
+    var dwl_out = []
+    var dwl_i = 0
+    while dwl_i < n { dwl_out.push(int(mem.read_byte(dwl_b, dwl_i))) dwl_i = dwl_i + 1 }
+    return dwl_out
+}
+
+func dw_big(data, size) {
+    var dwl_out = []
+    var dwl_i = 0
+    while dwl_i < size { dwl_out.push(0) dwl_i = dwl_i + 1 }
+    var dwl_n = len(data)
+    var dwl_limb = 0
+    var dwl_shift = 0
+    dwl_i = dwl_n - 1
+    while dwl_i >= 0 {
+        dwl_out[dwl_limb] = dwl_out[dwl_limb] | (data[dwl_i] << dwl_shift)
+        dwl_shift = dwl_shift + 8
+        if dwl_shift == 24 { dwl_shift = 0 dwl_limb = dwl_limb + 1 }
+        dwl_i = dwl_i - 1
+    }
+    return dwl_out
+}
+
+func dw_big_ge(a, b) {
+    var dwl_i = len(a) - 1
+    while dwl_i >= 0 {
+        if a[dwl_i] != b[dwl_i] { return a[dwl_i] > b[dwl_i] }
+        dwl_i = dwl_i - 1
+    }
+    return True
+}
+
+func dw_big_sub(a, b) {
+    var dwl_borrow = 0
+    var dwl_i = 0
+    while dwl_i < len(a) {
+        var dwl_v = a[dwl_i] - b[dwl_i] - dwl_borrow
+        dwl_borrow = 0
+        if dwl_v < 0 { dwl_v = dwl_v + 16777216 dwl_borrow = 1 }
+        a[dwl_i] = dwl_v
+        dwl_i = dwl_i + 1
+    }
+}
+
+func dw_big_double_mod(a, n) {
+    var dwl_carry = 0
+    var dwl_i = 0
+    while dwl_i < len(a) {
+        var dwl_v = a[dwl_i] * 2 + dwl_carry
+        a[dwl_i] = dwl_v & 16777215
+        dwl_carry = dwl_v >> 24
+        dwl_i = dwl_i + 1
+    }
+    if dwl_carry > 0 or dw_big_ge(a, n) { dw_big_sub(a, n) }
+}
+
+func dw_big_mont(a, b, n, inverse) {
+    var dwl_k = len(n)
+    var dwl_t = []
+    var dwl_i = 0
+    while dwl_i < dwl_k + 2 { dwl_t.push(0) dwl_i = dwl_i + 1 }
+    dwl_i = 0
+    while dwl_i < dwl_k {
+        var dwl_digit = b[dwl_i]
+        var dwl_carry = 0
+        var dwl_j = 0
+        while dwl_j < dwl_k {
+            var dwl_v = dwl_t[dwl_j] + a[dwl_j] * dwl_digit + dwl_carry
+            dwl_t[dwl_j] = dwl_v & 16777215
+            dwl_carry = dwl_v >> 24
+            dwl_j = dwl_j + 1
+        }
+        var dwl_top = dwl_t[dwl_k] + dwl_carry
+        dwl_t[dwl_k] = dwl_top & 16777215
+        dwl_t[dwl_k + 1] = dwl_top >> 24
+        var dwl_m = (dwl_t[0] * inverse) & 16777215
+        dwl_carry = (dwl_t[0] + dwl_m * n[0]) >> 24
+        dwl_j = 1
+        while dwl_j < dwl_k {
+            var dwl_v = dwl_t[dwl_j] + dwl_m * n[dwl_j] + dwl_carry
+            dwl_t[dwl_j - 1] = dwl_v & 16777215
+            dwl_carry = dwl_v >> 24
+            dwl_j = dwl_j + 1
+        }
+        dwl_top = dwl_t[dwl_k] + dwl_carry
+        dwl_t[dwl_k - 1] = dwl_top & 16777215
+        dwl_t[dwl_k] = dwl_t[dwl_k + 1] + (dwl_top >> 24)
+        dwl_i = dwl_i + 1
+    }
+    var dwl_high = dwl_t[dwl_k]
+    var dwl_out = dw_cut(dwl_t, 0, dwl_k)
+    if dwl_high > 0 or dw_big_ge(dwl_out, n) { dw_big_sub(dwl_out, n) }
+    return dwl_out
+}
+
+func dw_big_power(base, exponent, n) {
+    var dwl_k = len(n)
+    var dwl_x = 1
+    var dwl_i = 0
+    while dwl_i < 5 {
+        dwl_x = (dwl_x * ((16777218 - ((n[0] * dwl_x) & 16777215)) & 16777215)) & 16777215
+        dwl_i = dwl_i + 1
+    }
+    var dwl_inverse = (16777216 - dwl_x) & 16777215
+    var dwl_top = dwl_k - 1
+    while n[dwl_top] == 0 { dwl_top = dwl_top - 1 }
+    var dwl_bit = 23
+    while (n[dwl_top] >> dwl_bit) == 0 { dwl_bit = dwl_bit - 1 }
+    var dwl_square = []
+    dwl_i = 0
+    while dwl_i < dwl_k { dwl_square.push(0) dwl_i = dwl_i + 1 }
+    dwl_square[dwl_top] = 1 << dwl_bit
+    dwl_i = dwl_top * 24 + dwl_bit
+    while dwl_i < 48 * dwl_k { dw_big_double_mod(dwl_square, n) dwl_i = dwl_i + 1 }
+    var dwl_one = []
+    dwl_i = 0
+    while dwl_i < dwl_k { dwl_one.push(0) dwl_i = dwl_i + 1 }
+    dwl_one[0] = 1
+    var dwl_factor = dw_big_mont(base, dwl_square, n, dwl_inverse)
+    var dwl_result = dw_append([], dwl_factor)
+    dwl_bit = 0
+    while (exponent >> (dwl_bit + 1)) > 0 { dwl_bit = dwl_bit + 1 }
+    dwl_bit = dwl_bit - 1
+    while dwl_bit >= 0 {
+        dwl_result = dw_big_mont(dwl_result, dwl_result, n, dwl_inverse)
+        if (exponent >> dwl_bit) & 1 == 1 { dwl_result = dw_big_mont(dwl_result, dwl_factor, n, dwl_inverse) }
+        dwl_bit = dwl_bit - 1
+    }
+    return dw_big_mont(dwl_result, dwl_one, n, dwl_inverse)
+}
+
+func dw_der(d, pos) {
+    var dwl_tag = d[pos]
+    var dwl_size = d[pos + 1]
+    var dwl_at = pos + 2
+    if dwl_size >= 128 {
+        var dwl_count = dwl_size & 127
+        dwl_size = 0
+        while dwl_count > 0 {
+            dwl_size = (dwl_size << 8) | d[dwl_at]
+            dwl_at = dwl_at + 1
+            dwl_count = dwl_count - 1
+        }
+    }
+    return [dwl_tag, dwl_at, dwl_at + dwl_size]
+}
+
+func dw_rsa_key(pem) {
+    var dwl_body = []
+    for dwl_line in pem.split("\n") {
+        if not dwl_line.starts_with("-") { dwl_body.push(dwl_line.trim()) }
+    }
+    var dwl_d = dw_b64_decode(dwl_body.join(""))
+    var dwl_outer = dw_der(dwl_d, 0)
+    var dwl_algorithm = dw_der(dwl_d, dwl_outer[1])
+    var dwl_bits = dw_der(dwl_d, dwl_algorithm[2])
+    var dwl_inner = dw_der(dwl_d, dwl_bits[1] + 1)
+    var dwl_n = dw_der(dwl_d, dwl_inner[1])
+    var dwl_e = dw_der(dwl_d, dwl_n[2])
+    var dwl_start = dwl_n[1]
+    while dwl_d[dwl_start] == 0 { dwl_start = dwl_start + 1 }
+    return [dw_cut(dwl_d, dwl_start, dwl_n[2]), dw_cut(dwl_d, dwl_e[1], dwl_e[2])]
+}
+
+func dw_mgf1(seed, size) {
+    var dwl_out = []
+    var dwl_counter = 0
+    while len(dwl_out) < size {
+        var dwl_block = dw_append(dw_append([], seed), [(dwl_counter >> 24) & 255, (dwl_counter >> 16) & 255, (dwl_counter >> 8) & 255, dwl_counter & 255])
+        dw_append(dwl_out, dw_sha1(dwl_block))
+        dwl_counter = dwl_counter + 1
+    }
+    return dw_cut(dwl_out, 0, size)
+}
+
+func dw_rsa_oaep(pem, message) {
+    var dwl_key = dw_rsa_key(pem)
+    var dwl_k = len(dwl_key[0])
+    if len(message) > dwl_k - 42 { raise "dragon_wire: message too long for this RSA key" }
+    var dwl_db = dw_sha1([])
+    while len(dwl_db) < dwl_k - 22 - len(message) { dwl_db.push(0) }
+    dwl_db.push(1)
+    dw_append(dwl_db, message)
+    var dwl_seed = dw_random(20)
+    var dwl_masked_db = dw_xor(dwl_db, dw_mgf1(dwl_seed, dwl_k - 21))
+    var dwl_masked_seed = dw_xor(dwl_seed, dw_mgf1(dwl_masked_db, 20))
+    var dwl_em = dw_append(dw_append([0], dwl_masked_seed), dwl_masked_db)
+    var dwl_limbs = (dwl_k + 2) * 8
+    var dwl_count = 0
+    while dwl_limbs >= 24 { dwl_limbs = dwl_limbs - 24 dwl_count = dwl_count + 1 }
+    dwl_count = dwl_count + 1
+    var dwl_n = dw_big(dwl_key[0], dwl_count)
+    var dwl_start = dw_big(dwl_em, dwl_count)
+    var dwl_exponent = 0
+    for dwl_byte in dwl_key[1] { dwl_exponent = (dwl_exponent << 8) | dwl_byte }
+    var dwl_result = dw_big_power(dwl_start, dwl_exponent, dwl_n)
+    var dwl_out = []
+    var dwl_i = dwl_k - 1
+    while dwl_i >= 0 {
+        var dwl_at = 0
+        var dwl_rest = dwl_i
+        while dwl_rest >= 3 { dwl_rest = dwl_rest - 3 dwl_at = dwl_at + 1 }
+        dwl_out.push((dwl_result[dwl_at] >> (dwl_rest * 8)) & 255)
+        dwl_i = dwl_i - 1
+    }
+    return dwl_out
+}
+
+func dw_system() {
+    var dwl_name = os.name()
+    if dwl_name == "windows" { return "windows" }
+    if dwl_name == "linux" or dwl_name == "android" { return "linux" }
+    return "mac"
+}
+
+func dw_net() {
+    if DW_NET != null { return DW_NET }
+    var dwl_system = dw_system()
+    var dwl_lib = null
+    var dwl_fd = "int"
+    var dwl_size = "long"
+    var dwl_close = "close"
+    if dwl_system == "windows" {
+        dwl_lib = dw_open(["ws2_32.dll"])
+        dwl_fd = "long"
+        dwl_size = "int"
+        dwl_close = "closesocket"
+        ffi.def(dwl_lib, "WSAStartup", "int", ["int", "pointer"])
+        var dwl_data = mem.alloc(512)
+        if ffi.call(dwl_lib, "WSAStartup", 514, mem.addr(dwl_data)) != 0 { raise "dragon_wire: WSAStartup failed" }
+    } elif dwl_system == "linux" { dwl_lib = dw_open(["libc.so.6", "libc.so"]) }
+    else { dwl_lib = dw_open(["libSystem.B.dylib"]) }
+    if dwl_lib == null { raise "dragon_wire: no socket library" }
+    ffi.def(dwl_lib, "getaddrinfo", "int", ["string", "string", "pointer", "pointer"])
+    ffi.def(dwl_lib, "freeaddrinfo", "void", ["pointer"])
+    ffi.def(dwl_lib, "socket", dwl_fd, ["int", "int", "int"])
+    ffi.def(dwl_lib, "connect", "int", [dwl_fd, "pointer", "int"])
+    ffi.def(dwl_lib, "setsockopt", "int", [dwl_fd, "int", "int", "pointer", "int"])
+    ffi.def(dwl_lib, "send", dwl_size, [dwl_fd, "pointer", "int", "int"])
+    ffi.def(dwl_lib, "recv", dwl_size, [dwl_fd, "pointer", "int", "int"])
+    ffi.def(dwl_lib, dwl_close, "int", [dwl_fd])
+    DW_NET = {lib: dwl_lib, system: dwl_system, close: dwl_close}
+    return DW_NET
+}
+
+func dw_int_option(lib, fd, level, name, value) {
+    var dwl_b = mem.alloc(8)
+    mem.write_int(dwl_b, 0, value)
+    ffi.call(lib, "setsockopt", fd, level, name, mem.addr(dwl_b), 4)
+}
+
+func dw_timeouts(net, fd, seconds) {
+    var dwl_t = mem.alloc(16)
+    var dwl_i = 0
+    while dwl_i < 16 { mem.write_byte(dwl_t, dwl_i, 0) dwl_i = dwl_i + 1 }
+    var dwl_size = 16
+    var dwl_level = 1
+    var dwl_receive = 20
+    var dwl_send = 21
+    if net["system"] != "linux" {
+        dwl_level = 65535
+        dwl_receive = 4102
+        dwl_send = 4101
+    }
+    if net["system"] == "windows" {
+        mem.write_int(dwl_t, 0, seconds * 1000)
+        dwl_size = 4
+    } else { mem.write_int(dwl_t, 0, seconds) }
+    ffi.call(net["lib"], "setsockopt", fd, dwl_level, dwl_receive, mem.addr(dwl_t), dwl_size)
+    ffi.call(net["lib"], "setsockopt", fd, dwl_level, dwl_send, mem.addr(dwl_t), dwl_size)
+}
+
+func dw_connect(host, port, seconds) {
+    var dwl_net = dw_net()
+    var dwl_lib = dwl_net["lib"]
+    var dwl_hints = mem.alloc(48)
+    var dwl_i = 0
+    while dwl_i < 48 { mem.write_byte(dwl_hints, dwl_i, 0) dwl_i = dwl_i + 1 }
+    mem.write_int(dwl_hints, 8, 1)
+    var dwl_result = mem.alloc(8)
+    mem.write_int(dwl_result, 0, 0)
+    mem.write_int(dwl_result, 4, 0)
+    if ffi.call(dwl_lib, "getaddrinfo", host, str(port), mem.addr(dwl_hints), mem.addr(dwl_result)) != 0 {
+        raise "dragon_wire: cannot resolve " + host
+    }
+    var dwl_list = mem.read_ptr(mem.addr(dwl_result), 0)
+    var dwl_address_at = 32
+    if dwl_net["system"] == "linux" { dwl_address_at = 24 }
+    var dwl_p = dwl_list
+    var dwl_fd = -1
+    while dwl_p != 0 and dwl_fd < 0 {
+        dwl_fd = ffi.call(dwl_lib, "socket", mem.read_mem_int(dwl_p, 4), 1, mem.read_mem_int(dwl_p, 12))
+        if dwl_fd >= 0 {
+            dw_timeouts(dwl_net, dwl_fd, seconds)
+            if dwl_net["system"] == "mac" { dw_int_option(dwl_lib, dwl_fd, 65535, 4130, 1) }
+            if ffi.call(dwl_lib, "connect", dwl_fd, mem.read_ptr(dwl_p, dwl_address_at), mem.read_mem_int(dwl_p, 16)) != 0 {
+                ffi.call(dwl_lib, dwl_net["close"], dwl_fd)
+                dwl_fd = -1
+            }
+        }
+        dwl_p = mem.read_ptr(dwl_p, 40)
+    }
+    ffi.call(dwl_lib, "freeaddrinfo", dwl_list)
+    if dwl_fd < 0 { raise "dragon_wire: cannot connect to " + host + ":" + str(port) }
+    return DwStream(dwl_fd, host)
+}
+
+func dw_ssl() {
+    if DW_SSL != null { return DW_SSL }
+    var dwl_ssl = dw_open(["libssl.so.3", "libssl.so.1.1", "libssl-3-x64.dll", "libssl-3-arm64.dll", "libssl.3.dylib",
+        "/opt/homebrew/lib/libssl.3.dylib", "/usr/local/lib/libssl.3.dylib", "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib"])
+    var dwl_crypto = dw_open(["libcrypto.so.3", "libcrypto.so.1.1", "libcrypto-3-x64.dll", "libcrypto-3-arm64.dll", "libcrypto.3.dylib",
+        "/opt/homebrew/lib/libcrypto.3.dylib", "/usr/local/lib/libcrypto.3.dylib", "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib"])
+    if dwl_ssl == null or dwl_crypto == null { return null }
+    ffi.def(dwl_ssl, "TLS_client_method", "pointer", [])
+    ffi.def(dwl_ssl, "SSL_CTX_new", "pointer", ["pointer"])
+    ffi.def(dwl_ssl, "SSL_CTX_set_default_verify_paths", "int", ["pointer"])
+    ffi.def(dwl_ssl, "SSL_CTX_load_verify_locations", "int", ["pointer", "string", "pointer"])
+    ffi.def(dwl_ssl, "SSL_CTX_set_verify", "void", ["pointer", "int", "pointer"])
+    ffi.def(dwl_ssl, "SSL_CTX_free", "void", ["pointer"])
+    ffi.def(dwl_ssl, "SSL_new", "pointer", ["pointer"])
+    ffi.def(dwl_ssl, "SSL_set_fd", "int", ["pointer", "int"])
+    ffi.def(dwl_ssl, "SSL_ctrl", "long", ["pointer", "int", "long", "pointer"])
+    ffi.def(dwl_ssl, "SSL_set1_host", "int", ["pointer", "string"])
+    ffi.def(dwl_ssl, "SSL_get0_param", "pointer", ["pointer"])
+    ffi.def(dwl_ssl, "SSL_connect", "int", ["pointer"])
+    ffi.def(dwl_ssl, "SSL_read", "int", ["pointer", "pointer", "int"])
+    ffi.def(dwl_ssl, "SSL_write", "int", ["pointer", "pointer", "int"])
+    ffi.def(dwl_ssl, "SSL_free", "void", ["pointer"])
+    ffi.def(dwl_crypto, "X509_VERIFY_PARAM_set1_ip_asc", "int", ["pointer", "string"])
+    if dw_system() != "windows" {
+        var dwl_libc = dw_open(["libc.so.6", "libc.so", "libSystem.B.dylib"])
+        ffi.def(dwl_libc, "signal", "pointer", ["int", "pointer"])
+        ffi.call(dwl_libc, "signal", 13, 1)
+    }
+    DW_SSL = {ssl: dwl_ssl, crypto: dwl_crypto}
+    return DW_SSL
+}
+
+func dw_is_address(host) {
+    if host.contains(":") { return True }
+    var dwl_i = 0
+    while dwl_i < len(host) {
+        var dwl_c = ord(host[dwl_i])
+        if dwl_c != 46 and (dwl_c < 48 or dwl_c > 57) { return False }
+        dwl_i = dwl_i + 1
+    }
+    return True
+}
+
+class DwStream {
+    func init(fd, host) {
+        this.fd = fd
+        this.host = host
+        this.ssl = 0
+        this.context = 0
+        this.input = []
+        this.at = 0
+        this.chunk = mem.alloc(65536)
+    }
+    func start_tls(verify, ca_file) {
+        if this.at != len(this.input) {
+            this.close()
+            raise "dragon_wire: unexpected data before the TLS handshake"
+        }
+        var dwl_libs = dw_ssl()
+        if dwl_libs == null { raise "dragon_wire: TLS needs OpenSSL (libssl and libcrypto), which was not found" }
+        var dwl_ssl = dwl_libs["ssl"]
+        var dwl_context = ffi.call(dwl_ssl, "SSL_CTX_new", ffi.call(dwl_ssl, "TLS_client_method"))
+        if dwl_context == 0 { raise "dragon_wire: cannot start TLS" }
+        this.context = dwl_context
+        if verify {
+            var dwl_loaded = 0
+            if ca_file == null { dwl_loaded = ffi.call(dwl_ssl, "SSL_CTX_set_default_verify_paths", dwl_context) }
+            else { dwl_loaded = ffi.call(dwl_ssl, "SSL_CTX_load_verify_locations", dwl_context, ca_file, 0) }
+            if dwl_loaded != 1 { raise "dragon_wire: cannot load the CA certificates" }
+            ffi.call(dwl_ssl, "SSL_CTX_set_verify", dwl_context, 1, 0)
+        }
+        var dwl_handle = ffi.call(dwl_ssl, "SSL_new", dwl_context)
+        if dwl_handle == 0 { raise "dragon_wire: cannot start TLS" }
+        ffi.call(dwl_ssl, "SSL_set_fd", dwl_handle, this.fd)
+        if not dw_is_address(this.host) {
+            var dwl_name = dw_buffer(dw_bytes(this.host))
+            ffi.call(dwl_ssl, "SSL_ctrl", dwl_handle, 55, 0, mem.addr(dwl_name))
+            if verify and ffi.call(dwl_ssl, "SSL_set1_host", dwl_handle, this.host) != 1 { raise "dragon_wire: cannot check the server name" }
+        } elif verify {
+            var dwl_param = ffi.call(dwl_ssl, "SSL_get0_param", dwl_handle)
+            if ffi.call(dwl_libs["crypto"], "X509_VERIFY_PARAM_set1_ip_asc", dwl_param, this.host) != 1 { raise "dragon_wire: cannot check the server address" }
+        }
+        if ffi.call(dwl_ssl, "SSL_connect", dwl_handle) != 1 {
+            ffi.call(dwl_ssl, "SSL_free", dwl_handle)
+            raise "dragon_wire: TLS handshake failed (certificate not trusted, or wrong server name)"
+        }
+        this.ssl = dwl_handle
+    }
+    func timeout(seconds) {
+        if this.fd >= 0 { dw_timeouts(dw_net(), this.fd, seconds) }
+    }
+    func write(data) {
+        if this.fd < 0 { raise "dragon_wire: connection is closed" }
+        var dwl_net = dw_net()
+        var dwl_total = len(data)
+        var dwl_b = dw_buffer(data)
+        var dwl_base = mem.addr(dwl_b)
+        var dwl_done = 0
+        var dwl_flags = 0
+        if dwl_net["system"] == "linux" { dwl_flags = 16384 }
+        while dwl_done < dwl_total {
+            var dwl_sent = 0
+            if this.ssl != 0 { dwl_sent = ffi.call(DW_SSL["ssl"], "SSL_write", this.ssl, dwl_base + dwl_done, dwl_total - dwl_done) }
+            else { dwl_sent = ffi.call(dwl_net["lib"], "send", this.fd, dwl_base + dwl_done, dwl_total - dwl_done, dwl_flags) }
+            if dwl_sent <= 0 { this.close() raise "dragon_wire: the connection was lost while sending" }
+            dwl_done = dwl_done + dwl_sent
+        }
+    }
+    func fill() {
+        if this.fd < 0 { raise "dragon_wire: connection is closed" }
+        var dwl_got = 0
+        if this.ssl != 0 { dwl_got = ffi.call(DW_SSL["ssl"], "SSL_read", this.ssl, mem.addr(this.chunk), 65536) }
+        else { dwl_got = ffi.call(dw_net()["lib"], "recv", this.fd, mem.addr(this.chunk), 65536, 0) }
+        if dwl_got <= 0 { this.close() raise "dragon_wire: the connection was lost or timed out" }
+        if this.at == len(this.input) {
+            this.input = []
+            this.at = 0
+        }
+        var dwl_i = 0
+        while dwl_i < dwl_got { this.input.push(int(mem.read_byte(this.chunk, dwl_i))) dwl_i = dwl_i + 1 }
+    }
+    func read(n) {
+        var dwl_out = []
+        while len(dwl_out) < n {
+            if this.at == len(this.input) { this.fill() }
+            while this.at < len(this.input) and len(dwl_out) < n {
+                dwl_out.push(this.input[this.at])
+                this.at = this.at + 1
+            }
+        }
+        return dwl_out
+    }
+    func close() {
+        if this.fd < 0 { return null }
+        if this.ssl != 0 { ffi.call(DW_SSL["ssl"], "SSL_free", this.ssl) }
+        if this.context != 0 { ffi.call(DW_SSL["ssl"], "SSL_CTX_free", this.context) }
+        this.ssl = 0
+        this.context = 0
+        var dwl_net = dw_net()
+        ffi.call(dwl_net["lib"], dwl_net["close"], this.fd)
+        this.fd = -1
+    }
+}

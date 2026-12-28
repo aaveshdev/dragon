@@ -1,0 +1,753 @@
+import "zip"
+// Package manager: `dragon add | remove | install | update | search`.
+//
+// From GitHub everything is downloaded as an archive over HTTPS, with curl or wget. Git is only
+// used for other registries, or when neither of the two is there.
+// The registry is a git repository. Package sources live in packages/<name>/ on its main branch and
+// the `index` branch lists every published version with the commit and git tree that contain it.
+// Versions are chosen with minimal version selection: each requirement names a minimum inside one
+// compatible series, and the highest minimum wins. dragon.lock records commit and tree, so a build
+// uses exactly what was installed. Nothing from a package is executed while installing.
+// The official registry. A project file cannot change it; only the person running Dragon can, through
+// DRAGON_REGISTRY, and then every command says so.
+var PK_OFFICIAL="https://github.com/aaveshdev/dragon-packages"
+var PK_LETTERS="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+func pk_only(text,extra) {
+    if typeof(text)!="string" or len(text)==0 {return False}
+    var allowed=PK_LETTERS+extra
+    for ch in text.split("") {if not allowed.contains(ch) {return False}}
+    return True
+}
+func pk_name(name) {
+    if not pk_only(name,"_") or len(name)>40 or "0123456789_".contains(name[0]) or name.lower()!=name {raise "invalid package name '"+str(name)+"'"}
+    return name
+}
+func pk_sha(value) {
+    if not pk_only(value,"") or len(value)!=40 {raise "invalid commit or tree id"}
+    return value
+}
+func pk_digits(text) {
+    if not pk_only(text,"") or len(text)>6 {return False}
+    for ch in text.split("") {if not "0123456789".contains(ch) {return False}}
+    return True
+}
+// "1.2.3" -> [1,2,3]; "1" and "1.2" are accepted where `partial` is set
+func pk_version(text,partial=False) {
+    var parts=str(text).split(".")
+    if len(parts)>3 or (len(parts)<3 and not partial) {raise "invalid version '"+str(text)+"' (expected MAJOR.MINOR.PATCH)"}
+    var out=[]
+    for part in parts {
+        if not pk_digits(part) {raise "invalid version '"+str(text)+"'"}
+        out.push(int(part))
+    }
+    while len(out)<3 {out.push(0)}
+    return out
+}
+func pk_compare(a,b) {
+    for i in range(3) {
+        if a[i]<b[i] {return -1}
+        if a[i]>b[i] {return 1}
+    }
+    return 0
+}
+func pk_text(v) {return str(v[0])+"."+str(v[1])+"."+str(v[2])}
+// versions in one series are interchangeable: same major, or same minor while major is 0
+func pk_series(v) {
+    if v[0]==0 {return "0."+str(v[1])}
+    return str(v[0])
+}
+func pk_minimum(requirement) {
+    var text=str(requirement)
+    if text.starts_with("^") {text=text.substring(1,len(text))}
+    return pk_version(text)
+}
+
+// Json output
+func pk_json(value,indent) {
+    var pad=indent+"  "
+    if typeof(value)=="map" {
+        if len(value.keys())==0 {return "{}"}
+        var rows=[]
+        for key in value.keys() {rows.push(pad+json.encode(key)+": "+pk_json(value[key],pad))}
+        return "{\n"+rows.join(",\n")+"\n"+indent+"}"
+    }
+    if typeof(value)=="list" {
+        var cells=[]
+        for item in value {cells.push(pk_json(item,pad))}
+        if len(cells)==0 {return "[]"}
+        return "[\n"+pad+cells.join(",\n"+pad)+"\n"+indent+"]"
+    }
+    return json.encode(value)
+}
+func pk_read_json(path,what) {
+    var text=file.read_all(path)
+    if text==null {raise "cannot read "+what+" ("+path+")"}
+    var data=null
+    try {data=json.decode(text)} catch (e) {raise what+" is not valid JSON ("+path+")"}
+    if typeof(data)!="map" {raise what+" must be a JSON object ("+path+")"}
+    return data
+}
+func pk_write_json(path,data) {
+    if not file.write(path,pk_json(data,"")+"\n") {raise "cannot write "+path}
+}
+
+// Only the "dependencies" value of package.json is rewritten: the rest of the user's file, including
+// its key order and layout, stays byte for byte as it was.
+func pk_string_end(chars,at) {
+    var k=at+1
+    while k<len(chars) {
+        if chars[k]=="\\" {k=k+2 continue}
+        if chars[k]=="\"" {return k}
+        k=k+1
+    }
+    raise "package.json has an unterminated string"
+}
+func pk_space_end(chars,at) {
+    var k=at
+    while k<len(chars) and [" ","\t","\r","\n"].contains(chars[k]) {k=k+1}
+    return k
+}
+// [first, past-last] character of the top level "dependencies" object, or null
+func pk_dependency_span(chars) {
+    var level=0
+    var at=0
+    var start=-1
+    while at<len(chars) {
+        var ch=chars[at]
+        if ch=="\"" {
+            var close=pk_string_end(chars,at)
+            if level==1 and start<0 and chars.slice(at+1,close).join("")=="dependencies" {
+                var colon=pk_space_end(chars,close+1)
+                if colon<len(chars) and chars[colon]==":" {
+                    start=pk_space_end(chars,colon+1)
+                    at=start
+                    continue
+                }
+            }
+            at=close+1
+            continue
+        }
+        if ch=="{" or ch=="[" {level=level+1}
+        elif ch=="}" or ch=="]" {
+            level=level-1
+            if start>=0 and level==1 {return [start,at+1]}
+        }
+        at=at+1
+    }
+    return null
+}
+func pk_save_dependencies(path,deps) {
+    var text=file.read_all(path)
+    var chars=text.split("")
+    var names=deps.keys()
+    names.sort()
+    var sorted={}
+    for n in names {sorted[n]=deps[n]}
+    var span=pk_dependency_span(chars)
+    var out=""
+    if span!=null {
+        out=chars.slice(0,span[0]).join("")+pk_json(sorted,"  ")+chars.slice(span[1],len(chars)).join("")
+    } else {
+        var last=len(chars)-1
+        while last>=0 and chars[last]!="}" {last=last-1}
+        var before=last-1
+        while before>=0 and [" ","\t","\r","\n"].contains(chars[before]) {before=before-1}
+        var comma=","
+        if before>=0 and chars[before]=="{" {comma=""}
+        out=chars.slice(0,before+1).join("")+comma+"\n  \"dependencies\": "+pk_json(sorted,"  ")+"\n"+chars.slice(last,len(chars)).join("")
+    }
+    var check=null
+    try {check=json.decode(out)} catch (e) {check=null}
+    if typeof(check)!="map" or json.encode(check.get("dependencies",null))!=json.encode(sorted) {
+        raise "could not update \"dependencies\" in "+path+"; edit it by hand"
+    }
+    if not file.write(path,out) {raise "cannot write "+path}
+}
+
+// Git
+// Every argument reaching the shell is checked here: no quoting characters, expansions or options.
+func pk_quote(value) {
+    for bad in ["\"","$","`","%","!","\n","\r"] {
+        if value.contains(bad) {raise "unsupported character in path or address: "+value}
+    }
+    if value.starts_with("-") {raise "invalid argument "+value}
+    return "\""+value+"\""
+}
+func pk_git(args,capture=False) {
+    var out=ca_join(pk_cache_root(),"git-output.txt")
+    var command="git -c core.symlinks=false -c core.autocrlf=false -c advice.detachedHead=false "+args
+    if capture {command=command+" > "+pk_quote(out)}
+    if os.system(command)!=0 {raise "git failed: git "+args}
+    if capture {
+        var text=file.read_all(out)
+        if text==null {return ""}
+        return text.trim()
+    }
+    return ""
+}
+func pk_in(dir) {return "-C "+pk_quote(dir)+" "}
+func pk_url(url) {
+    var ok=url.starts_with("https://") or url.starts_with("ssh://") or url.starts_with("file://") or url.starts_with("git@") or file.is_dir(url)
+    if not ok or url.contains("::") {raise "unsupported registry address "+url+" (use https://, ssh://, git@ or a local folder)"}
+    return url
+}
+// Two spellings of one address compare equal.
+func pk_same(a,b) {
+    var out=[]
+    for url in [a,b] {
+        var text=str(url)
+        if text.ends_with("/") {text=text.substring(0,len(text)-1)}
+        if text.ends_with(".git") {text=text.substring(0,len(text)-4)}
+        out.push(text)
+    }
+    return out[0]==out[1]
+}
+func pk_registry(manifest) {
+    var url=PK_OFFICIAL
+    var env=os.getenv("DRAGON_REGISTRY")
+    if env!=null and env!="" {url=pk_url(env)}
+    var named=manifest.get("registry",null)
+    if named!=null and not pk_same(named,url) {
+        showln("Note: package.json names the registry "+str(named)+". Projects cannot choose the registry, so it is ignored.")
+    }
+    if not pk_same(url,PK_OFFICIAL) {
+        showln("Warning: using "+url+" (set by DRAGON_REGISTRY), not the official Dragon registry")
+    }
+    return url
+}
+func pk_start() {
+    mc_mkdir(pk_cache_root())
+    os.setenv("GIT_ALLOW_PROTOCOL","https:ssh:file")
+    os.setenv("GIT_TERMINAL_PROMPT","0")
+}
+func pk_has(program) {
+    return os.system(program+" --version > "+pk_quote(ca_join(pk_cache_root(),"tool-output.txt"))+" 2>&1")==0
+}
+func pk_need_git(url) {
+    if not pk_has("git") {
+        if pk_github(url)!=null {raise "packages are downloaded with curl, wget or git, and none of them was found on PATH"}
+        raise "git is required for the registry "+url+" and was not found on PATH"
+    }
+}
+
+// Download
+// "owner/name" of a registry on GitHub, else null.
+func pk_github(url) {
+    var start="https://github.com/"
+    if not url.starts_with(start) {return null}
+    var rest=url.substring(len(start),len(url))
+    if rest.ends_with("/") {rest=rest.substring(0,len(rest)-1)}
+    if rest.ends_with(".git") {rest=rest.substring(0,len(rest)-4)}
+    var parts=rest.split("/")
+    if len(parts)!=2 or not pk_only(parts[0],"-_.") or not pk_only(parts[1],"-_.") {return null}
+    return rest
+}
+var PK_TOOL=null
+func pk_tool() {
+    if PK_TOOL==null {PK_TOOL=pk_has("curl")?"curl":(pk_has("wget")?"wget":"")}
+    return PK_TOOL
+}
+// The archive of a branch or commit, as the path of a local file. Null when it has to be done with git.
+func pk_archive(url,what) {
+    var place=pk_github(url)
+    if place==null or pk_tool()=="" {return null}
+    var out=ca_join(pk_cache_root(),"download.zip")
+    file.delete(out)
+    var from=pk_quote("https://codeload.github.com/"+place+"/zip/"+what)
+    var command="wget -q -T 60 -O "+pk_quote(out)+" "+from
+    if pk_tool()=="curl" {command="curl -fsSL --proto-redir =https --connect-timeout 30 --retry 2 -o "+pk_quote(out)+" "+from}
+    if os.system(command)!=0 or not ca_is_file(out) {
+        file.delete(out)
+        // A private repository only opens with the login that git has stored.
+        if not pk_same(url,PK_OFFICIAL) and pk_has("git") {return null}
+        raise "could not download "+what+" of "+url+" (is there an internet connection?)"
+    }
+    return out
+}
+func pk_number(b,at,n) {
+    var v=0 var i=n-1
+    while i>=0 {v=(v<<8) | b[at+i] i=i-1}
+    return v
+}
+// The files of an archive as [name, mode], from its directory at the end.
+func pk_archive_files(path) {
+    var b=file.read_bytes(path) var out=[] var listed=zip.list(path)
+    if b==null or len(b)<22 {raise "the download is not a ZIP archive"}
+    var end=len(b)-22
+    while end>=0 and pk_number(b,end,4)!=0x06054b50 {end=end-1}
+    if end<0 {raise "the download is not a ZIP archive"}
+    var count=pk_number(b,end+10,2) var at=pk_number(b,end+16,4)
+    while count>0 {
+        if at+46>end or pk_number(b,at,4)!=0x02014b50 {raise "the downloaded archive is damaged"}
+        var n=pk_number(b,at+28,2)
+        if at+46+n>end or len(out)>=len(listed) {raise "the downloaded archive is damaged"}
+        out.push([listed[len(out)],pk_number(b,at+38,4)>>16])
+        at=at+46+n+pk_number(b,at+30,2)+pk_number(b,at+32,2) count=count-1
+    }
+    return out
+}
+// Unpack what lies under `folder` of the archive to `to`, and return the files that can be executed.
+// A path from the archive is never trusted: only plain names below the folder are accepted.
+func pk_unpack(path,folder,to) {
+    var runs=[] var seen={} var found=False
+    if file.is_dir(to) {cli_rmtree(to)}
+    for item in pk_archive_files(path) {
+        var name=item[0] var cut=name.index_of("/")
+        if cut<0 {continue}
+        var inner=name.substring(cut+1,len(name))
+        if not inner.starts_with(folder+"/") or inner.ends_with("/") {continue}
+        inner=inner.substring(len(folder)+1,len(inner))
+        for part in inner.split("/") {
+            if part=="" or part=="." or part==".." or part.lower()==".git" or not pk_plain(part) {raise "unsafe path in the archive: "+inner}
+        }
+        if (item[1] & 0xf000)==0xa000 {raise "the archive holds a symbolic link: "+inner}
+        if seen["/"+inner.lower()]!=null {raise "two files with one name in the archive: "+inner}
+        seen["/"+inner.lower()]=1
+        var out=ca_join(to,inner)
+        mc_mkdir(ca_parent(out))
+        if not file.write_bytes(out,zip.read_bytes(path,name)) {raise "cannot write "+out}
+        if (item[1] & 0x40)!=0 {runs.push(inner)}
+        found=True
+    }
+    if not found {raise "the archive has no "+folder}
+    return runs
+}
+func pk_plain(part) {
+    for ch in part.split("") {
+        if ord(ch)<32 or "\\:*?\"<>|".contains(ch) {return False}
+    }
+    return not part.ends_with(".") and not part.ends_with(" ")
+}
+
+// Git names a folder by a hash of everything in it. The same hash is worked out here, so what the
+// registry recorded can be compared without git.
+func pk_sha1(data) {
+    var h=[0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0]
+    var size=len(data) var total=((size+8)>>6)+1 var block=0 var w=fill_list(80,0)
+    while block<total {
+        var base=block*64 var i=0
+        while i<16 {
+            var word=0 var k=0
+            while k<4 {
+                var at=base+i*4+k var byte=0
+                if at<size {byte=data[at]} elif at==size {byte=128}
+                word=(word<<8) | byte k=k+1
+            }
+            w[i]=word i=i+1
+        }
+        if block==total-1 {w[14]=(size>>29) & 0xffffffff w[15]=(size<<3) & 0xffffffff}
+        while i<80 {
+            var x=w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]
+            w[i]=((x<<1) | (x>>31)) & 0xffffffff i=i+1
+        }
+        var a=h[0] var b=h[1] var c=h[2] var d=h[3] var e=h[4]
+        i=0
+        while i<80 {
+            var f=0 var key=0
+            if i<20 {f=(b & c) | ((b ^ 0xffffffff) & d) key=0x5a827999}
+            elif i<40 {f=b ^ c ^ d key=0x6ed9eba1}
+            elif i<60 {f=(b & c) | (b & d) | (c & d) key=0x8f1bbcdc}
+            else {f=b ^ c ^ d key=0xca62c1d6}
+            var next=((((a<<5) | (a>>27)) & 0xffffffff)+f+e+key+w[i]) & 0xffffffff
+            e=d d=c c=((b<<30) | (b>>2)) & 0xffffffff b=a a=next i=i+1
+        }
+        h[0]=(h[0]+a) & 0xffffffff h[1]=(h[1]+b) & 0xffffffff h[2]=(h[2]+c) & 0xffffffff
+        h[3]=(h[3]+d) & 0xffffffff h[4]=(h[4]+e) & 0xffffffff
+        block=block+1
+    }
+    var out=[]
+    for word in h {
+        var shift=24
+        while shift>=0 {out.push((word>>shift) & 255) shift=shift-8}
+    }
+    return out
+}
+func pk_object(type,data) {
+    var all=bytes(type+" "+str(len(data)))
+    all.push(0)
+    for b in data {all.push(b)}
+    return pk_sha1(all)
+}
+// `runs` names the files that can be executed, which git records too.
+func pk_tree(dir,inside,runs) {
+    var names=[] var kinds={}
+    for name in os.listdir(dir) {
+        var folder=file.is_dir(ca_join(dir,name))
+        // git sorts a folder as if its name ended in a slash
+        var key=folder?name+"/":name
+        kinds[key]=folder names.push(key)
+    }
+    names.sort()
+    var out=[]
+    for key in names {
+        var name=key var id=null var mode="100644"
+        if kinds[key] {
+            name=key.substring(0,len(key)-1) mode="40000"
+            id=pk_tree(ca_join(dir,name),inside+name+"/",runs)
+            if id==null {continue}
+        } else {
+            var data=file.read_bytes(ca_join(dir,name))
+            if data==null {raise "cannot read "+ca_join(dir,name)}
+            if runs.contains(inside+name) {mode="100755"}
+            id=pk_object("blob",data)
+        }
+        for b in bytes(mode+" "+name) {out.push(b)}
+        out.push(0)
+        for b in id {out.push(b)}
+    }
+    if len(out)==0 {return null}
+    return pk_object("tree",out)
+}
+func pk_tree_id(dir,runs) {
+    var id=pk_tree(dir,"",runs)
+    if id==null {return ""}
+    var digits="0123456789abcdef" var out=[]
+    for b in id {out.push(digits[b>>4]) out.push(digits[b & 15])}
+    return out.join("")
+}
+
+func pk_folder(url) {
+    var out=[]
+    for ch in url.split("") {
+        if PK_LETTERS.contains(ch) {out.push(ch)} else {out.push("_")}
+    }
+    var name=out.join("")
+    if len(name)>80 {name=name.substring(len(name)-80,len(name))}
+    return name
+}
+// Fetch the registry's index branch and return the folder holding <name>.json files.
+func pk_index(url) {
+    var dir=ca_join(ca_join(pk_cache_root(),"registry"),pk_folder(url))
+    mc_mkdir(dir)
+    var archive=pk_archive(url,"refs/heads/index")
+    if archive!=null {
+        var list=ca_join(dir,"list")
+        pk_unpack(archive,"index",list) file.delete(archive)
+        return list
+    }
+    pk_need_git(url)
+    if not file.is_dir(ca_join(dir,".git")) {pk_git("init -q "+pk_quote(dir))}
+    pk_git(pk_in(dir)+"fetch -q --depth 1 "+pk_quote(url)+" index")
+    pk_git(pk_in(dir)+"checkout -q -f FETCH_HEAD")
+    return ca_join(dir,"index")
+}
+func pk_entry(index,name) {
+    var path=ca_join(index,pk_name(name)+".json")
+    if not ca_is_file(path) {raise "package '"+name+"' is not in the registry (try `dragon search`)"}
+    var data=pk_read_json(path,"index entry for "+name)
+    if typeof(data.get("versions",null))!="map" {raise "broken index entry for "+name}
+    return data
+}
+func pk_latest(entry,series) {
+    var best=null
+    for key in entry["versions"].keys() {
+        if entry["versions"][key].get("yanked",False) {continue}
+        var v=pk_version(key)
+        if series!=null and pk_series(v)!=series {continue}
+        if best==null or pk_compare(v,best)>0 {best=v}
+    }
+    return best
+}
+
+// Resolve
+func pk_requirements(manifest) {
+    var out={}
+    var deps=manifest.get("dependencies",null)
+    if typeof(deps)!="map" {return out}
+    for name in deps.keys() {
+        var spec=deps[name]
+        if typeof(spec)!="string" or spec.starts_with("path:") {continue}
+        out[name]=spec
+    }
+    return out
+}
+// Minimal version selection. Returns {name: index record with its version}.
+func pk_resolve(index,roots,locked) {
+    var chosen={}
+    var why={}
+    var queue=[]
+    for name in roots.keys() {queue.push([name,roots[name],"package.json"])}
+    var at=0
+    while at<len(queue) {
+        if at>2000 {raise "dependency graph is too large"}
+        var name=pk_name(queue[at][0])
+        var wanted=pk_minimum(queue[at][1])
+        var by=queue[at][2]
+        at=at+1
+        var have=chosen.get(name,null)
+        if have!=null {
+            var old=pk_version(have["version"])
+            if pk_series(old)!=pk_series(wanted) {
+                raise "version conflict for "+name+": "+why[name]+" needs "+pk_text(old)+", "+by+" needs "+pk_text(wanted)
+            }
+            if pk_compare(wanted,old)<=0 {continue}
+        }
+        var entry=pk_entry(index,name)
+        var record=entry["versions"].get(pk_text(wanted),null)
+        if record==null {raise "version "+pk_text(wanted)+" of "+name+" does not exist (needed by "+by+")"}
+        var previous=locked.get(name,null)
+        if record.get("yanked",False) and (previous==null or previous.get("version",null)!=pk_text(wanted)) {
+            raise name+" "+pk_text(wanted)+" was withdrawn from the registry (needed by "+by+")"
+        }
+        var needs=record.get("dependencies",{})
+        chosen[name]={version: pk_text(wanted), commit: pk_sha(record["commit"]), tree: pk_sha(record["tree"]), dependencies: needs}
+        why[name]=by
+        for other in needs.keys() {queue.push([other,needs[other],name+" "+pk_text(wanted)])}
+    }
+    return chosen
+}
+// Keep only what is still reachable from the direct requirements.
+func pk_prune(chosen,roots) {
+    var keep={}
+    var queue=roots.keys()
+    var at=0
+    while at<len(queue) {
+        var name=queue[at]
+        at=at+1
+        if keep.get(name,null)!=null or chosen.get(name,null)==null {continue}
+        keep[name]=chosen[name]
+        for other in chosen[name].get("dependencies",{}).keys() {queue.push(other)}
+    }
+    var names=keep.keys()
+    names.sort()
+    var out={}
+    for n in names {out[n]=keep[n]}
+    return out
+}
+func pk_lock_satisfies(locked,roots) {
+    for name in roots.keys() {
+        var have=locked.get(name,null)
+        if have==null {return False}
+        var v=pk_version(have["version"])
+        var wanted=pk_minimum(roots[name])
+        if pk_series(v)!=pk_series(wanted) or pk_compare(v,wanted)<0 {return False}
+    }
+    return len(pk_prune(locked,roots).keys())==len(locked.keys())
+}
+
+// Fetch
+// The compiler copies linux linker settings into a Makefile, so they are restricted here as well
+// as in the registry's checks.
+func pk_check_manifest(root,name) {
+    var manifest=pk_read_json(ca_join(root,"package.json"),"manifest of "+name)
+    if manifest.get("name",null)!=name {raise "package "+name+" declares a different name"}
+    var linux=manifest.get("linux",null)
+    if typeof(linux)=="map" {
+        for flag in linux.get("ldflags",[]) {
+            if not str(flag).starts_with("-l") or not pk_only(str(flag),"-_+.") {raise name+": linker flag not allowed: "+str(flag)}
+        }
+        for pc in linux.get("pkgConfig",[]) {
+            if not pk_only(str(pc),"-_+.") or str(pc).starts_with("-") {raise name+": invalid pkg-config name "+str(pc)}
+        }
+    }
+}
+func pk_fetch(url,name,record) {
+    var base=ca_join(ca_join(pk_cache_root(),"packages"),pk_name(name))
+    var commit=pk_sha(record["commit"]) var tree=pk_sha(record["tree"])
+    var dir=ca_join(base,commit)
+    var done=ca_join(base,commit+".ok") var marks=ca_join(base,commit+".runs")
+    var root=ca_join(ca_join(dir,"packages"),name)
+    mc_mkdir(base)
+    if not file.exists(done) {
+        var archive=pk_archive(url,commit)
+        if archive!=null {
+            if file.is_dir(dir) {cli_rmtree(dir)}
+            var runs=pk_unpack(archive,"packages/"+name,root)
+            file.delete(archive)
+            if not file.write(marks,runs.join("\n")) {raise "cannot write "+marks}
+        } else {
+            pk_need_git(url)
+            mc_mkdir(dir)
+            if not file.is_dir(ca_join(dir,".git")) {pk_git("init -q "+pk_quote(dir))}
+            pk_git(pk_in(dir)+"sparse-checkout set --no-cone "+pk_quote("/packages/"+name+"/"))
+            pk_git(pk_in(dir)+"fetch -q --depth 1 "+pk_quote(url)+" "+commit)
+            pk_git(pk_in(dir)+"checkout -q -f FETCH_HEAD")
+        }
+    }
+    if file.is_dir(ca_join(dir,".git")) and pk_has("git") {
+        if pk_git(pk_in(dir)+"rev-parse HEAD",True)!=commit {raise name+": downloaded commit does not match the lock file"}
+        if pk_git(pk_in(dir)+"rev-parse "+pk_quote("HEAD:packages/"+name),True)!=tree {
+            raise name+": package contents do not match the recorded tree; refusing to use them"
+        }
+        if pk_git(pk_in(dir)+"status --porcelain --untracked-files=all",True)!="" {
+            raise name+": the cached copy was modified. Delete "+dir+" and "+done+", then run `dragon install`"
+        }
+    } else {
+        var listed=[]
+        if file.exists(marks) {listed=file.read_all(marks).split("\n")}
+        if pk_tree_id(root,listed)!=tree {
+            if file.exists(done) {raise name+": the cached copy was modified. Delete "+dir+" and "+done+", then run `dragon install`"}
+            raise name+": package contents do not match the recorded tree; refusing to use them"
+        }
+    }
+    pk_check_manifest(root,name)
+    if not file.write(done,record["version"]+"\n") {raise "cannot write "+done}
+}
+
+// Commands
+func pk_read_lock() {
+    if not ca_is_file("dragon.lock") {return {}}
+    var data=pk_read_json("dragon.lock","dragon.lock")
+    var packages=data.get("packages",{})
+    for name in packages.keys() {
+        pk_name(name)
+        pk_version(packages[name]["version"])
+        pk_sha(packages[name]["commit"])
+        pk_sha(packages[name]["tree"])
+    }
+    return packages
+}
+// A lock file written against another registry is not silently reinterpreted.
+func pk_check_lock_registry(url) {
+    if not ca_is_file("dragon.lock") {return null}
+    var named=pk_read_json("dragon.lock","dragon.lock").get("registry",null)
+    if named!=null and not pk_same(named,url) {
+        raise "dragon.lock was made with the registry "+str(named)+", but "+url+" is in use. If you do not trust that address, delete dragon.lock and run `dragon install`"
+    }
+    return null
+}
+// Hashes in a lock file only prove that a download matches the lock file, and a git host can serve
+// commits that were never merged. So every locked package must also be listed, with the same commit
+// and tree, in the registry's index. The answer is remembered so later installs work offline.
+func pk_check_listed(url,chosen) {
+    var index=null
+    for name in chosen.keys() {
+        var record=chosen[name]
+        var base=ca_join(ca_join(pk_cache_root(),"packages"),pk_name(name))
+        var mark=ca_join(base,pk_sha(record["commit"])+"."+pk_folder(url)+".listed")
+        var proof=record["version"]+" "+pk_sha(record["tree"])+"\n"
+        if file.exists(mark) and file.read_all(mark)==proof {continue}
+        if index==null {index=pk_index(url)}
+        var listed=pk_entry(index,name)["versions"].get(record["version"],null)
+        if listed==null or listed.get("commit",null)!=record["commit"] or listed.get("tree",null)!=record["tree"] {
+            raise name+" "+record["version"]+" in dragon.lock is not what the registry published; refusing to install it"
+        }
+        mc_mkdir(base)
+        if not file.write(mark,proof) {raise "cannot write "+mark}
+    }
+    return null
+}
+// Resolve (unless the lock already answers), download, then write package.json and dragon.lock.
+func pk_apply(manifest,url,fresh,frozen,save) {
+    var roots=pk_requirements(manifest)
+    pk_check_lock_registry(url)
+    var locked=pk_read_lock()
+    var chosen=locked
+    var changed=fresh or not pk_lock_satisfies(locked,roots)
+    if changed {
+        if frozen {raise "dragon.lock does not match package.json (run `dragon install` and commit the result)"}
+        chosen=pk_prune(pk_resolve(pk_index(url),roots,locked),roots)
+    }
+    pk_check_listed(url,chosen)
+    for name in chosen.keys() {pk_fetch(url,name,chosen[name])}
+    if save {pk_save_dependencies("package.json",manifest["dependencies"])}
+    if changed {pk_write_json("dragon.lock",{lockVersion: 1, registry: url, packages: chosen})}
+    for name in chosen.keys() {
+        var before=locked.get(name,null)
+        if before==null {showln("  + "+name+" "+chosen[name]["version"])}
+        elif before["version"]!=chosen[name]["version"] {showln("  ~ "+name+" "+before["version"]+" -> "+chosen[name]["version"])}
+    }
+    for name in locked.keys() {if chosen.get(name,null)==null {showln("  - "+name)}}
+    showln(str(len(chosen.keys()))+" registry package(s) ready")
+}
+func pk_command(verb,args) {
+    var frozen=False
+    var names=[]
+    for a in args {
+        if a=="--frozen" and verb=="install" {frozen=True}
+        elif a.starts_with("-") {raise "unknown option "+a}
+        else {names.push(a)}
+    }
+    if verb=="search" {
+        var manifest={}
+        if ca_is_file("package.json") {manifest=pk_read_json("package.json","package.json")}
+        var url=pk_registry(manifest)
+        pk_start()
+        var index=pk_index(url)
+        var files=os.listdir(index)
+        files.sort()
+        var found=0
+        for f in files {
+            if not f.ends_with(".json") {continue}
+            var entry=pk_entry(index,f.substring(0,len(f)-5))
+            var about=str(entry.get("description",""))
+            var latest=pk_latest(entry,null)
+            if latest==null {continue}
+            if len(names)>0 and not (f+" "+about).lower().contains(names[0].lower()) {continue}
+            showln(f.substring(0,len(f)-5)+" "+pk_text(latest)+"  "+about)
+            found=found+1
+        }
+        if found==0 {showln("no matching packages")}
+        return 0
+    }
+    if not ca_is_file("package.json") {raise "no package.json here (run this in a project folder, see `dragon create`)"}
+    var manifest=pk_read_json("package.json","package.json")
+    var url=pk_registry(manifest)
+    pk_start()
+    var deps=manifest.get("dependencies",{})
+    if typeof(deps)!="map" {raise "\"dependencies\" in package.json must be an object"}
+    if verb=="install" {
+        if len(names)>0 {raise "usage: dragon install [--frozen]"}
+        pk_apply(manifest,url,False,frozen,False)
+    } elif verb=="add" {
+        if len(names)==0 {raise "usage: dragon add <name>[@version] ..."}
+        var index=pk_index(url)
+        for spec in names {
+            var pieces=spec.split("@")
+            if len(pieces)>2 {raise "usage: dragon add <name>[@version]"}
+            var name=pk_name(pieces[0])
+            var entry=pk_entry(index,name)
+            var version=null
+            if len(pieces)==1 {version=pk_latest(entry,null)}
+            elif len(pieces[1].split("."))==3 {version=pk_version(pieces[1])}
+            else {
+                // "@1" or "@1.2": the newest release with that prefix
+                var prefix=pieces[1]+"."
+                pk_version(pieces[1],True)
+                for key in entry["versions"].keys() {
+                    if not (key+".").starts_with(prefix) or entry["versions"][key].get("yanked",False) {continue}
+                    var v=pk_version(key)
+                    if version==null or pk_compare(v,version)>0 {version=v}
+                }
+            }
+            if version==null or entry["versions"].get(pk_text(version),null)==null {raise "no such release: "+spec}
+            deps[name]="^"+pk_text(version)
+        }
+        manifest["dependencies"]=deps
+        pk_apply(manifest,url,True,False,True)
+    } elif verb=="remove" {
+        if len(names)==0 {raise "usage: dragon remove <name> ..."}
+        for name in names {
+            if deps.get(name,null)==null {raise name+" is not a dependency of this project"}
+        }
+        var kept={}
+        for key in deps.keys() {if not names.contains(key) {kept[key]=deps[key]}}
+        manifest["dependencies"]=kept
+        pk_apply(manifest,url,True,False,True)
+    } else {
+        var index=pk_index(url)
+        var roots=pk_requirements(manifest)
+        for name in names {if roots.get(name,null)==null {raise name+" is not a registry dependency of this project"}}
+        for name in roots.keys() {
+            if len(names)>0 and not names.contains(name) {continue}
+            var current=pk_minimum(roots[name])
+            var latest=pk_latest(pk_entry(index,name),pk_series(current))
+            if latest!=null and pk_compare(latest,current)>0 {deps[name]="^"+pk_text(latest)}
+            var newest=pk_latest(pk_entry(index,name),null)
+            if newest!=null and pk_series(newest)!=pk_series(current) and pk_compare(newest,current)>0 {
+                showln("note: "+name+" "+pk_text(newest)+" is a breaking release; `dragon add "+name+"@"+pk_text(newest)+"` to move to it")
+            }
+        }
+        manifest["dependencies"]=deps
+        pk_apply(manifest,url,True,False,True)
+    }
+    return 0
+}
+func cli_packages(verb,args) {
+    try {return pk_command(verb,args)}
+    catch (e) {
+        showln("Error: "+str(e))
+        return 1
+    }
+}

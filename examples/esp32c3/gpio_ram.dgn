@@ -1,0 +1,7 @@
+// RAM-download smoke test. Select an unused, exposed GPIO on your board.
+import "arduino"
+const LED=4
+pin_mode(LED, OUTPUT)
+digital_write(LED, HIGH)
+delay_cycles(100000)
+digital_write(LED, LOW)

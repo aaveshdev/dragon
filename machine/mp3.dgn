@@ -1,0 +1,1251 @@
+// MP3 (MPEG audio layers I, II and III) for the targets without libsndfile.
+// Ported from minimp3 by lieff (CC0). Samples are doubles held in machine words.
+
+// Unpacks count values of width hexadecimal digits into an array of words.
+func pxUnpack(t,count,width,sign) {
+    var out=C_calloc(count,8) var i=0
+    while i<count {
+        var v=0 var k=0
+        while k<width {v=(v<<4) | pxNib(octet(t+i*width+k)) k=k+1}
+        if sign and (v>>(4*width-1))!=0 {v=v-(1<<(4*width))}
+        store(out+8*i,v)
+        i=i+1
+    }
+    return out
+}
+
+// Tables
+// T: 0 huffman, 8 count1 A, 16 count1 B, 24 table offsets, 32 linbits, 40 pow43,
+// 48 synthesis window, 56 DCT factors, 64 twiddle9, 72 MDCT windows, 80 twiddle3,
+// 88 antialias, 96 long bands, 104 short bands, 112 mixed bands, 120 layer I/II scale,
+// 128 pan, 136 exponent fractions, 144 bit allocation codes
+func pxMp3Tables() {
+    var t=C_calloc(20,8)
+    store(t,pxUnpack("0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003110311031103110310031003100310020102010201020102010201020102010100010001000100010001000100010001000100010001000100010001000100ff01052105120502031103110311031103100310031003100301030103010301010001000100010001000100010001000100010001000100010001000100010001220120ff01052105120502030103010301030102110211021102110211021102110211021002100210021002100210021002100200020002000200020002000200020001220120ff03fec2fea1fe9103110311031103110310031003100310030103010301030101000100010001000100010001000100010001000100010001000100010001000333033202230223011301130113011302310230020302220121011201200102ff02fee1053105130522052004210421041204120402040203100310031003100211021102110211021102110211021103010301030103010300030003000300023302300132013201230103ff04fe63fe23fde20512fdc104110411031003100310031003010301030103010100010001000100010001000100010001000100010001000100010001000100fe81fe710453044404520425035103510315031504500443030503050434043301550154014501350342032402410241021402140204020403400332032303300231023102130213020302220121012101200102ff04fe53fe13fdd10421042104120412021102110211021102110211021102110310031003100310030103010301030102000200020002000200020002000200fe820435fe610452042504500351035103150315044304340405043303420342025502450154015401530144032403410214021403400304033203230331031303300303012201220122012201200102ff03fea3fe62fe41fe3105310513fe21052205200421042104120412040204020311031103110311031003100310031003010301030103010300030003000300fec103530335feb103440352032503510155015401450150021502150243024302340234030503400242022402330204014101140132012301300103ff05fdc4fd23fcc2fca1fc9104110411031003100310031003010301030103010100010001000100010001000100010001000100010001000100010001000100fe01fdf1fde10574054705650556057305370564fdd1053604720472042704270546057004070407042604260554055304600460053505440371037103710371017701760167017501570166015501450317031704630462fd4104510415fd31036103610316031603060306045004050152012501430134fce1fcd1034103140304033203230330014201240133014002310213020302220121011201200102ff05fdf3fda3fd53fd03fcc1fcb205120421042105200502031103110311031103100310031003100301030103010301020002000200020002000200020002000577057605670557056605740547fe01056505560473047304370437046404640554054505530535037203720372037203270327032703270446044604700470017501550217021703710307036303360306fdb101440152fd6103510226022603620360026102610125015002160216031503430305fd11034203240134013303410314034003040232023202230223013101130230020301220122ff04fe73fe23fdd3fd92fd73fd31fd21fd1205310513052204210421041204120520050204000400031103110311031103100310031003100301030103010301fe810467047504570466047404470456036503650373037304370455037203720177017603270364034603710317fe310363033601700107035403450344fde10262026202260226016001500216021603610306035303350352032502510215024302340305034002420242022402240241024101330114013201230204023001030103ff06f7c5f635f534f4a3f462f441f431041104110410041003010301030103010100010001000100010001000100010001000100010001000100010001000100fd01fbe4fb43fb03fab2fa83fa43fa01f9f2f9d2f9b2f991f982f962f942f921f912f8f1f8e2f8c2f8a2061df881f871f861f85106c306c2062c06b5f84106c1061cf831060cf821f81106b3063bf80106b2f7f1064af7e10649f7d1052b052b05b105b1051b051b06b0060b066906a406a3063a0695065905a205a2052a052afcf4fc33fc7204ff04fe04fd04ee04fc04ed04fb04bf04ec04cdfc4103ce03ce03dd03ddfc5102df01de01de01ef01cf01fa019efbf103eb03be03f9039f03ae03db03bd01af01dc04f8048f04ccfb6104e8fb51037f037f03ad03ad04da04cb04bc046f03f603f601ea01e901f701e7038e03f503d9039d035f037e03ca03bb03f4034ffac1033f02f302f303d8038d01ac016e02f2022ffa9102f001e601c9039c03e502ba02ba03d7037d02e402e4038c036d02e302e3029b029b03b903aa01f1011f010f010f02ab025e024e02c802d6023e012e012e02e202e001e1011e020e02d5025d02c7027c02d402b8028b024d02a9029a02c6016c01d3023d02b701d201d2012d01d1017b017b02c5025c029902a7013c013c027a027901b401b401d0010d01a8018a01c4014c01b6016b015b0198018901c0014b01a6016a0197018801a5015a0196018701780177016705a1051af6c1050af6b10539f6a1f69105920529f68105830538f671f661f651049104910419041905900509058405480527f64104820482042804280481048101a00186016801940193018501580176017501570166017401470165015601370164014605730572047104710417041705550570050705630536055405450562052605530318031803180318048004800408040804610461041604160460046004060406f4b1045204250450035103510315031504430434040504420424043303410341013501440214021403400304033203230231023102130230020302220121011201200102ff06fb65f9d5f8d4f834f7b4f733f6e3f693f653f612f5f2f5d1f5c2f5a105220521051205200502031103110311031104100410040104010300030003000300fd02fce2fcc2fca2fc81fc71fc61fc51fc41fc31fc21fc11fc01fbf1fbe1fbd206bc066ffbb1fba1065f06e7067e06ca06ac06bbfb9106f4064f06f3063f068d066e06f2062ffb8106f1061f06c9069c06e506ba06ab065e06d7067d06e4064e06c8068c06e306d6066d063e06b9069b06e206aa062e06e1061efb7106d5065d02ff02fe02ef02fd01ee01ee02df02fc02cf02ed02de02fb01bf01bf02ec02ce01dd01fa01af01eb01be01dc01cd01f9019f01ae01db01bd01f8018f01cc01e9019e01f7017f01da01ad01cb01f601f602ea02f001e8018e01f501d9019d01d801e6010f01e0010efa61fa51054dfa41fa31fa21053d052dfa1105d105b7057b051dfa01055c05a8058a05c4054c05b6056bf9f105c3053c05a7057a056af9e1042c042c05c205b501c7017c01d401b8018b01a9019a01c6016c01d301d201d001c5010d019901c0010c01b0055b05c105980589051c05b4054b05a605b30597043b043b0579058805b205a5042b042b055a05b1041b041b050b0596056905a4054a0587057805a3043a043a0495045904a2042a04a1041af851048604680494044904930439f8410485045801a0010a0177019004920476046704290319031904910409048404480475045704830438046604740382038203280328038103810318031804470480040804650456047304370464037203270346037103550317f6f1036301700107033603540345036203260361f6a103530160010602160216033503440252025202250225025102510215021503500305024302430234024202240233011401140241024001320123020402300131013101130103ff05fc84f7f6f5c4f4f4f473f431f421041104110410041003010301030103010100010001000100010001000100010001000100010001000100010001000100fe01fdf1fde1fdd105fafdc1fdb105f805f7057f05f6056f03ff03ff03ff03ff05f5055f04f404f4044f044f043f043f040f040f05f3fda4032f032f032f032f01fe01ef01fd01df01fc01cf01fb01bf01af01f9019f018ffd22fcf204eefcd104eb04dcfcc104ea04ccfcb1fca104acfc9104e503db03db02ecfd0101ed01ed01ce01dd019e019e02ae029d01de01be01cd01bd01da01ad01e701ca019c01d704f204f003f103f1031f031ffc05fb04fa54f9d3f973f923f8e3f8a2f873f83304e904e905cb05bc05e8058e05d9057e05bb05d8058d05e6046e046e04c904c905ba05ab055e057d04e404e4054e05c8048c048c04e304e304d604d6056d05b9fa81041e044dfa7104b7fa61033e033e04e0040e04d5045d04c7047c04d404b8019b01aa018b019a017b010d04a904c6046c04d304c5045c03d003d004a8048a049904c4046b04a703c303c3f99103c1030cf981022e022e03e203e101b5019801890197033d03d2032d031d03b3f93102d102d101790188034c03b6033c037a02c202c2032c035b031c03c003b4034b03a6036a023b023bf88102b2022b02b101a5015a021b021b03b0030b0396036903a4034a03870378023a023a03a3039502a202a2f5f1061af5e10649f5d10676052a052a05a105a106a0060a06930639068506580592059205290529066706900591059105190519060906840648065706830638066606820528052806740647058105810518051805080508068006650573057305370537065606640572057205270527064606550570057004710471047104710159018601680177019401750417f541f531f521042604610416f5110435f50104520425031503150451045001070163013601540145016201600106015301440443043404050442042404330341034103140314044004040332033203230323023102310213021303300303022202220121011201200102ff03fec3fe83fe42fe22fe0304ff04fffcd5fb65fa55f924f894f814f773f733f6e3f692f673f631f62205210512f6010411041104100410040104010400040003fe03ef03fd03df03fc03cf03fb03bf02af02af03fa03f9029f029f028f028f03f803f7027f027f02f602f6026f026f02f5025f02f4024f02f3023f02f2022f021f021f03f1030ffdc1fd93fd53fd1301f0fdb202ee02ed02de02ec03ce03dd03eb03be03dc03cd03ea03ae03db03bd03cc03e9039e03da03ad03cb03bc03e8038e03d9039d03e7037e03cafbd1fbc1fbb2056efb91059c05e505ab055efb81057d054e05c8058cfb7105e305d6056d053e05b9059b05aa052e05e1051e05d5055d05c7057c05d405b8058b01ac01bb01d8018d02e0020e01d001d001e601c901ba01d701e401e2054d05a9059a05c6056c05d3053d05d2052d05d105b7057b051d05c5055c05a8058a059905c4054c05b6056bfa6105c3053c05a7057a05c2052c05b5055b05c1010d01c005980589051c05b4f95105b3f94105a1044b044b05a6056a05970579f9310509043b043b0488048805b205a5042b042b055a05b1051b059604690469044a044a010c01b0010b01a0010a0190f8a1047804a3043a0495045904a2042a041a048604680477049404490493043901a40187048504580492047604670429049104190484044804750457048304380466048204280481047404470418f791046504560471f7810337033704730472032703270180010801700107036403460355031703630336035403450362032603610316f6f103530335034401600106035203250351f6a102150215034303340150010502420224023302410214021403400304023202320223022301310113023002030122012201200102",2164,4,1))
+    store(t+8,pxUnpack("82a2c1d12c1c4c8c0909090909090909befedeee7e5e9d9d6d3dadcd",28,2,0))
+    store(t+16,pxUnpack("fcecdcccbcac9c8c7c6c5c4c3c2c1c0c",16,2,0))
+    store(t+24,pxUnpack("00000020004000620000008400b400da0124016c01aa021a028802ea0000046605b405b405b405b405b405b405b405b407320732073207320732073207320732",32,4,0))
+    store(t+32,pxUnpack("000000000000000000000000000000000102030406080a0d0405060708090b0d",32,2,0))
+    store(t+40,pxUnpack("0000000000000000bff0000000000000c00428a2e0000000c0114e9740000000c01965fea0000000c0211989e0000000c025ce31e0000000c02ac7f200000000c030000000000000c032b88360000000c0358b5a60000000c03876ba60000000c03b791fe0000000c03e913de0000000c040def9a0000000c0427f208000000000000000000000003ff0000000000000400428a2e000000040114e9740000000401965fea000000040211989e00000004025ce31e0000000402ac7f20000000040300000000000004032b8836000000040358b5a60000000403876ba60000000403b791fe0000000403e913de00000004040def9a000000040427f2080000000404428a3000000004045db1be000000040479630200000004049598d80000000404b24e8c0000000404cf7fd00000000404ed28ae000000040505a2c2000000040514e97400000004052466da000000040534197e000000040544000000000004055419140000000405646386000000040574de2e00000004058587fc0000000405965fea0000000405a765000000000405b896540000000405c9f3040000000405db7a400000000405ed2b380000000405ff053000000004060883b6000000040611989e00000004061ac0fa000000040623fc7a00000004062d4ad0000000040636abb00000000406401ed2000000040649a3f20000000406533aca00000004065ce31c0000000406669caa000000040670673400000004067a42840000000406842e6000000004068e2a9200000004069836e40000000406a253240000000406ac7f200000000406b6baa80000000406c1058e0000000406cb5fa20000000406d5c8bc0000000406e040ae0000000406eac7500000000406f55c78000000040700000000000004070558e000000004070ab8ca0000000407101fac0000000407158d7400000004071b02100000000407207d6e000000040725ff8000000004072b8836000000040731177e000000040736ad4a00000004073c498a000000040741ec2e000000040747952c00000004074d4472000000040752f9f4000000040758b5a600000004075e77760000000407643f5a00000004076a0d4800000004076fe12e000000040775bb0400000004077b9abc000000040781804a0000000407876ba600000004078d5cc00000000407935390000000040799500c00000004079f52260000000407a559d40000000407ab67100000000407b179ca0000000407b791fe0000000407bdaf9c0000000407c3d2a00000000407c9fafe0000000407d028ac0000000407d65ba40000000407dc93da0000000407e2d1440000000407e913de0000000407ef5b9e0000000407f5a8780000000407fbfa6800000004080128b200000004080456b2000000040807873200000004080aba2a00000004080def9a000000040811277c00000004081461cc0000000408179e8a00000004081addae00000004081e1f380000000408216320000000040824a968000000040827f20800000004082b3d0000000004082e8a4c000000040831d9e60000000408352bce000000040838800000000004083bd67800000004083f2f340000000408428a300000000",145,16,0))
+    store(t+48,pxUnpack("ffffffff0000001affffffe1000000d0000000da00000191fffffdf90000080f000007d0000012b4ffffea7300001bde0000174700008b38ffff6658000124f0ffffffff00000018ffffffdd000000ca000000de0000015bfffffdbb00000820000007a000001149ffffe90900001dd8000014a8000083ffffff5f2800012468ffffffff00000015ffffffda000000c4000000e100000126fffffd7b000008270000076500000fdfffffe7a300001f9c000011d100007ccbffff580200012386ffffffff00000013ffffffd7000000be000000e3000000f4fffffd39000008250000071e00000e79ffffe6430000212c00000ec0000075a0ffff50eb00012249ffffffff00000011ffffffd3000000b7000000e4000000c5fffffcf50000081b000006cb00000d17ffffe4e90000228800000b7700006e81ffff49e7000120b4ffffffff00000010ffffffcf000000b0000000e400000099fffffcb0000008090000066c00000bbcffffe399000023b3000007f500006772ffff42fa00011ec7fffffffe0000000effffffcb000000a9000000e30000006ffffffc69000007f0000005ff00000a67ffffe253000024ad0000043a00006076ffff3c2700011c83fffffffe0000000dffffffc6000000a1000000e000000048fffffc21000007d1000005860000091affffe11a000025780000004600005991ffff3573000119e9fffffffe0000000bffffffc10000009a000000dd00000024fffffbd8000007aa00000500000007d6ffffdfef00002616fffffc1a000052c5ffff2ee2000116fcfffffffe0000000affffffbc00000093000000d700000002fffffb8f0000077f0000046b0000069cffffded500002687fffff7b600004c16ffff2876000113befffffffd00000009ffffffb70000008b000000d0ffffffe3fffffb460000074e000003ca0000056cffffddcd000026cffffff31c00004587ffff22360001102ffffffffd00000008ffffffb100000084000000c8ffffffc7fffffafd000007190000031a00000447ffffdcda000026eeffffee4b00003f1bffff1c2300010c54fffffffc00000007ffffffab0000007d000000bdffffffadfffffab4000006df0000025d0000032effffdbfd000026e7ffffe946000038d4ffff16420001082dfffffffc00000007ffffffa500000075000000b1ffffff96fffffa6c000006a20000019200000221ffffdb38000026bcffffe40e000032b4ffff1097000103befffffffb00000006ffffff9f0000006f000000a3ffffff81fffffa2600000662000000b900000120ffffda8f0000266effffdea400002cbfffff0b240000ff0a",240,8,1))
+    store(t+56,pxUnpack("40246148c00000003fe004f0a00000003fe013d1a0000000400b42c8400000003fe02cd1600000003fe0b84f0000000040007655e00000003fe07e8b600000003fe22467e00000003ff7bf23600000003fe0fe4d000000003fe4b2c3a00000003ff2b606a00000003fe1b307000000003fe93890000000003fef1f47600000003fe2a767400000003ff0f889200000003feadbf3c00000003fe3eb8dc00000003ffb8f24c00000003fe7d33dc00000003fe59807a00000004014679380000000",24,16,0))
+    store(t+64,pxUnpack("3fe797c6a00000003fe96326800000003feafd10200000003fec6264800000003fed906bc00000003fee84d9600000003fef3dd1200000003fefb9eaa00000003feff834000000003fe59e6f600000003fe37af9400000003fe1318f000000003fdd8d4a000000003fd87de2a00000003fd33ec3800000003fcbb44b000000003fc0b515000000003fa6554780000000",18,16,0))
+    store(t+72,pxUnpack("3feff834000000003fefb9eaa00000003fef3dd1200000003fee84d9600000003fed906bc00000003fec6264800000003feafd10200000003fe96326800000003fe797c6a00000003fa65547800000003fc0b515000000003fcbb44b000000003fd33ec3800000003fd87de2a00000003fdd8d4a000000003fe1318f000000003fe37af9400000003fe59e6f600000003ff00000000000003ff00000000000003ff00000000000003ff00000000000003ff00000000000003ff00000000000003fefb9eaa00000003fed906bc00000003fe96326800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003fc0b515000000003fd87de2a00000003fe37af940000000",36,16,0))
+    store(t+80,pxUnpack("3fe96326800000003fed906bc00000003fefb9eaa00000003fe37af9400000003fd87de2a00000003fc0b51500000000",6,16,0))
+    store(t+88,pxUnpack("3feb7095000000003fec373b000000003fee635ba00000003fef7750200000003fefdb48200000003feff91fa00000003fefff2ca00000003feffff1a00000003fe076bfc00000003fde30db400000003fd40e60400000003fc748ee800000003fb83603a00000003fa4f970c00000003f8d1422800000003f6e4f6640000000",16,16,0))
+    store(t+96,pxUnpack("060606060606080a0c0e1014181c20262e343c443a36000c0c0c0c0c0c1014181c20283038404c5a020202020200060606060606080a0c0e1014181c20262e343c443a3600060606060606080a0c0e1012161a20262e363e464c2400060606060606080a0c0e1014181c20262e343c443a3600040404040404060608080a0c1014181c222a32364c9e00040404040404060606080a0c1012161c22282e3636c0000404040404040606080a0c1014181e262e384454661a00",184,2,0))
+    store(t+104,pxUnpack("0404040404040404040606060808080a0a0a0c0c0c0e0e0e1212121818181e1e1e282828121212000808080808080808080c0c0c1010101414141818181c1c1c2424240202020202020202021a1a1a000404040404040404040606060606060808080a0a0a0e0e0e1212121a1a1a2020202a2a2a121212000404040404040404040606060808080a0a0a0c0c0c0e0e0e1212121818182020202c2c2c0c0c0c000404040404040404040606060808080a0a0a0c0c0c0e0e0e1212121818181e1e1e282828121212000404040404040404040404040606060808080a0a0a0c0c0c0e0e0e1212121616161e1e1e383838000404040404040404040404040606060606060a0a0a0c0c0c0e0e0e1010101414141a1a1a424242000404040404040404040404040606060808080c0c0c1010101414141a1a1a2222222a2a2a0c0c0c00",320,2,0))
+    store(t+112,pxUnpack("0606060606060606060808080a0a0a0c0c0c0e0e0e1212121818181e1e1e282828121212000000000c0c0c0404040808080c0c0c1010101414141818181c1c1c2424240202020202020202021a1a1a000606060606060606060606060808080a0a0a0e0e0e1212121a1a1a2020202a2a2a121212000000000606060606060606060808080a0a0a0c0c0c0e0e0e1212121818182020202c2c2c0c0c0c000000000606060606060606060808080a0a0a0c0c0c0e0e0e1212121818181e1e1e2828281212120000000004040404040406060404040606060808080a0a0a0c0c0c0e0e0e1212121616161e1e1e383838000004040404040406060404040606060606060a0a0a0c0c0c0e0e0e1010101414141a1a1a424242000004040404040406060404040606060808080c0c0c1010101414141a1a1a2222222a2a2a0c0c0c0000",320,2,0))
+    store(t+120,pxUnpack("3e955555600000003e90eea9c00000003e8ae0d9600000003e824924a00000003e7d06d9e00000003e7709dee00000003e711111200000003e6b1776000000003e6580ade00000003e608421000000003e5a37bc800000003e54cf1be00000003e504104200000003e49cd33600000003e447a8d400000003e402040800000003e399931000000003e345145800000003e301010200000003e297f7e200000003e243cdfe00000003e200804000000003e1972b8000000003e1432bc600000003e100401000000003e096c59c00000003e042dae600000003e000200400000003df9692bc00000003df42b28600000003df00100200000003de96795200000003de429e5a00000003de00080000000003dd966c9e00000003dd42944400000003dd00040000000003dc96664400000003dc428f3a00000003dc00020000000003db96631600000003db428cb600000003db00010000000003da96618000000003da428b7200000003e955555600000003e90eea9c00000003e8ae0d9600000003e899999a00000003e845198800000003e802082600000003e7c71c7200000003e76938d000000003e71eb3b80000000",54,16,0))
+    store(t+128,pxUnpack("00000000000000003ff00000000000003fcb0cb1800000003fe93cd3a00000003fd76cf5c00000003fe44985200000003fe00000000000003fe00000000000003fe44985200000003fd76cf5c00000003fe93cd3a00000003fcb0cb1800000003ff00000000000000000000000000000",14,16,0))
+    store(t+136,pxUnpack("3e100000000000003e0ae89fa00000003e06a09e600000003e0306fe00000000",4,16,0))
+    store(t+144,pxUnpack("0011030405060708090a0b0c0d0e0f1000111203130405060708090a0b0c0d10001112031304051000111210001112130405060708090a0b0c0d0e0f00111203130405060708090a0b0c0d0e0002030405060708090a0b0c0d0e0f10",92,2,0))
+    return t
+}
+func pxMp3Free(t) {
+    var i=0
+    while i<20 {C_free(load(t+8*i)) i=i+1}
+    C_free(t)
+    return 0
+}
+
+// Frame headers
+func pxHdrValid(h) {
+    var b1=octet(h+1) var b2=octet(h+2)
+    return octet(h)==255 and ((b1 & 240)==240 or (b1 & 254)==226) and ((b1>>1) & 3)!=0 and (b2>>4)!=15 and ((b2>>2) & 3)!=3
+}
+func pxHdrSame(a,b) {
+    return pxHdrValid(b) and ((octet(a+1) ^ octet(b+1)) & 254)==0 and ((octet(a+2) ^ octet(b+2)) & 12)==0 and ((octet(a+2) & 240)==0)==((octet(b+2) & 240)==0)
+}
+func pxMono(h) {return (octet(h+3) & 192)==192}
+func pxMsStereo(h) {return (octet(h+3) & 224)==96}
+func pxMpeg1(h) {return (octet(h+1) & 8)!=0}
+func pxLayer1(h) {return (octet(h+1) & 6)==6}
+func pxLayer(h) {return 4-((octet(h+1)>>1) & 3)}
+func pxKbps(h) {
+    var row=((octet(h+1)>>1) & 3)-1 var i=octet(h+2)>>4
+    var t="0004080c1014181c202830384048500004080c1014181c202830384048500010181c2028303840485058607080001014181c202830384050607080a00010181c202830384050607080a0c000102030405060708090a0b0c0d0e0"
+    var mpeg=0
+    if pxMpeg1(h) {mpeg=1}
+    return 2*pxHexByte(t,(mpeg*3+row)*15+i)
+}
+func pxHz(h) {
+    var i=(octet(h+2)>>2) & 3 var hz=44100
+    if i==1 {hz=48000} elif i==2 {hz=32000}
+    if not pxMpeg1(h) {hz=hz>>1}
+    if (octet(h+1) & 16)==0 {hz=hz>>1}
+    return hz
+}
+func pxFrameSamples(h) {
+    if pxLayer1(h) {return 384}
+    if (octet(h+1) & 14)==2 {return 576}
+    return 1152
+}
+func pxFrameBytes(h,free0) {
+    var n=pxFrameSamples(h)*pxKbps(h)*125/pxHz(h)
+    if pxLayer1(h) {n=n & (0-4)}
+    if n {return n}
+    return free0
+}
+func pxPadding(h) {
+    if (octet(h+2) & 2)==0 {return 0}
+    if pxLayer1(h) {return 4}
+    return 1
+}
+// Accepts a sync position only when the following headers agree with it.
+func pxMatchFrame(h,size,frame) {
+    var i=0 var n=0
+    while n<10 {
+        i=i+pxFrameBytes(h+i,frame)+pxPadding(h+i)
+        if i+4>size {return n>0}
+        if octet(h+i)==0 and octet(h+i+1)==0 and octet(h+i+2)==0 and octet(h+i+3)==0 {return n>0}
+        if size-i==128 and C_memcmp(h+i,"TAG",3)==0 {return n>0}
+        if not pxHdrSame(h,h+i) {return 0}
+        n=n+1
+    }
+    return 1
+}
+// found: 0 offset, 8 bytes with padding, 16 free-format length.
+func pxFindFrame(p,size,found) {
+    var i=0
+    while i<size-4 {
+        var h=p+i
+        if pxHdrValid(h) {
+            var n=pxFrameBytes(h,load(found+16))
+            var whole=n+pxPadding(h)
+            var k=4
+            while n==0 and k<2304 and i+2*k<size-4 {
+                if pxHdrSame(h,h+k) {
+                    var fb=k-pxPadding(h)
+                    var next=fb+pxPadding(h+k)
+                    if i+k+next+4<=size and pxHdrSame(h,h+k+next) {
+                        whole=k n=fb
+                        store(found+16,fb)
+                    }
+                }
+                k=k+1
+            }
+            if (n!=0 and i+whole<=size and pxMatchFrame(h,size-i,n)) or (i==0 and whole==size) {
+                store(found,i) store(found+8,whole)
+                return 1
+            }
+            store(found+16,0)
+        }
+        i=i+1
+    }
+    store(found,size) store(found+8,0)
+    return 0
+}
+
+// Bit reader
+// 0 bytes, 8 position in bits, 16 limit in bits, 24 tables.
+func pxMBits(bs,n) {
+    var pos=load(bs+8) var s=pos & 7
+    var p=load(bs)+(pos>>3)
+    store(bs+8,pos+n)
+    if pos+n>load(bs+16) {return 0}
+    var lift=n+s var cache=0
+    var next=octet(p) & (255>>s)
+    p=p+1
+    while lift>8 {
+        lift=lift-8
+        cache=cache | (next<<lift)
+        next=octet(p) p=p+1
+    }
+    lift=lift-8
+    return cache | (next>>(0-lift))
+}
+
+// Layer I and II
+// sci: 0 total bands, 8 stereo bands, 16 allocation[64], 80 selection[64], 144 scales[192 words]
+func pxL12Info(h,bs,sci) {
+    var mode=(octet(h+3)>>6) & 3
+    var stereo0=32
+    if mode==3 {stereo0=0}
+    elif mode==1 {stereo0=(((octet(h+3)>>4) & 3)<<2)+4}
+    var rows="4c0420" var bands=32
+    if not pxLayer1(h) {
+        if not pxMpeg1(h) {rows="3c04042c03072c0213" bands=30}
+        else {
+            var sri=(octet(h+2)>>2) & 3
+            var kbps=pxKbps(h)
+            if mode!=3 {kbps=kbps>>1}
+            if kbps==0 {kbps=192}
+            rows="00040310040820030c280207" bands=27
+            if kbps<56 {
+                rows="2c04022c030a" bands=8
+                if sri==2 {bands=12}
+            } elif kbps>=96 and sri!=1 {bands=30}
+        }
+    }
+    if stereo0>bands {stereo0=bands}
+    store(sci,bands) store(sci+8,stereo0)
+    var codes=load(load(bs+24)+144)
+    var i=0 var k=0 var width=0 var tab=0
+    while i<bands {
+        if i==k {
+            tab=pxHexByte(rows,0)
+            width=pxHexByte(rows,1)
+            k=k+pxHexByte(rows,2)
+            rows=rows+6
+        }
+        var ba=load(codes+8*(tab+pxMBits(bs,width)))
+        poke(sci+16+2*i,ba)
+        if i<stereo0 {ba=load(codes+8*(tab+pxMBits(bs,width)))}
+        var other=0
+        if stereo0 {other=ba}
+        poke(sci+16+2*i+1,other)
+        i=i+1
+    }
+    i=0
+    while i<2*bands {
+        var pick=6
+        if octet(sci+16+i) {
+            pick=2
+            if not pxLayer1(h) {pick=pxMBits(bs,2)}
+        }
+        poke(sci+80+i,pick)
+        i=i+1
+    }
+    var deq=load(load(bs+24)+120)
+    var out=sci+144
+    i=0
+    while i<2*bands {
+        var alloc0=octet(sci+16+i) var scale=0.0 var mask=0
+        if alloc0 {mask=4+((19>>octet(sci+80+i)) & 3)}
+        var m=4
+        while m {
+            if mask & m {
+                var b=pxMBits(bs,6)
+                scale=dmul(load(deq+8*(alloc0*3-6+(b % 3))),i2d((1<<21)>>(b/3)))
+            }
+            store(out,scale) out=out+8
+            m=m>>1
+        }
+        i=i+1
+    }
+    i=stereo0
+    while i<bands {poke(sci+16+2*i+1,0) i=i+1}
+    return 0
+}
+func pxL12Dequantize(gr,bs,sci,group) {
+    var choff=576 var j=0
+    while j<4 {
+        var dst=gr+8*group*j
+        var i=0
+        while i<2*load(sci) {
+            var ba=octet(sci+16+i)
+            if ba!=0 {
+                var k=0
+                if ba<17 {
+                    var half=(1<<(ba-1))-1
+                    while k<group {store(dst+8*k,i2d(pxMBits(bs,ba)-half)) k=k+1}
+                } else {
+                    var mod0=(2<<(ba-17))+1
+                    var code=pxMBits(bs,mod0+2-(mod0>>3))
+                    while k<group {
+                        store(dst+8*k,i2d((code % mod0)-(mod0>>1)))
+                        code=code/mod0 k=k+1
+                    }
+                }
+            }
+            dst=dst+8*choff
+            choff=18-choff
+            i=i+1
+        }
+        j=j+1
+    }
+    return group*4
+}
+func pxL12Scale(sci,scf,dst) {
+    var total=load(sci) var stereo0=load(sci+8)
+    C_memcpy(dst+8*(576+stereo0*18),dst+8*stereo0*18,(total-stereo0)*18*8)
+    var i=0
+    while i<total {
+        var k=0
+        while k<12 {
+            store(dst+8*k,dmul(load(dst+8*k),load(scf)))
+            store(dst+8*(k+576),dmul(load(dst+8*(k+576)),load(scf+24)))
+            k=k+1
+        }
+        i=i+1 dst=dst+144 scf=scf+48
+    }
+    return 0
+}
+
+// Layer III
+// One granule record (16 words): 0 band table, 8 part length, 16 big values,
+// 24 scale compress, 32 global gain, 40 block type, 48 mixed, 56 long bands,
+// 64 short bands, 72 table selects (packed), 80 region counts (packed),
+// 88 subblock gains (packed), 96 preflag, 104 scale shift, 112 count1 table, 120 scfsi
+func pxSideInfo(bs,gr,h) {
+    var T=load(bs+24)
+    var mono=pxMono(h)
+    var grs=2
+    if mono {grs=1}
+    var sri=((octet(h+2)>>2) & 3)+(((octet(h+1)>>3) & 1)+((octet(h+1)>>4) & 1))*3
+    if sri!=0 {sri=sri-1}
+    var begin=0 var scfsi=0 var total=0
+    if pxMpeg1(h) {
+        grs=grs*2
+        begin=pxMBits(bs,9)
+        scfsi=pxMBits(bs,7+grs)
+    } else {begin=pxMBits(bs,8+grs)>>grs}
+    while grs>0 {
+        if mono {scfsi=scfsi<<4}
+        var part=pxMBits(bs,12)
+        store(gr+8,part)
+        total=total+part
+        store(gr+16,pxMBits(bs,9))
+        if load(gr+16)>288 {return -1}
+        store(gr+32,pxMBits(bs,8))
+        var cbits=9
+        if pxMpeg1(h) {cbits=4}
+        store(gr+24,pxMBits(bs,cbits))
+        store(gr,load(T+96)+8*23*sri)
+        store(gr+56,22) store(gr+64,0)
+        var tables=0 var regions=0
+        if pxMBits(bs,1) {
+            var kind0=pxMBits(bs,2)
+            if not kind0 {return -1}
+            store(gr+40,kind0)
+            store(gr+48,pxMBits(bs,1))
+            var r0=7
+            if kind0==2 {
+                scfsi=scfsi & 3855
+                if not load(gr+48) {
+                    r0=8
+                    store(gr,load(T+104)+8*40*sri)
+                    store(gr+56,0) store(gr+64,39)
+                } else {
+                    store(gr,load(T+112)+8*40*sri)
+                    var long0=6
+                    if pxMpeg1(h) {long0=8}
+                    store(gr+56,long0) store(gr+64,30)
+                }
+            }
+            regions=r0 | (255<<8)
+            tables=pxMBits(bs,10)<<5
+            var g0=pxMBits(bs,3) var g1=pxMBits(bs,3) var g2=pxMBits(bs,3)
+            store(gr+88,g0 | (g1<<8) | (g2<<16))
+        } else {
+            store(gr+40,0) store(gr+48,0)
+            tables=pxMBits(bs,15)
+            var c0=pxMBits(bs,4) var c1=pxMBits(bs,3)
+            regions=c0 | (c1<<8) | (255<<16)
+            store(gr+88,0)
+        }
+        store(gr+72,tables)
+        store(gr+80,regions)
+        var pre=0
+        if pxMpeg1(h) {pre=pxMBits(bs,1)} else {pre=load(gr+24)>=500}
+        store(gr+96,pre)
+        store(gr+104,pxMBits(bs,1))
+        store(gr+112,pxMBits(bs,1))
+        store(gr+120,(scfsi>>12) & 15)
+        scfsi=scfsi<<4
+        gr=gr+128
+        grs=grs-1
+    }
+    if total+load(bs+8)>load(bs+16)+begin*8 {return -1}
+    return begin
+}
+// y times 2 to the power -q/4.
+func pxLdexp(T,y,q) {
+    var frac=load(T+136)
+    while 1 {
+        var e=q
+        if e>120 {e=120}
+        y=dmul(y,dmul(load(frac+8*(e & 3)),i2d((1<<30)>>(e>>2))))
+        q=q-e
+        if q<=0 {break}
+    }
+    return y
+}
+// z: 0 scale values[40], 40 intensity positions[39], 80 partition counts, 84 sizes[4]
+func pxReadScales(z,counts,bs,scfsi) {
+    var scf=z var pos=z+40
+    var i=0
+    while i<4 and octet(counts+i)!=0 {
+        var n=octet(counts+i)
+        if scfsi & 8 {C_memcpy(scf,pos,n)}
+        else {
+            var bits=octet(z+84+i)
+            if not bits {C_memset(scf,0,n) C_memset(pos,0,n)}
+            else {
+                var top=-1
+                if scfsi<0 {top=(1<<bits)-1}
+                var k=0
+                while k<n {
+                    var s=pxMBits(bs,bits)
+                    var kept=s
+                    if s==top {kept=255}
+                    poke(pos+k,kept)
+                    poke(scf+k,s)
+                    k=k+1
+                }
+            }
+        }
+        pos=pos+n scf=scf+n
+        i=i+1 scfsi=scfsi*2
+    }
+    poke(scf,0) poke(scf+1,0) poke(scf+2,0)
+    return 0
+}
+func pxScaleFactors(h,pos,bs,gr,scf,ch) {
+    var T=load(bs+24)
+    var z=C_calloc(96,1)
+    C_memcpy(z+40,pos,39)
+    var rows="0605050506050505060507030b0a00000707070006060603080805000809060c0609090906090c060f120000060f0c00060c0906061209000909060c0909090909090c06121200000c0c0c000c0909060f0c0900"
+    var row=0
+    if load(gr+64) {row=1}
+    if not load(gr+56) {row=row+1}
+    var at=row*28
+    var shift=load(gr+104)+1
+    var scfsi=load(gr+120)
+    var i=0
+    if pxMpeg1(h) {
+        var part=pxHexByte("000102030c050607090a0b0d0e0f1213",load(gr+24))
+        poke(z+84,part>>2) poke(z+85,part>>2)
+        poke(z+86,part & 3) poke(z+87,part & 3)
+    } else {
+        var mods="050504040505040104030101050606010404040104030101"
+        var ist=0
+        if (octet(h+3) & 16)!=0 and ch!=0 {ist=1}
+        var sfc=load(gr+24)>>ist
+        var k=ist*12
+        while sfc>=0 {
+            var product=1
+            i=3
+            while i>=0 {
+                var m=pxHexByte(mods,k+i)
+                poke(z+84+i,(sfc/product) % m)
+                product=product*m
+                i=i-1
+            }
+            sfc=sfc-product
+            k=k+4
+        }
+        at=at+k
+        scfsi=-16
+    }
+    var counts=C_calloc(5,1)
+    i=0
+    while i<4 and at+i<84 {poke(counts+i,pxHexByte(rows,at+i)) i=i+1}
+    pxReadScales(z,counts,bs,scfsi)
+    C_free(counts)
+    var long0=load(gr+56) var short0=load(gr+64)
+    if short0 {
+        var sh=3-shift
+        var gains=load(gr+88)
+        i=0
+        while i<short0 {
+            var k2=0
+            while k2<3 {
+                var q=z+long0+i+k2
+                poke(q,octet(q)+(((gains>>(8*k2)) & 255)<<sh))
+                k2=k2+1
+            }
+            i=i+3
+        }
+    } elif load(gr+96) {
+        var boost="01010101020203030302"
+        i=0
+        while i<10 {poke(z+11+i,octet(z+11+i)+pxHexByte(boost,i)) i=i+1}
+    }
+    var exp0=load(gr+32)-214
+    if pxMsStereo(h) {exp0=exp0-2}
+    var gain=pxLdexp(T,2048.0,44-exp0)
+    i=0
+    while i<long0+short0 {
+        store(scf+8*i,pxLdexp(T,gain,octet(z+i)<<shift))
+        i=i+1
+    }
+    C_memcpy(pos,z+40,39)
+    C_free(z)
+    return 0
+}
+func pxPow43(T,x) {
+    var table=load(T+40)
+    if x<129 {return load(table+8*(16+x))}
+    var mult=256.0
+    if x<1024 {mult=16.0 x=x<<3}
+    var sign=(2*x) & 64
+    var frac=ddiv(i2d((x & 63)-sign),i2d((x & (0-64))+sign))
+    var poly=dadd(1.0,dmul(frac,dadd(ddiv(4.0,3.0),dmul(frac,ddiv(2.0,9.0)))))
+    return dmul(dmul(load(table+8*(16+((x+sign)>>6))),poly),mult)
+}
+func pxHuffman(dst,bs,gr,scf,limit) {
+    var T=load(bs+24)
+    var tabs=load(T) var linbits0=load(T+32) var offsets=load(T+24) var pow=load(T+40)
+    var data=load(bs) var end=load(bs+16)/8
+    var big=load(gr+16) var sfb=load(gr)
+    var tables=load(gr+72) var regions=load(gr+80)
+    var cache=0 var i=0
+    var next=load(bs+8)/8
+    var sh=(load(bs+8) & 7)-8
+    while i<4 {
+        var c=0
+        if next+i<end {c=octet(data+next+i)}
+        cache=(cache<<8) | c
+        i=i+1
+    }
+    cache=(cache<<(load(bs+8) & 7)) & 4294967295
+    next=next+4
+    var one=0.0 var region=0
+    while big>0 and next*8-24+sh<=limit {
+        var shift0=(2-region)*5
+        var num=0
+        if shift0>=0 {num=(tables>>shift0) & 31}
+        var bands=(regions>>(8*region)) & 255
+        region=region+1
+        var book=tabs+8*load(offsets+8*num)
+        var lin=load(linbits0+8*num)
+        while 1 {
+            var np=load(sfb)/2 sfb=sfb+8
+            var pairs=np
+            if big<np {pairs=big}
+            one=load(scf) scf=scf+8
+            while pairs>0 {
+                var w=5
+                var leaf=load(book+8*(cache>>27))
+                if next*8-24+sh>limit {break}
+                while leaf<0 {
+                    cache=(cache<<w) & 4294967295 sh=sh+w
+                    w=leaf & 7
+                    leaf=load(book+8*((cache>>(32-w))-(leaf>>3)))
+                }
+                cache=(cache<<(leaf>>8)) & 4294967295 sh=sh+(leaf>>8)
+                var j=0
+                while j<2 {
+                    var lsb=leaf & 15
+                    if lin!=0 and lsb==15 {
+                        lsb=lsb+(cache>>(32-lin))
+                        cache=(cache<<lin) & 4294967295 sh=sh+lin
+                        while sh>=0 and next<end {
+                            cache=cache | ((octet(data+next)<<sh) & 4294967295)
+                            next=next+1 sh=sh-8
+                        }
+                        var v=dmul(one,pxPow43(T,lsb))
+                        if cache>>31 {v=dsub(0.0,v)}
+                        store(dst,v)
+                    } else {
+                        store(dst,dmul(load(pow+8*(16+lsb-16*(cache>>31))),one))
+                    }
+                    if lsb {cache=(cache<<1) & 4294967295 sh=sh+1}
+                    j=j+1 dst=dst+8 leaf=leaf>>4
+                }
+                while sh>=0 and next<end {
+                    cache=cache | ((octet(data+next)<<sh) & 4294967295)
+                    next=next+1 sh=sh-8
+                }
+                pairs=pairs-1
+            }
+            big=big-np
+            if big<=0 {break}
+            bands=bands-1
+            if bands<0 {break}
+        }
+    }
+    var book1=load(T+8)
+    if load(gr+112) {book1=load(T+16)}
+    var np1=1-big
+    while 1 {
+        var leaf1=load(book1+8*(cache>>28))
+        if (leaf1 & 8)==0 {
+            leaf1=load(book1+8*((leaf1>>3)+(((cache<<4) & 4294967295)>>(32-(leaf1 & 3)))))
+        }
+        cache=(cache<<(leaf1 & 7)) & 4294967295 sh=sh+(leaf1 & 7)
+        if next*8-24+sh>limit {break}
+        var half=0 var stop=0
+        while half<2 and not stop {
+            np1=np1-1
+            if np1==0 {
+                np1=load(sfb)/2 sfb=sfb+8
+                if not np1 {stop=1}
+                else {one=load(scf) scf=scf+8}
+            }
+            var k=half*2
+            while not stop and k<half*2+2 {
+                if leaf1 & (128>>k) {
+                    var v2=one
+                    if cache>>31 {v2=dsub(0.0,one)}
+                    store(dst+8*k,v2)
+                    cache=(cache<<1) & 4294967295 sh=sh+1
+                }
+                k=k+1
+            }
+            half=half+1
+        }
+        if stop {break}
+        while sh>=0 and next<end {
+            cache=cache | ((octet(data+next)<<sh) & 4294967295)
+            next=next+1 sh=sh-8
+        }
+        dst=dst+32
+    }
+    store(bs+8,limit)
+    return 0
+}
+func pxMidSide(left,n) {
+    var i=0
+    while i<n {
+        var a=load(left+8*i) var b=load(left+8*(i+576))
+        store(left+8*i,dadd(a,b))
+        store(left+8*(i+576),dsub(a,b))
+        i=i+1
+    }
+    return 0
+}
+func pxIntensity(T,left,pos,gr,h) {
+    var sfb=load(gr)
+    var bands=load(gr+56)+load(gr+64)
+    var blocks=1
+    if load(gr+64) {blocks=3}
+    var max0=C_calloc(3,8)
+    store(max0,-1) store(max0+8,-1) store(max0+16,-1)
+    var right=left+8*576
+    var i=0
+    while i<bands {
+        var k=0
+        while k<load(sfb+8*i) {
+            if not deq(load(right+8*k),0.0) or not deq(load(right+8*(k+1)),0.0) {
+                store(max0+8*(i % 3),i)
+                break
+            }
+            k=k+2
+        }
+        right=right+8*load(sfb+8*i)
+        i=i+1
+    }
+    if load(gr+56) {
+        var best=load(max0)
+        if load(max0+8)>best {best=load(max0+8)}
+        if load(max0+16)>best {best=load(max0+16)}
+        store(max0,best) store(max0+8,best) store(max0+16,best)
+    }
+    i=0
+    while i<blocks {
+        var base=0
+        if pxMpeg1(h) {base=3}
+        var top=bands-blocks+i
+        var prev=top-blocks
+        var value=base
+        if load(max0+8*i)<prev {value=octet(pos+prev)}
+        poke(pos+top,value)
+        i=i+1
+    }
+    var limit=64
+    if pxMpeg1(h) {limit=7}
+    var pan=load(T+128)
+    var sh=load(gr+128+24) & 1
+    i=0
+    while load(sfb+8*i)!=0 {
+        var n=load(sfb+8*i)
+        var ip=octet(pos+i)
+        if i>load(max0+8*(i % 3)) and ip<limit {
+            var s=1.0
+            if octet(h+3) & 32 {s=1.41421356}
+            var kl=1.0 var kr=1.0
+            if pxMpeg1(h) {
+                kl=load(pan+16*ip) kr=load(pan+16*ip+8)
+            } else {
+                kr=pxLdexp(T,1.0,((ip+1)>>1)<<sh)
+                if ip & 1 {kl=kr kr=1.0}
+            }
+            kl=dmul(kl,s) kr=dmul(kr,s)
+            var k3=0
+            while k3<n {
+                store(left+8*(k3+576),dmul(load(left+8*k3),kr))
+                store(left+8*k3,dmul(load(left+8*k3),kl))
+                k3=k3+1
+            }
+        } elif octet(h+3) & 32 {pxMidSide(left,n)}
+        left=left+8*n
+        i=i+1
+    }
+    C_free(max0)
+    return 0
+}
+func pxReorder(gr,scratch,sfb) {
+    var src=gr var dst=scratch
+    while load(sfb)!=0 {
+        var n=load(sfb) var i=0
+        while i<n {
+            store(dst,load(src))
+            store(dst+8,load(src+8*n))
+            store(dst+16,load(src+16*n))
+            dst=dst+24 src=src+8
+            i=i+1
+        }
+        sfb=sfb+24 src=src+16*n
+    }
+    C_memcpy(gr,scratch,dst-scratch)
+    return 0
+}
+func pxAntialias(T,gr,bands) {
+    var aa=load(T+88)
+    while bands>0 {
+        var i=0
+        while i<8 {
+            var u=load(gr+8*(18+i)) var d=load(gr+8*(17-i))
+            var cs=load(aa+8*i) var ca=load(aa+8*(8+i))
+            store(gr+8*(18+i),dsub(dmul(u,cs),dmul(d,ca)))
+            store(gr+8*(17-i),dadd(dmul(u,ca),dmul(d,cs)))
+            i=i+1
+        }
+        bands=bands-1 gr=gr+144
+    }
+    return 0
+}
+func pxDct9(y) {
+    var s0=load(y) var s2=load(y+16) var s4=load(y+32) var s6=load(y+48) var s8=load(y+64)
+    var t0=dadd(s0,dmul(s6,0.5))
+    s0=dsub(s0,s6)
+    var t4=dmul(dadd(s4,s2),0.93969262)
+    var t2=dmul(dadd(s8,s2),0.76604444)
+    s6=dmul(dsub(s4,s8),0.17364818)
+    s4=dadd(s4,dsub(s8,s2))
+    s2=dsub(s0,dmul(s4,0.5))
+    store(y+32,dadd(s4,s0))
+    s8=dadd(dsub(t0,t2),s6)
+    s0=dadd(dsub(t0,t4),t2)
+    s4=dsub(dadd(t0,t4),s6)
+    var s1=load(y+8) var s3=load(y+24) var s5=load(y+40) var s7=load(y+56)
+    s3=dmul(s3,0.86602540)
+    t0=dmul(dadd(s5,s1),0.98480775)
+    t4=dmul(dsub(s5,s7),0.34202014)
+    t2=dmul(dadd(s1,s7),0.64278761)
+    s1=dmul(dsub(dsub(s1,s5),s7),0.86602540)
+    s5=dsub(dsub(t0,s3),t2)
+    s7=dsub(dsub(t4,s3),t0)
+    s3=dsub(dadd(t4,s3),t2)
+    store(y,dsub(s4,s7))
+    store(y+8,dadd(s2,s1))
+    store(y+16,dsub(s0,s3))
+    store(y+24,dadd(s8,s5))
+    store(y+40,dsub(s8,s5))
+    store(y+48,dadd(s0,s3))
+    store(y+56,dsub(s2,s1))
+    store(y+64,dadd(s4,s7))
+    return 0
+}
+func pxImdct36(T,gr,overlap,window,bands) {
+    var tw=load(T+64)
+    var co=C_calloc(18,8)
+    var si=co+72
+    var j=0
+    while j<bands {
+        store(co,dsub(0.0,load(gr)))
+        store(si,load(gr+136))
+        var i=0
+        while i<4 {
+            var a=load(gr+8*(4*i+1)) var b=load(gr+8*(4*i+2))
+            var c=load(gr+8*(4*i+3)) var d=load(gr+8*(4*i+4))
+            store(si+8*(8-2*i),dsub(a,b))
+            store(co+8*(1+2*i),dadd(a,b))
+            store(si+8*(7-2*i),dsub(d,c))
+            store(co+8*(2+2*i),dsub(0.0,dadd(c,d)))
+            i=i+1
+        }
+        pxDct9(co)
+        pxDct9(si)
+        i=1
+        while i<9 {store(si+8*i,dsub(0.0,load(si+8*i))) i=i+2}
+        i=0
+        while i<9 {
+            var ovl=load(overlap+8*i)
+            var sum=dadd(dmul(load(co+8*i),load(tw+8*(9+i))),dmul(load(si+8*i),load(tw+8*i)))
+            store(overlap+8*i,dsub(dmul(load(co+8*i),load(tw+8*i)),dmul(load(si+8*i),load(tw+8*(9+i)))))
+            store(gr+8*i,dsub(dmul(ovl,load(window+8*i)),dmul(sum,load(window+8*(9+i)))))
+            store(gr+8*(17-i),dadd(dmul(ovl,load(window+8*(9+i))),dmul(sum,load(window+8*i))))
+            i=i+1
+        }
+        j=j+1 gr=gr+144 overlap=overlap+72
+    }
+    C_free(co)
+    return 0
+}
+func pxIdct3(x0,x1,x2,dst) {
+    var m1=dmul(x1,0.86602540)
+    var a1=dsub(x0,dmul(x2,0.5))
+    store(dst+8,dadd(x0,x2))
+    store(dst,dadd(a1,m1))
+    store(dst+16,dsub(a1,m1))
+    return 0
+}
+func pxImdct12(T,x,dst,overlap) {
+    var tw=load(T+80)
+    var co=C_calloc(6,8) var si=co+24
+    pxIdct3(dsub(0.0,load(x)),dadd(load(x+48),load(x+24)),dadd(load(x+96),load(x+72)),co)
+    pxIdct3(load(x+120),dsub(load(x+96),load(x+72)),dsub(load(x+48),load(x+24)),si)
+    store(si+8,dsub(0.0,load(si+8)))
+    var i=0
+    while i<3 {
+        var ovl=load(overlap+8*i)
+        var sum=dadd(dmul(load(co+8*i),load(tw+8*(3+i))),dmul(load(si+8*i),load(tw+8*i)))
+        store(overlap+8*i,dsub(dmul(load(co+8*i),load(tw+8*i)),dmul(load(si+8*i),load(tw+8*(3+i)))))
+        store(dst+8*i,dsub(dmul(ovl,load(tw+8*(2-i))),dmul(sum,load(tw+8*(5-i)))))
+        store(dst+8*(5-i),dadd(dmul(ovl,load(tw+8*(5-i))),dmul(sum,load(tw+8*(2-i)))))
+        i=i+1
+    }
+    C_free(co)
+    return 0
+}
+func pxImdctShort(T,gr,overlap,bands) {
+    var tmp=C_calloc(18,8)
+    while bands>0 {
+        C_memcpy(tmp,gr,144)
+        C_memcpy(gr,overlap,48)
+        pxImdct12(T,tmp,gr+48,overlap+48)
+        pxImdct12(T,tmp+8,gr+96,overlap+48)
+        pxImdct12(T,tmp+16,overlap,overlap+48)
+        bands=bands-1 overlap=overlap+72 gr=gr+144
+    }
+    C_free(tmp)
+    return 0
+}
+func pxImdct(T,gr,overlap,block,long0) {
+    var windows=load(T+72)
+    if long0 {
+        pxImdct36(T,gr,overlap,windows,long0)
+        gr=gr+144*long0
+        overlap=overlap+72*long0
+    }
+    if block==2 {pxImdctShort(T,gr,overlap,32-long0)}
+    else {
+        var w=windows
+        if block==3 {w=windows+144}
+        pxImdct36(T,gr,overlap,w,32-long0)
+    }
+    return 0
+}
+
+// Synthesis filter
+func pxDct2(T,gr,n) {
+    var sec=load(T+56)
+    var t=C_calloc(32,8)
+    var k=0
+    while k<n {
+        var y=gr+8*k
+        var i=0
+        while i<8 {
+            var x=t+8*i
+            var x0=load(y+144*i) var x1=load(y+144*(15-i))
+            var x2=load(y+144*(16+i)) var x3=load(y+144*(31-i))
+            var t0=dadd(x0,x3) var t1=dadd(x1,x2)
+            var t2=dmul(dsub(x1,x2),load(sec+24*i))
+            var t3=dmul(dsub(x0,x3),load(sec+24*i+8))
+            var c=load(sec+24*i+16)
+            store(x,dadd(t0,t1))
+            store(x+64,dmul(dsub(t0,t1),c))
+            store(x+128,dadd(t3,t2))
+            store(x+192,dmul(dsub(t3,t2),c))
+            i=i+1
+        }
+        i=0
+        while i<4 {pxDct8(t+64*i) i=i+1}
+        i=0
+        while i<7 {
+            store(y,load(t+8*i))
+            store(y+144,dadd(dadd(load(t+128+8*i),load(t+192+8*i)),load(t+200+8*i)))
+            store(y+288,dadd(load(t+64+8*i),load(t+72+8*i)))
+            store(y+432,dadd(dadd(load(t+136+8*i),load(t+192+8*i)),load(t+200+8*i)))
+            i=i+1 y=y+576
+        }
+        store(y,load(t+56))
+        store(y+144,dadd(load(t+184),load(t+248)))
+        store(y+288,load(t+120))
+        store(y+432,load(t+248))
+        k=k+1
+    }
+    C_free(t)
+    return 0
+}
+func pxDct8(x) {
+    var x0=load(x) var x1=load(x+8) var x2=load(x+16) var x3=load(x+24)
+    var x4=load(x+32) var x5=load(x+40) var x6=load(x+48) var x7=load(x+56)
+    var xt=dsub(x0,x7) x0=dadd(x0,x7)
+    x7=dsub(x1,x6) x1=dadd(x1,x6)
+    x6=dsub(x2,x5) x2=dadd(x2,x5)
+    x5=dsub(x3,x4) x3=dadd(x3,x4)
+    x4=dsub(x0,x3) x0=dadd(x0,x3)
+    x3=dsub(x1,x2) x1=dadd(x1,x2)
+    store(x,dadd(x0,x1))
+    store(x+32,dmul(dsub(x0,x1),0.70710677))
+    x5=dadd(x5,x6)
+    x6=dmul(dadd(x6,x7),0.70710677)
+    x7=dadd(x7,xt)
+    x3=dmul(dadd(x3,x4),0.70710677)
+    x5=dsub(x5,dmul(x7,0.198912367))
+    x7=dadd(x7,dmul(x5,0.382683432))
+    x5=dsub(x5,dmul(x7,0.198912367))
+    x0=dsub(xt,x6) xt=dadd(xt,x6)
+    store(x+8,dmul(dadd(xt,x7),0.50979561))
+    store(x+16,dmul(dadd(x4,x3),0.54119611))
+    store(x+24,dmul(dsub(x0,x5),0.60134488))
+    store(x+40,dmul(dadd(x0,x5),0.89997619))
+    store(x+48,dmul(dsub(x4,x3),1.30656302))
+    store(x+56,dmul(dsub(xt,x7),2.56291556))
+    return 0
+}
+func pxPcm(out,v) {
+    var s=0
+    if not dlt(v,32766.5) {s=32767}
+    elif not dlt(dsub(0.0,32767.5),v) {s=-32768}
+    else {
+        s=d2i(dadd(v,0.5))
+        if s<0 {s=s-1}
+    }
+    poke(out,s) poke(out+1,s>>8)
+    return 0
+}
+func pxPair(pcm,step,z) {
+    var a=dmul(dsub(load(z+7168),load(z)),29.0)
+    a=dadd(a,dmul(dadd(load(z+512),load(z+6656)),213.0))
+    a=dadd(a,dmul(dsub(load(z+6144),load(z+1024)),459.0))
+    a=dadd(a,dmul(dadd(load(z+1536),load(z+5632)),2037.0))
+    a=dadd(a,dmul(dsub(load(z+5120),load(z+2048)),5153.0))
+    a=dadd(a,dmul(dadd(load(z+2560),load(z+4608)),6574.0))
+    a=dadd(a,dmul(dsub(load(z+4096),load(z+3072)),37489.0))
+    a=dadd(a,dmul(load(z+3584),75038.0))
+    pxPcm(pcm,a)
+    z=z+16
+    a=dmul(load(z+7168),104.0)
+    a=dadd(a,dmul(load(z+6144),1567.0))
+    a=dadd(a,dmul(load(z+5120),9727.0))
+    a=dadd(a,dmul(load(z+4096),64019.0))
+    a=dadd(a,dmul(load(z+3072),dsub(0.0,9975.0)))
+    a=dadd(a,dmul(load(z+2048),dsub(0.0,45.0)))
+    a=dadd(a,dmul(load(z+1024),146.0))
+    a=dadd(a,dmul(load(z),dsub(0.0,5.0)))
+    pxPcm(pcm+16*step,a)
+    return 0
+}
+// q: 0 left subbands, 8 right subbands, 16 output, 24 channels, 32 history, 40 tables
+func pxSynth(q) {
+    var xl=load(q) var xr=load(q+8) var dl=load(q+16) var nch=load(q+24) var lins=load(q+32)
+    var dr=dl+2*(nch-1)
+    var win=load(load(q+40)+48)
+    var zlin=lins+7680
+    var step=2*nch
+    store(zlin+480,load(xl+2304)) store(zlin+488,load(xr+2304))
+    store(zlin+496,load(xl)) store(zlin+504,load(xr))
+    store(zlin+992,load(xl+2312)) store(zlin+1000,load(xr+2312))
+    store(zlin+1008,load(xl+8)) store(zlin+1016,load(xr+8))
+    pxPair(dr,step,lins+488)
+    pxPair(dr+32*step,step,lins+1000)
+    pxPair(dl,step,lins+480)
+    pxPair(dl+32*step,step,lins+992)
+    var ab=C_calloc(8,8) var b=ab+32
+    var i=14
+    while i>=0 {
+        store(zlin+32*i,load(xl+144*(31-i))) store(zlin+32*i+8,load(xr+144*(31-i)))
+        store(zlin+32*i+16,load(xl+144*(31-i)+8)) store(zlin+32*i+24,load(xr+144*(31-i)+8))
+        store(zlin+32*(i+16),load(xl+144*(1+i)+8)) store(zlin+32*(i+16)+8,load(xr+144*(1+i)+8))
+        store(zlin+32*(i-16)+16,load(xl+144*(1+i))) store(zlin+32*(i-16)+24,load(xr+144*(1+i)))
+        var k=0
+        while k<8 {
+            var w0=i2d(load(win)) var w1=i2d(load(win+8)) win=win+16
+            var vz=zlin+32*i-512*k
+            var vy=zlin+32*i-512*(15-k)
+            var j=0
+            while j<4 {
+                var z=load(vz+8*j) var y=load(vy+8*j)
+                var sum=dadd(dmul(z,w1),dmul(y,w0))
+                var diff=dsub(dmul(z,w0),dmul(y,w1))
+                if (k & 1)==1 {diff=dsub(dmul(y,w1),dmul(z,w0))}
+                if k==0 {store(b+8*j,sum) store(ab+8*j,diff)}
+                else {
+                    store(b+8*j,dadd(load(b+8*j),sum))
+                    store(ab+8*j,dadd(load(ab+8*j),diff))
+                }
+                j=j+1
+            }
+            k=k+1
+        }
+        pxPcm(dr+(15-i)*step,load(ab+8))
+        pxPcm(dr+(17+i)*step,load(b+8))
+        pxPcm(dl+(15-i)*step,load(ab))
+        pxPcm(dl+(17+i)*step,load(b))
+        pxPcm(dr+(47-i)*step,load(ab+24))
+        pxPcm(dr+(49+i)*step,load(b+24))
+        pxPcm(dl+(47-i)*step,load(ab+16))
+        pxPcm(dl+(49+i)*step,load(b+16))
+        i=i-1
+    }
+    C_free(ab)
+    return 0
+}
+// Turns nbands subband samples of each channel into pcm.
+func pxSynthGranule(m,bands,nch,pcm) {
+    var T=load(m) var qmf=load(m+40) var gr=load(m+56) var lins=load(m+80)
+    var i=0
+    while i<nch {pxDct2(T,gr+8*576*i,bands) i=i+1}
+    C_memcpy(lins,qmf,7680)
+    C_memset(lins+7680,0,512*bands)
+    var q=C_calloc(6,8)
+    store(q+24,nch) store(q+40,T)
+    i=0
+    while i<bands {
+        store(q,gr+8*i)
+        store(q+8,gr+8*i+8*576*(nch-1))
+        store(q+16,pcm+64*nch*i)
+        store(q+32,lins+512*i)
+        pxSynth(q)
+        i=i+2
+    }
+    C_free(q)
+    if nch==1 {
+        i=0
+        while i<960 {store(qmf+8*i,load(lins+512*bands+8*i)) i=i+2}
+    } else {C_memcpy(qmf,lins+512*bands,7680)}
+    return 0
+}
+
+// Frame decoding
+// m: 0 tables, 8 reservoir length, 16 free-format length, 24 last header,
+// 32 overlap[2][288], 40 filter history[960], 48 reservoir bytes, 56 spectrum[1152],
+// 64 granules[4], 72 scale factors[40], 80 synthesis workspace[2112],
+// 88 intensity positions[2][39], 96 main data, 104 reader, 112 band info, 120 scratch
+func pxMp3Open(T) {
+    var m=C_calloc(16,8)
+    store(m,T)
+    store(m+24,C_calloc(4,1))
+    store(m+32,C_calloc(576,8))
+    store(m+40,C_calloc(960,8))
+    store(m+48,C_calloc(512,1))
+    store(m+56,C_calloc(1152,8))
+    store(m+64,C_calloc(64,8))
+    store(m+72,C_calloc(40,8))
+    store(m+80,C_calloc(2112,8))
+    store(m+88,C_calloc(78,1))
+    store(m+96,C_calloc(2304+511+16,1))
+    store(m+104,C_calloc(4,8))
+    store(m+112,C_calloc(344,8))
+    store(m+120,C_calloc(1152,8))
+    return m
+}
+func pxMp3Close(m) {
+    var i=3
+    while i<16 {C_free(load(m+8*i)) i=i+1}
+    C_free(m)
+    return 0
+}
+func pxMp3Reset(m) {
+    store(m+8,0) store(m+16,0)
+    C_memset(load(m+24),0,4)
+    C_memset(load(m+32),0,4608)
+    C_memset(load(m+40),0,7680)
+    return 0
+}
+func pxLayer3Granules(m,h,first,nch,pcm) {
+    var T=load(m) var bs=load(m+104) var gr=load(m+56) var overlap=load(m+32)
+    var scf=load(m+72) var pos=load(m+88)
+    var info=load(m+64)+128*first*nch
+    C_memset(gr,0,9216)
+    var ch=0
+    while ch<nch {
+        var limit=load(bs+8)+load(info+128*ch+8)
+        pxScaleFactors(h,pos+39*ch,bs,info+128*ch,scf,ch)
+        pxHuffman(gr+4608*ch,bs,info+128*ch,scf,limit)
+        ch=ch+1
+    }
+    if octet(h+3) & 16 {
+        // Intensity coding only applies to joint stereo frames.
+        if ((octet(h+3)>>6) & 3)==1 {pxIntensity(T,gr,pos+39,info,h)}
+    } elif pxMsStereo(h) {pxMidSide(gr,576)}
+    ch=0
+    while ch<nch {
+        var g=info+128*ch
+        var alias=31
+        var long0=0
+        if load(g+48) {long0=2}
+        var sri=((octet(h+2)>>2) & 3)+(((octet(h+1)>>3) & 1)+((octet(h+1)>>4) & 1))*3
+        if sri==2 {long0=long0<<1}
+        if load(g+64) {
+            alias=long0-1
+            pxReorder(gr+4608*ch+144*long0,load(m+120),load(g)+8*load(g+56))
+        }
+        pxAntialias(T,gr+4608*ch,alias)
+        pxImdct(T,gr+4608*ch,overlap+2304*ch,load(g+40),long0)
+        var b=1
+        while b<32 {
+            var i=1
+            while i<18 {
+                var q=gr+4608*ch+144*b+8*i
+                store(q,dsub(0.0,load(q)))
+                i=i+2
+            }
+            b=b+2
+        }
+        ch=ch+1
+    }
+    pxSynthGranule(m,18,nch,pcm)
+    return 0
+}
+// Decodes the frame at h (bytes long) into pcm; returns samples per channel.
+func pxMp3Frame(m,h,bytes,pcm) {
+    var bs=load(m+104)
+    var nch=2
+    if pxMono(h) {nch=1}
+    C_memcpy(load(m+24),h,4)
+    C_memset(load(m+88),0,78)
+    store(bs,h+4) store(bs+8,0) store(bs+16,(bytes-4)*8) store(bs+24,load(m))
+    if (octet(h+1) & 1)==0 {pxMBits(bs,16)}
+    if pxLayer(h)==3 {
+        var begin=pxSideInfo(bs,load(m+64),h)
+        if begin<0 or load(bs+8)>load(bs+16) {pxMp3Reset(m) return 0}
+        // The main data may begin in earlier frames: rebuild it from the reservoir.
+        var have=load(m+8)
+        var frame=(load(bs+16)-load(bs+8))/8
+        var use=have
+        if begin<use {use=begin}
+        var from=have-begin
+        if from<0 {from=0}
+        var main=load(m+96)
+        C_memcpy(main,load(m+48)+from,use)
+        C_memcpy(main+use,load(bs)+load(bs+8)/8,frame)
+        store(bs,main) store(bs+8,0) store(bs+16,(use+frame)*8)
+        var ok=have>=begin
+        if ok {
+            var granules=1
+            if pxMpeg1(h) {granules=2}
+            var g=0
+            while g<granules {
+                pxLayer3Granules(m,h,g,nch,pcm+1152*nch*g)
+                g=g+1
+            }
+        }
+        var at=(load(bs+8)+7)/8
+        var remains=load(bs+16)/8-at
+        if remains>511 {at=at+remains-511 remains=511}
+        if remains>0 {C_memmove(load(m+48),main+at,remains)}
+        if remains<0 {remains=0}
+        store(m+8,remains)
+        if not ok {return 0}
+        return pxFrameSamples(h)
+    }
+    var sci=load(m+112)
+    pxL12Info(h,bs,sci)
+    var gr=load(m+56)
+    C_memset(gr,0,9216)
+    var group=pxLayer(h) | 1
+    var got=0 var part=0 var out=pcm
+    while part<3 {
+        got=got+pxL12Dequantize(gr+8*got,bs,sci,group)
+        if got==12 {
+            got=0
+            pxL12Scale(sci,sci+144+8*part,gr)
+            pxSynthGranule(m,12,nch,out)
+            C_memset(gr,0,9216)
+            out=out+768*nch
+        }
+        if load(bs+8)>load(bs+16) {pxMp3Reset(m) return 0}
+        part=part+1
+    }
+    return pxFrameSamples(h)
+}
+
+// Whole files
+func pxId3Length(p,size) {
+    if size<10 or C_memcmp(p,"ID3",3)!=0 {return 0}
+    var n=((octet(p+6) & 127)<<21) | ((octet(p+7) & 127)<<14) | ((octet(p+8) & 127)<<7) | (octet(p+9) & 127)
+    n=n+10
+    if octet(p+5) & 16 {n=n+10}
+    if n>size {n=size}
+    return n
+}
+// A Xing or Info frame carries no sound. trim: 0 frames to drop at the start, 8 at the end.
+func pxGaplessTag(h,bytes,trim) {
+    var side=32
+    if pxMpeg1(h) {if pxMono(h) {side=17}}
+    else {side=17 if pxMono(h) {side=9}}
+    var at=4+side
+    if at+8>bytes or pxLayer(h)!=3 or (C_memcmp(h+at,"Xing",4)!=0 and C_memcmp(h+at,"Info",4)!=0) {return 0}
+    var flags=octet(h+at+7)
+    var q=at+8
+    if flags & 1 {q=q+4}
+    if flags & 2 {q=q+4}
+    if flags & 4 {q=q+100}
+    if flags & 8 {q=q+4}
+    if q+24<=bytes and octet(h+q)!=0 {
+        var a=octet(h+q+21) var b=octet(h+q+22) var c=octet(h+q+23)
+        var delay=(a<<4) | (b>>4) var padding=((b & 15)<<8) | c
+        store(trim,delay+529)
+        if padding>529 {store(trim+8,padding-529)}
+    }
+    return 1
+}
+func pxMp3(p,size) {
+    var skip=pxId3Length(p,size)
+    p=p+skip size=size-skip
+    if size<8 {return 0}
+    var found=C_calloc(3,8)
+    if not pxFindFrame(p,size,found) or load(found)>65536 {C_free(found) return 0}
+    var at=load(found) var free0=load(found+16)
+    var first=p+at
+    var channels=2
+    if pxMono(first) {channels=1}
+    var rate=pxHz(first)
+    var T=pxMp3Tables()
+    var m=pxMp3Open(T)
+    var trim=C_calloc(2,8)
+    if pxGaplessTag(first,load(found+8),trim) {at=at+load(found+8)}
+    var cap=65536 var used=0
+    var out=C_malloc(cap*channels*2)
+    var pcm=C_calloc(2304*2,2)
+    while at+4<=size {
+        var h=p+at
+        var bytes=0
+        if pxHdrSame(first,h) {bytes=pxFrameBytes(h,free0)+pxPadding(h)}
+        if bytes==0 or at+bytes>size {
+            // Lost sync: search for the next frame of the same stream.
+            at=at+1
+            while at+4<=size and not pxHdrSame(first,p+at) {at=at+1}
+            if at+4>size {break}
+            bytes=pxFrameBytes(p+at,free0)+pxPadding(p+at)
+            if at+bytes>size {break}
+            h=p+at
+        }
+        var nch=2
+        if pxMono(h) {nch=1}
+        var samples=pxFrameSamples(h)
+        C_memset(pcm,0,9216)
+        if not pxMp3Frame(m,h,bytes,pcm) {C_memset(pcm,0,9216)}
+        if used+samples>cap {
+            if cap>=20000000 {break}
+            cap=cap*2+samples
+            out=C_realloc(out,cap*channels*2)
+        }
+        if nch==channels {C_memcpy(out+used*channels*2,pcm,samples*channels*2)}
+        else {
+            var i=0
+            while i<samples {
+                var k=0
+                while k<channels {
+                    C_memcpy(out+(used+i)*channels*2+k*2,pcm+i*nch*2,2)
+                    k=k+1
+                }
+                i=i+1
+            }
+        }
+        used=used+samples
+        at=at+bytes
+    }
+    var start=load(trim) var drop=load(trim+8)
+    if start>used {start=used}
+    var frames=used-start
+    if drop<frames {frames=frames-drop}
+    var sound=pxSound(frames,channels,rate)
+    if sound!=0 {C_memcpy(load(sound),out+start*channels*2,frames*channels*2)}
+    C_free(out) C_free(pcm) C_free(trim) C_free(found)
+    pxMp3Close(m)
+    pxMp3Free(T)
+    return sound
+}
+func pxIsMp3(p,size) {
+    if size<4 {return 0}
+    if C_memcmp(p,"ID3",3)==0 {return 1}
+    return pxHdrValid(p)
+}

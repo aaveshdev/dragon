@@ -1,0 +1,19 @@
+import "json"
+var m = {"z": 1, "a": 2, "m": 3}
+m["b"] = 4
+m["a"] = 20
+showln(m.keys())
+showln(m.values())
+m.remove("z")
+m["z"] = 99
+showln(m.keys())
+for k in m.keys() { show(k + "=" + str(m[k]) + " ") }
+showln("")
+showln(m)
+showln(json.encode(m))
+var d = json.decode("{\"q\": 1, \"b\": {\"y\": 2, \"x\": 3}, \"a\": [1]}")
+showln(d.keys())
+showln(d["b"].keys())
+showln({"a b": 1, "a": 2, "a-": 3})
+showln(json.encode({"b": 1, "a": {"d": 1, "c": 2}}))
+showln({})

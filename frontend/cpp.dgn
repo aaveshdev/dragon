@@ -1,0 +1,487 @@
+// Dragon's own C preprocessor (no host compiler). Handles line splicing, comments, #include, #define (object-like and
+// function-like, # and ##, __VA_ARGS__), #undef, #if/#ifdef/#ifndef/#elif/#else/#endif with full integer expressions,
+// #error, #pragma, #line (ignored). Output is a token list for the C parser (frontend/cparse.dgn).
+// Token: {"t":"id"|"num"|"str"|"chr"|"p"|"nl","v":text,"sp":bool,"ln":line,"f":fname}
+var CPP_MACROS={}
+var CPP_DIRS=[]
+var CPP_BUILTIN={}
+var CPP_DEPTH=0
+var CPP_ONCE={}
+var CPP_PUNCT3=["<<=",">>=","..."]
+var CPP_PUNCT2=["->","++","--","<<",">>","<=",">=","==","!=","&&","||","+=","-=","*=","/=","%=","&=","|=","^=","##"]
+
+func cpp_reset() {CPP_MACROS={} CPP_DIRS=[] CPP_DEPTH=0 CPP_ONCE={}}
+func cpp_isid(ch) {return ch=="_" or (ch>="a" and ch<="z") or (ch>="A" and ch<="Z")}
+func cpp_isdig(ch) {return ch>="0" and ch<="9"}
+func cpp_tok(tkind,text,spaced,line,fname) {return {"t":tkind,"v":text,"sp":spaced,"ln":line,"f":fname}}
+func cpp_err(tk,msg) {
+    if tk==null {raise "C preprocessor: "+msg}
+    raise tk["f"]+":"+str(tk["ln"])+": "+msg
+}
+
+// Lexer
+func cpp_lex(src,fname) {
+    var out=[] var pos=0 var line=1 var n=len(src) var spaced=False
+    while pos<n {
+        var ch=src[pos]
+        if ch=="\\" and pos+1<n and src[pos+1]=="\n" {pos=pos+2 line=line+1 continue}
+        if ch=="\\" and pos+2<n and src[pos+1]=="\r" and src[pos+2]=="\n" {pos=pos+3 line=line+1 continue}
+        if ch=="\n" {out.push(cpp_tok("nl","\n",False,line,fname)) pos=pos+1 line=line+1 spaced=False continue}
+        if ch==" " or ch=="\t" or ch=="\r" or ch=="\f" or ch=="\v" {pos=pos+1 spaced=True continue}
+        if ch=="/" and pos+1<n and src[pos+1]=="/" {
+            while pos<n and src[pos]!="\n" {pos=pos+1}
+            spaced=True continue
+        }
+        if ch=="/" and pos+1<n and src[pos+1]=="*" {
+            pos=pos+2
+            while pos+1<n and not (src[pos]=="*" and src[pos+1]=="/") {if src[pos]=="\n" {line=line+1} pos=pos+1}
+            pos=pos+2 spaced=True continue
+        }
+        var start=pos
+        if cpp_isid(ch) {
+            while pos<n and (cpp_isid(src[pos]) or cpp_isdig(src[pos])) {pos=pos+1}
+            // wide/unicode prefixes are not supported; u8"x" is not handled
+            out.push(cpp_tok("id",src.substring(start,pos),spaced,line,fname)) spaced=False continue
+        }
+        if cpp_isdig(ch) or (ch=="." and pos+1<n and cpp_isdig(src[pos+1])) {
+            pos=pos+1
+            while pos<n {
+                var c2=src[pos]
+                if cpp_isid(c2) or cpp_isdig(c2) or c2=="." {pos=pos+1}
+                elif (c2=="+" or c2=="-") and (src[pos-1]=="e" or src[pos-1]=="E" or src[pos-1]=="p" or src[pos-1]=="P") and not (len(src.substring(start,pos))>1 and src[start]=="0" and (src[start+1]=="x" or src[start+1]=="X") and (src[pos-1]=="e" or src[pos-1]=="E")) {pos=pos+1}
+                else {break}
+            }
+            out.push(cpp_tok("num",src.substring(start,pos),spaced,line,fname)) spaced=False continue
+        }
+        if ch=="\"" or ch=="'" {
+            pos=pos+1
+            while pos<n and src[pos]!=ch {
+                if src[pos]=="\\" {pos=pos+1}
+                if pos<n and src[pos]=="\n" {raise fname+":"+str(line)+": unterminated literal"}
+                pos=pos+1
+            }
+            pos=pos+1
+            out.push(cpp_tok(ch=="\""?"str":"chr",src.substring(start,pos),spaced,line,fname)) spaced=False continue
+        }
+        var found=False
+        if pos+3<=n and CPP_PUNCT3.contains(src.substring(pos,pos+3)) {out.push(cpp_tok("p",src.substring(pos,pos+3),spaced,line,fname)) pos=pos+3 found=True}
+        elif pos+2<=n and CPP_PUNCT2.contains(src.substring(pos,pos+2)) {out.push(cpp_tok("p",src.substring(pos,pos+2),spaced,line,fname)) pos=pos+2 found=True}
+        if found {spaced=False continue}
+        out.push(cpp_tok("p",ch,spaced,line,fname)) pos=pos+1 spaced=False
+    }
+    out.push(cpp_tok("nl","\n",False,line,fname))
+    return out
+}
+
+func cpp_text(toks) {
+    var s=""
+    for tk in toks {if tk["sp"] and len(s)>0 {s=s+" "} s=s+tk["v"]}
+    return s
+}
+
+// Macro expansion
+func cpp_copy(tk) {return {"t":tk["t"],"v":tk["v"],"sp":tk["sp"],"ln":tk["ln"],"f":tk["f"]}}
+
+func cpp_stringify(toks,at) {
+    var s="\""
+    var first=True
+    for tk in toks {
+        if not first and tk["sp"] {s=s+" "}
+        first=False
+        var text=tk["v"]
+        if tk["t"]=="str" or tk["t"]=="chr" {
+            var k=0
+            while k<len(text) {var c3=text[k] if c3=="\"" or c3=="\\" {s=s+"\\"} s=s+c3 k=k+1}
+        } else {s=s+text}
+    }
+    return cpp_tok("str",s+"\"",False,at["ln"],at["f"])
+}
+
+func cpp_paste(left,right) {
+    var toks=cpp_lex(left["v"]+right["v"],left["f"])
+    var made=[]
+    for tk in toks {if tk["t"]!="nl" {made.push(tk)}}
+    if len(made)!=1 {cpp_err(left,"pasting \""+left["v"]+"\" and \""+right["v"]+"\" does not give a valid token")}
+    made[0]["sp"]=left["sp"] made[0]["ln"]=left["ln"]
+    return made[0]
+}
+
+// Collect the arguments of a function-like macro call. `toks[at]` is the "(" token. Returns [args,indexAfterParen].
+func cpp_args(toks,at,name) {
+    var args=[] var cur=[] var depth=1 var idx=at+1
+    while idx<len(toks) {
+        var tk=toks[idx]
+        if tk["t"]=="nl" {idx=idx+1 continue}
+        if tk["t"]=="p" and tk["v"]=="(" {depth=depth+1}
+        elif tk["t"]=="p" and tk["v"]==")" {
+            depth=depth-1
+            if depth==0 {args.push(cur) return [args,idx+1]}
+        }
+        if depth==1 and tk["t"]=="p" and tk["v"]=="," {args.push(cur) cur=[]}
+        else {cur.push(tk)}
+        idx=idx+1
+    }
+    raise "unterminated argument list invoking macro "+name
+}
+
+func cpp_substitute(mac,args,callTok,disabled) {
+    var body=mac["body"] var params=mac["params"] var out=[] var i=0
+    var variadic=mac["variadic"]
+    while i<len(body) {
+        var tk=body[i]
+        // # param
+        if tk["t"]=="p" and tk["v"]=="#" and mac["fn"] and i+1<len(body) and body[i+1]["t"]=="id" and cpp_pindex(params,body[i+1]["v"],variadic)>=0 {
+            var pi=cpp_pindex(params,body[i+1]["v"],variadic)
+            out.push(cpp_stringify(cpp_argtoks(args,pi,params,variadic),callTok)) i=i+2 continue
+        }
+        if tk["t"]=="id" and mac["fn"] and cpp_pindex(params,tk["v"],variadic)>=0 {
+            var pj=cpp_pindex(params,tk["v"],variadic)
+            var prevPaste=len(out)>0 and out[len(out)-1]["t"]=="p" and out[len(out)-1]["v"]=="##" and out[len(out)-1]["paste"]==True
+            var nextPaste=i+1<len(body) and body[i+1]["t"]=="p" and body[i+1]["v"]=="##"
+            var rawtoks=cpp_argtoks(args,pj,params,variadic)
+            var piece=rawtoks
+            if not prevPaste and not nextPaste {piece=cpp_expand(rawtoks,disabled)}
+            var first=True
+            for pt in piece {var cp=cpp_copy(pt) if first {cp["sp"]=tk["sp"]} first=False out.push(cp)}
+            if len(piece)==0 and prevPaste {out.push({"t":"id","v":"","sp":False,"ln":tk["ln"],"f":tk["f"],"empty":True})}
+            i=i+1 continue
+        }
+        if tk["t"]=="p" and tk["v"]=="##" {
+            var mark=cpp_copy(tk) mark["paste"]=True out.push(mark) i=i+1 continue
+        }
+        out.push(cpp_copy(tk)) i=i+1
+    }
+    // resolve ##
+    var done=[] var k=0
+    while k<len(out) {
+        var cur=out[k]
+        if cur["t"]=="p" and cur["v"]=="##" and cur["paste"]==True {
+            if len(done)==0 or k+1>=len(out) {cpp_err(callTok,"'##' cannot appear at either end of a macro expansion")}
+            var left=done.pop() var right=out[k+1]
+            if left["empty"]==True {done.push(right)}
+            elif right["empty"]==True {done.push(left)}
+            else {done.push(cpp_paste(left,right))}
+            k=k+2 continue
+        }
+        if cur["empty"]==True {k=k+1 continue}
+        done.push(cur) k=k+1
+    }
+    return done
+}
+
+func cpp_pindex(params,name,variadic) {
+    var i=0
+    while i<len(params) {if params[i]==name {return i} i=i+1}
+    if variadic and name=="__VA_ARGS__" {return len(params)}
+    return -1
+}
+
+func cpp_argtoks(args,idx,params,variadic) {
+    if variadic and idx==len(params) {
+        // all remaining arguments joined with commas
+        var joined=[] var j=len(params)
+        while j<len(args) {
+            if j>len(params) {joined.push({"t":"p","v":",","sp":False,"ln":0,"f":""})}
+            for tk in args[j] {joined.push(tk)}
+            j=j+1
+        }
+        return joined
+    }
+    if idx<len(args) {return args[idx]}
+    return []
+}
+
+func cpp_builtin_macro(tk) {
+    var name=tk["v"]
+    if name=="__LINE__" {return [cpp_tok("num",str(tk["ln"]),tk["sp"],tk["ln"],tk["f"])]}
+    if name=="__FILE__" {return [cpp_tok("str","\""+tk["f"]+"\"",tk["sp"],tk["ln"],tk["f"])]}
+    return null
+}
+
+func cpp_expand(toks,disabled) {
+    var out=[] var i=0
+    while i<len(toks) {
+        var tk=toks[i]
+        if tk["t"]!="id" {out.push(tk) i=i+1 continue}
+        var name=tk["v"]
+        var bi=null
+        if name=="__LINE__" or name=="__FILE__" {bi=cpp_builtin_macro(tk)}
+        if bi!=null {for b in bi {out.push(b)} i=i+1 continue}
+        var mac=CPP_MACROS[name]
+        if mac==null or disabled.contains(name) or tk["nox"]==True {out.push(tk) i=i+1 continue}
+        if not mac["fn"] {
+            var rep=[] var first=True
+            for b in mac["body"] {var cp=cpp_copy(b) if first {cp["sp"]=tk["sp"]} first=False rep.push(cp)}
+            var more=disabled.slice(0,len(disabled)) more.push(name)
+            var res=cpp_expand(rep,more)
+            for r in res {out.push(r)}
+            i=i+1 continue
+        }
+        // function-like: needs "("
+        var j=i+1
+        while j<len(toks) and toks[j]["t"]=="nl" {j=j+1}
+        if j>=len(toks) or not (toks[j]["t"]=="p" and toks[j]["v"]=="(") {out.push(tk) i=i+1 continue}
+        var got=cpp_args(toks,j,name)
+        var args=got[0]
+        if len(mac["params"])==0 and not mac["variadic"] and len(args)==1 and len(args[0])==0 {args=[]}
+        if len(args)<len(mac["params"]) or (len(args)>len(mac["params"]) and not mac["variadic"]) {
+            if not (mac["variadic"] and len(args)==len(mac["params"])-0) {cpp_err(tk,"macro "+name+" expects "+str(len(mac["params"]))+" arguments, got "+str(len(args)))}
+        }
+        var more2=disabled.slice(0,len(disabled)) more2.push(name)
+        var subtoks=cpp_substitute(mac,args,tk,disabled)
+        if len(subtoks)>0 {subtoks[0]["sp"]=tk["sp"]}
+        var res2=cpp_expand(subtoks,more2)
+        for r2 in res2 {out.push(r2)}
+        i=got[1]
+    }
+    return out
+}
+
+// #if expression
+func cpp_cint(text) {
+    var s=text
+    while len(s)>0 and (s.ends_with("u") or s.ends_with("U") or s.ends_with("l") or s.ends_with("L")) {s=s.substring(0,len(s)-1)}
+    var base=10 var i=0
+    if s.starts_with("0x") or s.starts_with("0X") {base=16 i=2}
+    elif s.starts_with("0b") or s.starts_with("0B") {base=2 i=2}
+    elif len(s)>1 and s.starts_with("0") {base=8 i=1}
+    var v=0
+    if i>=len(s) {raise "bad integer constant "+text}
+    while i<len(s) {
+        var d="0123456789abcdef".index_of(s[i].lower())
+        if d<0 or d>=base {raise "bad integer constant "+text}
+        v=v*base+d i=i+1
+    }
+    return v
+}
+
+func cpp_charval(text) {
+    var body=text.substring(1,len(text)-1)
+    if len(body)==0 {raise "empty character constant"}
+    if body[0]!="\\" {return ord(body[0])}
+    var c=body[1]
+    var simple={"n":10,"t":9,"r":13,"0":0,"a":7,"b":8,"f":12,"v":11,"\\":92,"'":39,"\"":34,"?":63,"e":27}
+    if c=="x" {return cpp_cint("0x"+body.substring(2,len(body)))&255}
+    if c>="0" and c<="7" {return cpp_cint("0"+body.substring(1,len(body)))&255}
+    if simple[c]!=null {return simple[c]}
+    return ord(c)
+}
+
+func cpp_tdiv(a,b) {
+    if b==0 {raise "division by zero in #if"}
+    var q=(a-a%b)/b
+    return q
+}
+
+var CPP_ET=[]
+var CPP_EP=0
+func cpp_ptok() {if CPP_EP<len(CPP_ET) {return CPP_ET[CPP_EP]} return null}
+func cpp_pnext() {var tk=cpp_ptok() CPP_EP=CPP_EP+1 return tk}
+func cpp_pis(text) {var tk=cpp_ptok() return tk!=null and tk["t"]=="p" and tk["v"]==text}
+
+func cpp_prim() {
+    var tk=cpp_pnext()
+    if tk==null {raise "unexpected end of #if expression"}
+    if tk["t"]=="num" {return cpp_cint(tk["v"])}
+    if tk["t"]=="chr" {return cpp_charval(tk["v"])}
+    if tk["t"]=="id" {return 0}
+    if tk["t"]=="p" {
+        if tk["v"]=="(" {var v=cpp_cond() if not cpp_pis(")") {raise "missing ) in #if"} cpp_pnext() return v}
+        if tk["v"]=="-" {return -cpp_prim()}
+        if tk["v"]=="+" {return cpp_prim()}
+        if tk["v"]=="!" {return cpp_prim()==0?1:0}
+        if tk["v"]=="~" {return -1-cpp_prim()}
+    }
+    raise "bad token in #if expression: "+tk["v"]
+}
+
+var CPP_PREC={"*":10,"/":10,"%":10,"+":9,"-":9,"<<":8,">>":8,"<":7,">":7,"<=":7,">=":7,"==":6,"!=":6,"&":5,"^":4,"|":3,"&&":2,"||":1}
+func cpp_bin(minp) {
+    var lhs=cpp_prim()
+    while True {
+        var tk=cpp_ptok()
+        if tk==null or tk["t"]!="p" {break}
+        var op=tk["v"] var pr=CPP_PREC[op]
+        if pr==null or pr<minp {break}
+        cpp_pnext()
+        var rhs=cpp_bin(pr+1)
+        if op=="*" {lhs=lhs*rhs} elif op=="/" {lhs=cpp_tdiv(lhs,rhs)}
+        elif op=="%" {if rhs==0 {raise "division by zero in #if"} lhs=lhs-cpp_tdiv(lhs,rhs)*rhs}
+        elif op=="+" {lhs=lhs+rhs} elif op=="-" {lhs=lhs-rhs}
+        elif op=="<<" {lhs=lhs<<rhs} elif op==">>" {lhs=lhs>>rhs}
+        elif op=="<" {lhs=lhs<rhs?1:0} elif op==">" {lhs=lhs>rhs?1:0}
+        elif op=="<=" {lhs=lhs<=rhs?1:0} elif op==">=" {lhs=lhs>=rhs?1:0}
+        elif op=="==" {lhs=lhs==rhs?1:0} elif op=="!=" {lhs=lhs!=rhs?1:0}
+        elif op=="&" {lhs=lhs&rhs} elif op=="^" {lhs=lhs^rhs} elif op=="|" {lhs=lhs|rhs}
+        elif op=="&&" {lhs=(lhs!=0 and rhs!=0)?1:0} elif op=="||" {lhs=(lhs!=0 or rhs!=0)?1:0}
+    }
+    return lhs
+}
+func cpp_cond() {
+    var c=cpp_bin(1)
+    if cpp_pis("?") {
+        cpp_pnext() var a=cpp_cond()
+        if not cpp_pis(":") {raise "missing : in #if"} cpp_pnext()
+        var b=cpp_cond()
+        return c!=0?a:b
+    }
+    return c
+}
+
+func cpp_eval_if(toks,at) {
+    // handle defined X / defined(X) before macro expansion
+    var pre=[] var i=0
+    while i<len(toks) {
+        var tk=toks[i]
+        if tk["t"]=="id" and tk["v"]=="defined" {
+            var j=i+1 var paren=False
+            if j<len(toks) and toks[j]["v"]=="(" {paren=True j=j+1}
+            if j>=len(toks) or toks[j]["t"]!="id" {cpp_err(at,"operator \"defined\" requires an identifier")}
+            var name=toks[j]["v"] j=j+1
+            if paren {if j>=len(toks) or toks[j]["v"]!=")" {cpp_err(at,"missing ) after defined")} j=j+1}
+            pre.push(cpp_tok("num",CPP_MACROS[name]!=null?"1":"0",True,tk["ln"],tk["f"]))
+            i=j continue
+        }
+        pre.push(tk) i=i+1
+    }
+    CPP_ET=cpp_expand(pre,[]) CPP_EP=0
+    if len(CPP_ET)==0 {cpp_err(at,"#if with no expression")}
+    var v=cpp_cond()
+    if CPP_EP<len(CPP_ET) {cpp_err(at,"extra tokens in #if expression")}
+    return v!=0
+}
+
+// Directives
+func cpp_define(line,at) {
+    // line = tokens after "define"
+    if len(line)==0 or line[0]["t"]!="id" {cpp_err(at,"macro name missing")}
+    var name=line[0]["v"] var mac={"fn":False,"params":[],"variadic":False,"body":[]}
+    var i=1
+    if i<len(line) and line[i]["t"]=="p" and line[i]["v"]=="(" and not line[i]["sp"] {
+        mac["fn"]=True i=i+1
+        while i<len(line) and not (line[i]["t"]=="p" and line[i]["v"]==")") {
+            var tk=line[i]
+            if tk["t"]=="id" {mac["params"].push(tk["v"])}
+            elif tk["t"]=="p" and tk["v"]=="..." {mac["variadic"]=True}
+            elif tk["t"]=="p" and tk["v"]=="," {}
+            else {cpp_err(at,"invalid macro parameter list")}
+            i=i+1
+        }
+        i=i+1
+        // GNU "args..." form: last named param followed by ...
+        if mac["variadic"] and len(mac["params"])>0 and False {}
+    }
+    var first=True
+    while i<len(line) {var bt=cpp_copy(line[i]) if first {bt["sp"]=False} first=False mac["body"].push(bt) i=i+1}
+    CPP_MACROS[name]=mac
+}
+
+func cpp_find_include(name,quoted,fromFile) {
+    var cands=[]
+    if quoted {cands.push(ca_join(ca_parent(fromFile),name))}
+    for d in CPP_DIRS {cands.push(ca_join(d,name))}
+    for c in cands {if ca_is_file(c) {return c}}
+    return null
+}
+
+func cpp_process(src,fname,out) {
+    CPP_DEPTH=CPP_DEPTH+1
+    if CPP_DEPTH>64 {raise fname+": #include nested too deeply"}
+    var toks=cpp_lex(src,fname) var i=0 var n=len(toks)
+    var segment=[]
+    var stack=[]      // each: {"active":bool,"taken":bool,"parentActive":bool,"else":bool}
+    var active=True
+    while i<n {
+        var tk=toks[i]
+        var bol=i==0 or toks[i-1]["t"]=="nl"
+        if bol and tk["t"]=="p" and tk["v"]=="#" {
+            var j=i+1 var line=[]
+            while j<n and toks[j]["t"]!="nl" {line.push(toks[j]) j=j+1}
+            i=j+1
+            if len(line)==0 {continue}
+            var dir=line[0]["v"] var dline=line.slice(1,len(line))
+            if dir=="if" or dir=="ifdef" or dir=="ifndef" {
+                var cond=False
+                if active {
+                    if dir=="if" {cond=cpp_eval_if(dline,tk)}
+                    else {
+                        if len(dline)==0 {cpp_err(tk,"#"+dir+" needs a name")}
+                        var def=CPP_MACROS[dline[0]["v"]]!=null
+                        cond=dir=="ifdef"?def:not def
+                    }
+                }
+                stack.push({"parent":active,"taken":cond,"seenElse":False}) active=active and cond
+                continue
+            }
+            if dir=="elif" {
+                if len(stack)==0 {cpp_err(tk,"#elif without #if")}
+                var top=stack[len(stack)-1]
+                if top["seenElse"] {cpp_err(tk,"#elif after #else")}
+                if top["taken"] or not top["parent"] {active=False}
+                else {var c2=cpp_eval_if(dline,tk) active=c2 if c2 {top["taken"]=True}}
+                continue
+            }
+            if dir=="else" {
+                if len(stack)==0 {cpp_err(tk,"#else without #if")}
+                var top2=stack[len(stack)-1]
+                if top2["seenElse"] {cpp_err(tk,"duplicate #else")}
+                top2["seenElse"]=True
+                active=top2["parent"] and not top2["taken"]
+                if active {top2["taken"]=True}
+                continue
+            }
+            if dir=="endif" {
+                if len(stack)==0 {cpp_err(tk,"#endif without #if")}
+                var top3=stack.pop() active=top3["parent"]
+                continue
+            }
+            if not active {continue}
+            // flush the pending text with the macros as they are now
+            for e in cpp_expand(segment,[]) {out.push(e)}
+            segment=[]
+            if dir=="define" {cpp_define(dline,tk)}
+            elif dir=="undef" {if len(dline)>0 {CPP_MACROS.remove(dline[0]["v"])}}
+            elif dir=="include" or dir=="include_next" {
+                var inc=dline
+                if len(inc)>0 and inc[0]["t"]=="id" {inc=cpp_expand(inc,[])}
+                if len(inc)==0 {cpp_err(tk,"#include expects a fname name")}
+                var name="" var quoted=False
+                if inc[0]["t"]=="str" {name=inc[0]["v"].substring(1,len(inc[0]["v"])-1) quoted=True}
+                elif inc[0]["t"]=="p" and inc[0]["v"]=="<" {
+                    var k=1
+                    while k<len(inc) and not (inc[k]["t"]=="p" and inc[k]["v"]==">") {name=name+inc[k]["v"] k=k+1}
+                } else {cpp_err(tk,"bad #include")}
+                var path=cpp_find_include(name,quoted,fname)
+                if path!=null {
+                    var text=file.read_all(path)
+                    if text==null {cpp_err(tk,"cannot read "+path)}
+                    if CPP_ONCE[ca_norm(path)]!=True {cpp_process(text,path,out)}
+                } elif CPP_BUILTIN[name]!=null {
+                    if CPP_ONCE["<"+name+">"]!=True {cpp_process(CPP_BUILTIN[name],"<"+name+">",out)}
+                } else {cpp_err(tk,"cannot find include fname "+name)}
+            }
+            elif dir=="pragma" {
+                if len(dline)>0 and dline[0]["v"]=="once" {CPP_ONCE[fname.starts_with("<")?fname:ca_norm(fname)]=True}
+            }
+            elif dir=="error" {cpp_err(tk,"#error "+cpp_text(dline))}
+            elif dir=="warning" or dir=="line" or dir=="ident" {}
+            else {cpp_err(tk,"unknown directive #"+dir)}
+            continue
+        }
+        if tk["t"]=="nl" {i=i+1 if active {segment.push(tk)} continue}
+        if active {segment.push(tk)}
+        i=i+1
+    }
+    if len(stack)>0 {cpp_err(null,fname+": unterminated #if")}
+    for e2 in cpp_expand(segment,[]) {out.push(e2)}
+    CPP_DEPTH=CPP_DEPTH-1
+    return out
+}
+
+// Preprocess a source text; returns tokens without newlines.
+func cpp_run(src,fname) {
+    var rawtoks=cpp_process(src,fname,[])
+    var out=[]
+    for tk in rawtoks {if tk["t"]!="nl" {out.push(tk)}}
+    return out
+}

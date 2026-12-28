@@ -1,0 +1,543 @@
+// Network I/O uses a saved stack root set on threaded hosts. Foreign
+// callbacks only access native buffers while the heap is unlocked.
+func netBegin() {return 0}
+func netEnd(state) {return 0}
+func netRelease() {
+    var state=taskSave(stackTop())
+    C_pthread_mutex_unlock(W_lock) return state
+}
+func netAcquire(state) {C_pthread_mutex_lock(W_lock) taskRestore(state)}
+func networkJob(a,n,pc) {return invoke(pc,a,n,0)}
+func httpError(msg) {
+    var m=map()
+    set(m,string("ok"),2) set(m,string("status"),1)
+    set(m,string("body"),string("")) set(m,string("error"),fromC(msg))
+    return m
+}
+func headerLines(m) {
+    var h=0 var i=0
+    if kind(m)==6 {
+        while i<length(m) {
+            var k=iter(m,i) var v=itervalue(m,i) i=i+1
+            if k!=0 {
+                var s=add(add(k,string(": ")),toStr(v))
+                if C_strpbrk(s+8,"\r\n")!=0 {C_curl_slist_free_all(h) fail("Invalid HTTP header")}
+                var next=C_curl_slist_append(h,s+8)
+                if next==0 {C_curl_slist_free_all(h) fail("Header allocation failed")}
+                h=next
+            }
+        }
+    }
+    return h
+}
+func responseHeaders(buf) {
+    var p=load(buf) var m=map()
+    while p!=0 and octet(p)!=0 {
+        var e=C_strchr(p,10)
+        if e==0 {break}
+        poke(e,0)
+        if C_strncmp(p,"HTTP/",5)==0 {m=map()}
+        var c=C_strchr(p,58)
+        if c!=0 {
+            var key=changeCase(take(p,c-p),0)
+            set(m,key,t_trim(0,0,fromC(c+1),0))
+        }
+        p=e+1
+    }
+    return m
+}
+func m_net_request(a,n) {
+    var verb=param(a,n,0) var url=param(a,n,1)
+    if kind(verb)!=4 or kind(url)!=4 {return httpError("method and url required")}
+    verb=changeCase(verb,1)
+    if C_strspn(verb+8,"ABCDEFGHIJKLMNOPQRSTUVWXYZ-")!=C_strlen(verb+8) or octet(verb+8)==0 {return httpError("invalid HTTP method")}
+    var h=headerLines(param(a,n,2)) var body=param(a,n,3)
+    var timeout=optInt(a,n,4,60000) var binary=truth(param(a,n,5))
+    if timeout<=0 {timeout=60000}
+    var c=C_curl_easy_init()
+    if c==0 {C_curl_slist_free_all(h) return httpError("curl init failed")}
+    var data=alloc(24) var headers=alloc(24) var status=0
+    // Restrict both initial and redirect protocols to HTTP and HTTPS.
+    var rc=C_curl_easy_setopt(c,181,3) | C_curl_easy_setopt(c,182,3)
+    rc=rc | C_curl_easy_setopt(c,10002,url+8) | C_curl_easy_setopt(c,10023,h)
+    rc=rc | C_curl_easy_setopt(c,155,timeout) | C_curl_easy_setopt(c,99,1)
+    rc=rc | C_curl_easy_setopt(c,52,1) | C_curl_easy_setopt(c,68,5)
+    rc=rc | C_curl_easy_setopt(c,20011,code("r:streamWrite")) | C_curl_easy_setopt(c,10001,data)
+    rc=rc | C_curl_easy_setopt(c,20079,code("r:streamWrite")) | C_curl_easy_setopt(c,10029,headers)
+    if validBytes(body) or equal(verb,string("POST")) {
+        if not validBytes(body) {body=string("")}
+        var size=byteCount(body) var payload=byteData(body,size)
+        rc=rc | C_curl_easy_setopt(c,60,size) | C_curl_easy_setopt(c,10015,payload)
+    }
+    if not equal(verb,string("POST")) and (not equal(verb,string("GET")) or validBytes(body)) {
+        rc=rc | C_curl_easy_setopt(c,10036,verb+8)
+    }
+    if equal(verb,string("HEAD")) {rc=rc | C_curl_easy_setopt(c,44,1)}
+    if rc==0 {
+        var state=netBegin()
+        rc=C_curl_easy_perform(c)
+        netEnd(state)
+        C_curl_easy_getinfo(c,2097154,address(status))
+    }
+    C_curl_easy_cleanup(c) C_curl_slist_free_all(h)
+    var m=0
+    if rc!=0 {m=httpError(C_curl_easy_strerror(rc))}
+    else {
+        m=map() set(m,string("ok"),tf(status>=200 and status<300))
+        set(m,string("status"),integer(status)) set(m,string("headers"),responseHeaders(headers))
+        if binary {set(m,string("body"),byteList(load(data),load(data+8)))}
+        else {set(m,string("body"),take(load(data),load(data+8)))}
+        set(m,string("error"),string(""))
+    }
+    C_free(load(data)) C_free(load(headers)) return m
+}
+// Apple targets send HTTP through Foundation: iOS has no libcurl. These call the
+// Objective-C runtime directly; every argument used here is a pointer or an integer.
+func nsClass(name) {return C_objc_getClass(name)}
+func nsSend(obj,selector,a,b,c) {return C_objc_msgSend(obj,C_sel_registerName(selector),a,b,c)}
+func nsString(p) {return nsSend(nsClass("NSString"),"stringWithUTF8String:",p,0,0)}
+func nsText(s) {
+    var u=nsSend(s,"UTF8String",0,0,0)
+    if u==0 {return string("")}
+    return fromC(u)
+}
+func appleFailed(pool,msg) {
+    C_objc_autoreleasePoolPop(pool)
+    return httpError(msg)
+}
+func appleRequest(a,n) {
+    var verb=param(a,n,0) var url=param(a,n,1)
+    if kind(verb)!=4 or kind(url)!=4 {return httpError("method and url required")}
+    verb=changeCase(verb,1)
+    if C_strspn(verb+8,"ABCDEFGHIJKLMNOPQRSTUVWXYZ-")!=C_strlen(verb+8) or octet(verb+8)==0 {return httpError("invalid HTTP method")}
+    var given=param(a,n,2) var body=param(a,n,3)
+    var timeout=optInt(a,n,4,60000) var binary=truth(param(a,n,5))
+    if timeout<=0 {timeout=60000}
+    if C_strstr(url+8,"://")==0 {url=add(string("http://"),url)}
+    var scheme=changeCase(url,0)
+    if C_strncmp(scheme+8,"http://",7)!=0 and C_strncmp(scheme+8,"https://",8)!=0 {return httpError("unsupported protocol")}
+    var pool=C_objc_autoreleasePoolPush()
+    var target=nsSend(nsClass("NSURL"),"URLWithString:",nsString(url+8),0,0)
+    if target==0 {return appleFailed(pool,"invalid URL")}
+    var req=nsSend(nsClass("NSMutableURLRequest"),"requestWithURL:",target,0,0)
+    nsSend(req,"setHTTPMethod:",nsString(verb+8),0,0)
+    // Reload from the server and keep no cookies, as the libcurl path does.
+    nsSend(req,"setCachePolicy:",1,0,0)
+    nsSend(req,"setHTTPShouldHandleCookies:",0,0,0)
+    var seconds=nsSend(nsClass("NSNumber"),"numberWithLongLong:",(timeout+999)/1000,0,0)
+    nsSend(req,"setValue:forKey:",seconds,nsString("timeoutInterval"),0)
+    var i=0
+    if kind(given)==6 {
+        while i<length(given) {
+            var k=iter(given,i) var v=itervalue(given,i) i=i+1
+            if k!=0 {
+                var value=toStr(v)
+                if C_strpbrk(k+8,"\r\n")!=0 or C_strpbrk(value+8,"\r\n")!=0 {
+                    C_objc_autoreleasePoolPop(pool)
+                    fail("Invalid HTTP header")
+                }
+                nsSend(req,"setValue:forHTTPHeaderField:",nsString(value+8),nsString(k+8),0)
+            }
+        }
+    }
+    if validBytes(body) or equal(verb,string("POST")) {
+        if not validBytes(body) {body=string("")}
+        var size=byteCount(body)
+        if size>0 or not equal(verb,string("GET")) {
+            var payload=nsSend(nsClass("NSData"),"dataWithBytes:length:",byteData(body,size),size,0)
+            nsSend(req,"setHTTPBody:",payload,0,0)
+        }
+    }
+    var response=0 var problem=0
+    var state=netBegin()
+    var data=nsSend(nsClass("NSURLConnection"),"sendSynchronousRequest:returningResponse:error:",req,address(response),address(problem))
+    netEnd(state)
+    if data==0 {
+        var why=nsSend(nsSend(problem,"localizedDescription",0,0,0),"UTF8String",0,0,0)
+        if why==0 {return appleFailed(pool,"request failed")}
+        var failure=httpError(why)
+        C_objc_autoreleasePoolPop(pool)
+        return failure
+    }
+    var status=nsSend(response,"statusCode",0,0,0)
+    var headers=map()
+    var all=nsSend(response,"allHeaderFields",0,0,0)
+    var keys=nsSend(all,"allKeys",0,0,0)
+    var count=nsSend(keys,"count",0,0,0)
+    i=0
+    while i<count {
+        var key=nsSend(keys,"objectAtIndex:",i,0,0)
+        set(headers,changeCase(nsText(key),0),nsText(nsSend(all,"objectForKey:",key,0,0)))
+        i=i+1
+    }
+    var bytes0=nsSend(data,"bytes",0,0,0) var got=nsSend(data,"length",0,0,0)
+    var m=map()
+    set(m,string("ok"),tf(status>=200 and status<300))
+    set(m,string("status"),integer(status)) set(m,string("headers"),headers)
+    if binary {set(m,string("body"),byteList(bytes0,got))}
+    else {set(m,string("body"),take(bytes0,got))}
+    set(m,string("error"),string(""))
+    C_objc_autoreleasePoolPop(pool)
+    return m
+}
+func legacyHttp(a,n,verb) {
+    var args=alloc(32)
+    store(args,verb) store(args+8,param(a,n,0)) store(args+16,param(a,n,2)) store(args+24,param(a,n,1))
+    var m=m_net_request(args,4) var r=map()
+    if un(lookup(m,string("status")))==0 {set(r,string("status"),-1) set(r,string("body"),lookup(m,string("error")))}
+    else {set(r,string("status"),lookup(m,string("status"))) set(r,string("body"),lookup(m,string("body")))}
+    return r
+}
+func getJob(a,n,e) {return legacyHttp(a,n,string("GET"))}
+func postJob(a,n,e) {return legacyHttp(a,n,string("POST"))}
+func putJob(a,n,e) {return legacyHttp(a,n,string("PUT"))}
+func deleteJob(a,n,e) {return legacyHttp(a,n,string("DELETE"))}
+func m_net_http_get(a,n) {return networkJob(a,n,code("r:getJob"))}
+func m_net_http_post(a,n) {return networkJob(a,n,code("r:postJob"))}
+func m_net_http_put(a,n) {return networkJob(a,n,code("r:putJob"))}
+func m_net_http_delete(a,n) {return networkJob(a,n,code("r:deleteJob"))}
+
+// Keep native descriptors in a private list. Public maps are identity
+// tokens, so mutating a field cannot select an unrelated descriptor.
+func netToken(fd,ws) {
+    var box=alloc(40) var token=map()
+    if ws {set(token,string("__ws__"),integer(W_wsNumber)) W_wsNumber=W_wsNumber+1 set(token,string("ok"),6)}
+    else {set(token,string("__socket__"),integer(fd))}
+    store(box,W_handles) store(box+8,token) store(box+16,fd) store(box+24,ws)
+    W_handles=box return token
+}
+func netBox(token,ws,remove) {
+    var link=address(W_handles)
+    while load(link)!=0 {
+        var b=load(link)
+        if load(b+8)==token and load(b+24)==ws {
+            if remove {store(link,load(b))}
+            return b
+        }
+        link=b
+    }
+    return 0
+}
+func socketJob(a,n,e) {
+    if not sockInit() {return 0}
+    var host=cstr(param(a,n,0)) var port=cstr(param(a,n,1))
+    var hints=alloc(64) store32(hints+8,1)
+    var ai=0 var fd=-1
+    var state=netBegin()
+    if C_getaddrinfo(host,port,hints,address(ai))==0 {
+        var p=ai
+        while p!=0 {
+            fd=socketOpen(u32(p+4))
+            if fd>=0 {
+                if C_connect(fd,socketAddress(p),u32(p+16))==0 {socketReady(fd) break}
+                sockClose(fd) fd=-1
+            }
+            if ptrBytes()==4 {p=u32(p+28)} else {p=load(p+40)}
+        }
+        C_freeaddrinfo(ai)
+    }
+    netEnd(state)
+    if fd<0 {return 0}
+    return netToken(fd,0)
+}
+func m_net_socket_connect(a,n) {return networkJob(a,n,code("r:socketJob"))}
+func netSend(fd,s) {
+    var p=cstr(s) var size=C_strlen(p)
+    var flags=16384
+    if darwinTarget() or nativeWindows() {flags=0}
+    var state=netBegin()
+    while size>0 {
+        var sent=C_send(fd,p,size,flags)
+        if sent<=0 {break}
+        size=size-sent p=p+sent
+    }
+    netEnd(state) return tf(size==0)
+}
+func m_net_socket_send(a,n) {
+    var b=netBox(param(a,n,0),0,0)
+    if b==0 {return 2}
+    var fd=sockCopy(load(b+16))
+    if fd<0 {return 2}
+    var result=netSend(fd,param(a,n,1)) sockClose(fd) return result
+}
+func m_net_socket_read(a,n) {
+    var b=netBox(param(a,n,0),0,0)
+    if b==0 {return 0}
+    var fd=sockCopy(load(b+16))
+    if fd<0 {return 0}
+    var s=strbuf(8192) var state=netBegin()
+    var got=C_recv(fd,s+8,8191,0)
+    sockClose(fd) netEnd(state)
+    if got<=0 {return 0}
+    return s
+}
+func m_net_socket_close(a,n) {
+    var b=netBox(param(a,n,0),0,1)
+    if b==0 {return 2}
+    C_shutdown(load(b+16),2) return tf(sockClose(load(b+16))==0)
+}
+// Status line and headers of a reply. Content-Length is the body size in bytes; header values containing line
+// breaks and the framing headers are dropped.
+func replyHead(status,h,size) {
+    var reason=string(" OK")
+    if status==404 {reason=string(" Not Found")}
+    if status==403 {reason=string(" Forbidden")}
+    if status==500 {reason=string(" Internal Server Error")}
+    var s=add(add(string("HTTP/1.1 "),toStr(integer(status))),reason)
+    var i=0 var ct=0
+    if kind(h)==6 {
+        while i<length(h) {
+            var k=iter(h,i) var v=itervalue(h,i) i=i+1
+            if k!=0 {
+                var key=changeCase(k,0)
+                var line=add(add(k,string(": ")),toStr(v))
+                if C_strpbrk(line+8,"\r\n")==0 and not equal(key,string("content-length")) and not equal(key,string("transfer-encoding")) and not equal(key,string("connection")) {
+                    if equal(key,string("content-type")) {ct=1}
+                    s=add(add(s,string("\r\n")),line)
+                }
+            }
+        }
+    }
+    if not ct {s=add(s,string("\r\nContent-Type: text/plain"))}
+    return add(add(add(s,string("\r\nConnection: close\r\nContent-Length: ")),toStr(integer(size))),string("\r\n\r\n"))
+}
+func serveReply(a,n,e) {
+    var b=netBox(param(a,n,0),0,0)
+    if b==0 or n<2 or load(b+32)!=0 {return 0}
+    var body=toStr(load(a+8)) var status=optInt(a,n,2,200)
+    var head=replyHead(status,param(a,n,3),C_strlen(body+8))
+    store(b+32,1)
+    netSend(load(b+16),add(head,body)) return 0
+}
+// res.send_file(path, status, headers): the file's bytes, unchanged. Returns false when it cannot be read.
+func serveFile(a,n,e) {
+    var b=netBox(param(a,n,0),0,0)
+    if b==0 or n<2 or load(b+32)!=0 or kind(load(a+8))!=4 {return 0}
+    var f=C_fopen(cstr(load(a+8)),"rb")
+    if f==0 {return 0}
+    C_fseek(f,0,2) var size=C_ftell(f) C_rewind(f)
+    if size<0 or size>268435456 {C_fclose(f) return 0}
+    var buf=alloc(size+1)
+    var got=C_fread(buf,1,size,f) C_fclose(f)
+    if got!=size {return 0}
+    var head=replyHead(optInt(a,n,2,200),param(a,n,3),size)
+    store(b+32,1)
+    var fd=load(b+16)
+    netSend(fd,head)
+    var flags=16384
+    if darwinTarget() or nativeWindows() {flags=0}
+    var p=buf var left=size
+    while left>0 {
+        var sent=C_send(fd,p,left,flags)
+        if sent<=0 {break}
+        left=left-sent p=p+sent
+    }
+    return tf(left==0)
+}
+func serveHttp(fd,handler) {
+    var buf=alloc(65537) var pos=0 var end=0 var need=0
+    var t=alloc(16) store(t,10)
+    if nativeWindows() {store(t,10000) C_setsockopt(fd,65535,4102,t,4)}
+    elif darwinTarget() {C_setsockopt(fd,65535,4102,t,16)}
+    else {C_setsockopt(fd,1,20,t,16)}
+    while pos<65536 {
+        var state=netBegin()
+        var got=C_recv(fd,buf+pos,65536-pos,0)
+        netEnd(state)
+        if got<=0 {return 0}
+        pos=pos+got
+        if end==0 {
+            end=C_strstr(buf,"\r\n\r\n")
+            if end!=0 {
+                poke(end,0) end=end+4
+                if headerFind(buf,"\r\nTransfer-Encoding:")!=0 {return 0}
+                var cl=headerFind(buf,"\r\nContent-Length:")
+                if cl!=0 {need=C_strtol(cl+17,0,10)}
+                if need<0 or need>65536 {return 0}
+            }
+        }
+        if end!=0 and buf+pos-end>=need {
+            var space1=C_strchr(buf,32)
+            if space1==0 {return 0}
+            var space2=C_strchr(space1+1,32)
+            if space2==0 {return 0}
+            var req=map() var res=netToken(fd,0)
+            set(req,string("method"),take(buf,space1-buf))
+            set(req,string("path"),take(space1+1,space2-space1-1))
+            set(req,string("body"),take(end,need))
+            set(res,string("send"),fn(code("r:serveReply"),4,0,string("this,body,status,headers"),1))
+            set(res,string("send_file"),fn(code("r:serveFile"),4,0,string("this,path,status,headers"),1))
+            var args=alloc(16) store(args,req) store(args+8,res)
+            call(args,2,handler)
+            if netBox(res,0,1)==0 {return 1}
+            return 0
+        }
+    }
+    return 0
+}
+func acceptJob(a,n,e) {
+    var listener=un(load(a)) var handler=load(a+8) var http=truth(load(a+16))
+    while 1 {
+        var state=netBegin()
+        var fd=socketReady(socketAccept(listener))
+        netEnd(state)
+        if fd<0 {break}
+        if http {
+            if not serveHttp(fd,handler) {sockClose(fd)}
+        } else {
+            var sock=netToken(fd,0) call(address(sock),1,handler)
+        }
+        poll()
+    }
+    sockClose(listener) return 0
+}
+func netServer(a,n,http) {
+    var port=un(param(a,n,0)) var handler=param(a,n,1)
+    if kind(handler)!=7 {fail("Handler function required")}
+    if port<0 or port>65535 {fail("invalid port")}
+    if not sockInit() {fail("socket init failed")}
+    var addr=alloc(16) store32(addr,2)
+    if darwinTarget() {store32(addr,528)} poke(addr+2,port>>8) poke(addr+3,port)
+    // An optional explicit IPv4 bind address lets local services and
+    // integration tests keep listeners on the loopback interface.
+    if n>=3 {
+        var ip=load(a+16)
+        if kind(ip)!=4 or C_inet_pton(2,ip+8,addr+4)!=1 {fail("invalid IPv4 bind address")}
+    }
+    var srv=socketOpen(2)
+    if srv<0 {fail("socket creation failed")}
+    var opt=1
+    if darwinTarget() {C_setsockopt(srv,65535,4,address(opt),4)}
+    elif not nativeWindows() {C_setsockopt(srv,1,2,address(opt),4)}
+    if C_bind(srv,addr,16)!=0 or C_listen(srv,64)!=0 {sockClose(srv) fail("could not bind socket server")}
+    var args=alloc(24) store(args,integer(srv)) store(args+8,handler) store(args+16,http)
+    taskAsync(args,3,code("r:acceptJob")) return 6
+}
+func m_net_start_http_server(a,n) {return netServer(a,n,6)}
+func m_net_socket_server(a,n) {return netServer(a,n,2)}
+
+func m_net_ws_connect(a,n) {
+    var url=param(a,n,0)
+    if kind(url)!=4 or C_strncmp(url+8,"ws://",5)!=0 and C_strncmp(url+8,"wss://",6)!=0 {return httpError("WebSocket URL required")}
+    var h=headerLines(param(a,n,1))
+    var c=C_curl_easy_init()
+    if c==0 {C_curl_slist_free_all(h) return httpError("curl init failed")}
+    var t=optInt(a,n,2,60000)
+    if t<=0 {t=60000}
+    var rc=C_curl_easy_setopt(c,10002,url+8) | C_curl_easy_setopt(c,141,2)
+    rc=rc | C_curl_easy_setopt(c,155,t) | C_curl_easy_setopt(c,10023,h) | C_curl_easy_setopt(c,99,1)
+    if rc==0 {
+        var state=netBegin() rc=C_curl_easy_perform(c) netEnd(state)
+    }
+    C_curl_easy_setopt(c,10023,0) C_curl_slist_free_all(h)
+    if rc!=0 {C_curl_easy_cleanup(c) return httpError(C_curl_easy_strerror(rc))}
+    return netToken(c,1)
+}
+func wsWait(c,event,t) {
+    var fd=0
+    if C_curl_easy_getinfo(c,5242924,address(fd))!=0 {return 0}
+    return sockPoll(fd,event,t)
+}
+func m_net_ws_send(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 or n<2 {return 2}
+    var v=load(a+8) var flags=1
+    if kind(v)==5 {flags=2} else {v=toStr(v)}
+    var size=byteCount(v) var data=byteData(v,size) var sent=0 var c=load(b+16)
+    var pos=0 var rc=81
+    store(b+32,1) var state=netBegin()
+    while 1 {
+        rc=C_curl_ws_send(c,data+pos,size-pos,address(sent),0,flags)
+        if rc==0 {
+            pos=pos+sent
+            if pos==size or sent==0 {break}
+        } elif rc!=81 {break}
+        if not wsWait(c,4,30000) {break}
+    }
+    netEnd(state) store(b+32,0) return tf(rc==0 and pos==size)
+}
+func wsEvent(t,v) {var m=map() set(m,string("type"),t) set(m,string("data"),v) return m}
+func m_net_ws_recv(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return wsEvent(string("error"),string("not connected"))}
+    var c=load(b+16) var wait=optInt(a,n,1,0)
+    if wait<=0 {wait=-1}
+    var buf=alloc(24) var chunk=alloc(16384) var got=0 var meta=0 var flags=0 var rc=0
+    store(b+32,1) var state=netBegin()
+    while 1 {
+        rc=C_curl_ws_recv(c,chunk,16384,address(got),address(meta))
+        if rc==81 {
+            if not wsWait(c,1,wait) {break}
+        } elif rc!=0 {break}
+        else {
+            var f=u32(meta+4)
+            if f & 8 {rc=52 break}
+            if ((f & 80)==0) {
+                flags=flags | f
+                if streamWrite(chunk,1,got,buf)!=got {rc=23 break}
+                if load(meta+16)==0 and (f & 4)==0 {break}
+            }
+        }
+    }
+    netEnd(state) store(b+32,0)
+    var out=0
+    if rc==0 {
+        if flags & 2 {out=wsEvent(string("binary"),byteList(load(buf),load(buf+8)))}
+        else {out=wsEvent(string("text"),take(load(buf),load(buf+8)))}
+    } elif rc!=81 {out=wsEvent(string("close"),string(""))}
+    C_free(load(buf)) return out
+}
+func m_net_ws_close(a,n) {
+    var b=netBox(param(a,n,0),1,0)
+    if b==0 or load(b+32)!=0 {return 2}
+    netBox(load(a),1,1)
+    var sent=0 C_curl_ws_send(load(b+16),"",0,address(sent),0,8)
+    C_curl_easy_cleanup(load(b+16)) return 6
+}
+// Native socket handles are pointer-sized on Windows. Darwin and Bionic
+// store ai_canonname before ai_addr, unlike glibc.
+func sockInit() {return 1}
+func sockCopy(fd) {return (C_dup(fd)<<32)>>32}
+func sockClose(fd) {return C_close(fd)}
+func sockPoll(fd,event,t) {
+    var p=(fd & 4294967295) | (event<<32)
+    return C_poll(address(p),1,t)==1
+}
+func socketOpen(family) {
+    var flags=524289
+    if darwinTarget() or nativeWindows() {flags=1}
+    var fd=C_socket(family,flags,0)
+    if not nativeWindows() {fd=(fd<<32)>>32}
+    return fd
+}
+func socketAccept(server) {
+    var fd=C_accept(server,0,0)
+    if not nativeWindows() {fd=(fd<<32)>>32}
+    return fd
+}
+func socketReady(fd) {
+    if darwinTarget() {
+        var yes=1 C_setsockopt(fd,65535,4130,address(yes),4)
+    }
+    return fd
+}
+func socketAddress(ai) {
+    if ptrBytes()==4 {
+        if bsdAddrInfo() {return u32(ai+24)}
+        return u32(ai+20)
+    }
+    if bsdAddrInfo() {return load(ai+32)}
+    return load(ai+24)
+}
+func headerFind(buf,label) {
+    var len0=C_strlen(label)
+    while octet(buf)!=0 {
+        if octet(buf)==13 {
+            var i=0
+            while i<len0 and (octet(buf+i) | 32)==(octet(label+i) | 32) {i=i+1}
+            if i==len0 {return buf}
+        }
+        buf=buf+1
+    }
+    return 0
+}

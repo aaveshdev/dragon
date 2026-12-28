@@ -1,0 +1,35 @@
+import "base64"
+var total = 0
+var label = "x"
+var items = []
+func clamp(v: int, lo: int, hi: int) -> int { if v < lo { return lo } elif v > hi { return hi } else { return v } }
+func rev(s: str) -> str { var t = s t = t.reverse() return t }
+func shout(s: str) -> str { s = s.upper() + "!" return s }
+func same(a: str, b: str) -> bool { return a == b }
+func pick(xs: strlist, i: int) -> str { return xs[i] }
+func count(xs: strlist) -> int {
+    var n = 0
+    var i = 0
+    do { n = n + len(xs[i]) i = i + 1 } while i < len(xs)
+    return n
+}
+func tern(a: int) -> str { return a > 3 ? "big" : "small" }
+func addall(xs: strlist) -> strlist {
+    var out = []
+    for x in xs { out.push(x + "?") }
+    out.push("end")
+    var last = out.pop()
+    return out + [last, label]
+}
+func b64(s: str) -> str { return base64.encode(s) }
+func fl(x: float) -> float { return x / 2 + 1 }
+func fmt(n: int, f: float) -> str { return "n=" + n + " f=" + f + " ok=" + (n > 1) }
+func loop(n: int) -> int {
+    var s = 0
+    while True { s = s + 1 if s > n { break } if s % 2 == 0 { continue } }
+    return s
+}
+func bump() -> int { total = total + 1 return total }
+func sub(s: str) -> str { return s.substring(1, 3) + s.substr(0, 2) + s.trim() + s.replace("a", "b") }
+func has(s: str) -> bool { return s.contains("a") and s.starts_with("b") or s.ends_with("c") }
+func notf(a: bool) -> bool { return not a }

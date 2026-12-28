@@ -1,0 +1,18 @@
+{
+  "name": "dragon_postgres",
+  "version": "0.1.0",
+  "description": "PostgreSQL for Dragon, speaking the protocol directly: parameters, typed rows, transactions.",
+  "license": "UNLICENSED",
+  "maintainers": [
+    "aaveshdev"
+  ],
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "main": "lib/dragon_postgres.dgn",
+  "dependencies": {
+    "dragon_wire": "^0.1.0"
+  }
+}

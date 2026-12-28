@@ -1,0 +1,3015 @@
+// Generated from avr-include/ by tests tooling (tools/genhdr.py). Built-in headers for the C front end.
+var AVRC_HEADERS={}
+func avrc_headers() {
+    var m={}
+    m["Arduino.h"]="#ifndef Arduino_h\n"+
+        "#define Arduino_h\n"+
+        "/* Arduino core API for the Dragon C-to-AVR compiler (ATmega328P boards: Uno, Nano, Pro Mini).\n"+
+        "   C functions and restricted C++ object syntax are available. */\n"+
+        "#include <stdint.h>\n"+
+        "#include <stdbool.h>\n"+
+        "#include <stddef.h>\n"+
+        "#include <string.h>\n"+
+        "#include <stdlib.h>\n"+
+        "#include <avr/io.h>\n"+
+        "#include <avr/interrupt.h>\n"+
+        "#include <avr/pgmspace.h>\n"+
+        "#include <util/delay.h>\n"+
+        "#define HIGH 1\n"+
+        "#define LOW 0\n"+
+        "#define INPUT 0\n"+
+        "#define OUTPUT 1\n"+
+        "#define INPUT_PULLUP 2\n"+
+        "#define LSBFIRST 0\n"+
+        "#define MSBFIRST 1\n"+
+        "#define CHANGE 1\n"+
+        "#define FALLING 2\n"+
+        "#define RISING 3\n"+
+        "#define LED_BUILTIN 13\n"+
+        "#define A0 14\n"+
+        "#define A1 15\n"+
+        "#define A2 16\n"+
+        "#define A3 17\n"+
+        "#define A4 18\n"+
+        "#define A5 19\n"+
+        "#define SDA 18\n"+
+        "#define SCL 19\n"+
+        "#define SS 10\n"+
+        "#define MOSI 11\n"+
+        "#define MISO 12\n"+
+        "#define SCK 13\n"+
+        "#define DEC 10\n"+
+        "#define HEX 16\n"+
+        "#define BIN 2\n"+
+        "#define min(a,b) ((a)<(b)?(a):(b))\n"+
+        "#define max(a,b) ((a)>(b)?(a):(b))\n"+
+        "#define abs(x) ((x)>0?(x):-(x))\n"+
+        "#define constrain(amt,low,high) ((amt)<(low)?(low):((amt)>(high)?(high):(amt)))\n"+
+        "#define sq(x) ((x)*(x))\n"+
+        "#define lowByte(w) ((uint8_t)((w) & 0xff))\n"+
+        "#define highByte(w) ((uint8_t)((w) >> 8))\n"+
+        "#define bitRead(value, bit) (((value) >> (bit)) & 0x01)\n"+
+        "#define bitSet(value, bit) ((value) |= (1UL << (bit)))\n"+
+        "#define bitClear(value, bit) ((value) &= ~(1UL << (bit)))\n"+
+        "#define bitWrite(value, bit, bitvalue) ((bitvalue) ? bitSet(value, bit) : bitClear(value, bit))\n"+
+        "#define bit(b) (1UL << (b))\n"+
+        "#define clockCyclesPerMicrosecond() (F_CPU / 1000000UL)\n"+
+        "typedef uint8_t byte;\n"+
+        "typedef bool boolean;\n"+
+        "typedef uint16_t word;\n"+
+        "void init(void);\n"+
+        "void pinMode(uint8_t pin, uint8_t mode);\n"+
+        "void digitalWrite(uint8_t pin, uint8_t val);\n"+
+        "int digitalRead(uint8_t pin);\n"+
+        "int analogRead(uint8_t pin);\n"+
+        "void analogWrite(uint8_t pin, int val);\n"+
+        "unsigned long millis(void);\n"+
+        "unsigned long micros(void);\n"+
+        "void delay(unsigned long ms);\n"+
+        "void delayMicroseconds(unsigned int us);\n"+
+        "long map(long x, long in_min, long in_max, long out_min, long out_max);\n"+
+        "long random(long max);\n"+
+        "long random2(long min, long max);\n"+
+        "void randomSeed(unsigned long seed);\n"+
+        "void shiftOut(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder, uint8_t val);\n"+
+        "uint8_t shiftIn(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder);\n"+
+        "unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout);\n"+
+        "void Serial_begin(unsigned long baud);\n"+
+        "void Serial_write(uint8_t c);\n"+
+        "void Serial_print(const char *s);\n"+
+        "void Serial_println(const char *s);\n"+
+        "void Serial_printInt(long v);\n"+
+        "void Serial_printlnInt(long v);\n"+
+        "void Serial_printBase(unsigned long v, uint8_t base);\n"+
+        "int Serial_available(void);\n"+
+        "int Serial_read(void);\n"+
+        "void Serial_flush(void);\n"+
+        "int Serial_beginChecked(unsigned long baud);\n"+
+        "uint8_t Serial_overflow(void);\n"+
+        "void setup(void);\n"+
+        "void loop(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class HardwareSerial {\n"+
+        "public:\n"+
+        "    void begin(unsigned long baud) { Serial_begin(baud); }\n"+
+        "    void write(uint8_t c) { Serial_write(c); }\n"+
+        "    void print(const char *s) { Serial_print(s); }\n"+
+        "    void println(const char *s) { Serial_println(s); }\n"+
+        "    void printInt(long x) { Serial_printInt(x); }\n"+
+        "    void printlnInt(long x) { Serial_printlnInt(x); }\n"+
+        "    int available() { return Serial_available(); }\n"+
+        "    int read() { return Serial_read(); }\n"+
+        "    void flush() { Serial_flush(); }\n"+
+        "};\n"+
+        "static HardwareSerial Serial;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["BluetoothSerial.h"]="#ifndef DRAGON_BT_SERIAL_H\n"+
+        "#define DRAGON_BT_SERIAL_H\n"+
+        "#define DRAGON_BUFFERED_SERIAL 1\n"+
+        "#include <Arduino.h>\n"+
+        "/* UART serial profile modules (HC-05/HC-06, HM-10 transparent UART).\n"+
+        "   This is not an onboard Bluetooth radio stack. */\n"+
+        "int Bluetooth_begin(unsigned long baud);\n"+
+        "int Bluetooth_available(void);\n"+
+        "int Bluetooth_read(void);\n"+
+        "void Bluetooth_write(uint8_t value);\n"+
+        "void Bluetooth_print(const char *text);\n"+
+        "uint8_t Bluetooth_overflow(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class BluetoothSerial {\n"+
+        "public:\n"+
+        "    int begin(unsigned long baud) { return Bluetooth_begin(baud); }\n"+
+        "    int available() { return Bluetooth_available(); }\n"+
+        "    int read() { return Bluetooth_read(); }\n"+
+        "    void write(uint8_t value) { Bluetooth_write(value); }\n"+
+        "    void print(const char *text) { Bluetooth_print(text); }\n"+
+        "    uint8_t overflow() { return Bluetooth_overflow(); }\n"+
+        "};\n"+
+        "static BluetoothSerial Bluetooth;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["CAN.h"]="#ifndef DRAGON_CAN_H\n"+
+        "#define DRAGON_CAN_H\n"+
+        "#include <SPI.h>\n"+
+        "/* MCP2515, 16 MHz crystal only, 125/250/500 kbit/s. External CAN transceiver required.\n"+
+        "   mode: 0 normal, 1 loopback, 2 listen-only. Standard 11-bit data frames. */\n"+
+        "int CAN_begin(uint8_t cs,uint16_t kbps,uint8_t mode);\n"+
+        "int CAN_set(uint8_t index,uint8_t value);\n"+
+        "int CAN_send(uint16_t id,uint8_t length);\n"+
+        "int CAN_poll(void); /* 1 frame, 0 none, -1 error/unsupported */\n"+
+        "uint16_t CAN_id(void);\n"+
+        "uint8_t CAN_length(void);\n"+
+        "int CAN_read(uint8_t index);\n"+
+        "int CAN_errors(void);\n"+
+        "#endif\n"+
+        "\n"
+    m["DMD.h"]="#ifndef DRAGON_DMD_H\n"+
+        "#define DRAGON_DMD_H\n"+
+        "#include <Arduino.h>\n"+
+        "/* One 32x16 1/4-scan HUB12 panel, byte-interleaved rows 12,8,4,0.\n"+
+        "   Choose enable polarity for the actual board. Uses hardware SPI, dedicated bus. */\n"+
+        "int DMD_begin(uint8_t a,uint8_t b,uint8_t latch,uint8_t oe,uint8_t enableHigh,uint8_t pixelsActiveLow);\n"+
+        "void DMD_clear(void);\n"+
+        "void DMD_pixel(uint8_t x,uint8_t y,uint8_t on);\n"+
+        "void DMD_scan(void);\n"+
+        "void DMD_text(int x,int y,const char *text);\n"+
+        "void DMD_blank(void);\n"+
+        "int DMD_autoRefresh(void);\n"+
+        "void DMD_stopRefresh(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class DragonDMD {\n"+
+        "public:\n"+
+        "    int begin(uint8_t a,uint8_t b,uint8_t latch,uint8_t oe,uint8_t enableHigh,uint8_t pixelsActiveLow) { return DMD_begin(a,b,latch,oe,enableHigh,pixelsActiveLow); }\n"+
+        "    void clear() { DMD_clear(); }\n"+
+        "    void pixel(uint8_t x,uint8_t y,uint8_t on) { DMD_pixel(x,y,on); }\n"+
+        "    void scan() { DMD_scan(); }\n"+
+        "    void text(int x,int y,const char *value) { DMD_text(x,y,value); }\n"+
+        "    int autoRefresh() { return DMD_autoRefresh(); }\n"+
+        "    void stopRefresh() { DMD_stopRefresh(); }\n"+
+        "};\n"+
+        "static DragonDMD DMD;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["DS3231.h"]="#ifndef DRAGON_DS3231_H\n"+
+        "#define DRAGON_DS3231_H\n"+
+        "#include <Wire.h>\n"+
+        "/* 24-hour mode, 2000-2099. read() validates calendar; oscillator-stop flag exposed. */\n"+
+        "int RTC_read(void);\n"+
+        "int RTC_set(uint8_t year,uint8_t month,uint8_t day,uint8_t weekday,uint8_t hour,uint8_t minute,uint8_t second);\n"+
+        "int RTC_year(void);\n"+
+        "int RTC_month(void);\n"+
+        "int RTC_day(void);\n"+
+        "int RTC_weekday(void);\n"+
+        "int RTC_hour(void);\n"+
+        "int RTC_minute(void);\n"+
+        "int RTC_second(void);\n"+
+        "int RTC_lostPower(void);\n"+
+        "#endif\n"+
+        "\n"
+    m["EEPROM.h"]="#ifndef DRAGON_EEPROM_H\n"+
+        "#define DRAGON_EEPROM_H\n"+
+        "#include <Arduino.h>\n"+
+        "int EEPROM_read(uint16_t address);\n"+
+        "int EEPROM_write(uint16_t address,uint8_t value);\n"+
+        "int EEPROM_update(uint16_t address,uint8_t value);\n"+
+        "uint16_t EEPROM_length(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class EEPROMClass {\n"+
+        "public:\n"+
+        "    int read(uint16_t address) { return EEPROM_read(address); }\n"+
+        "    int write(uint16_t address,uint8_t value) { return EEPROM_write(address,value); }\n"+
+        "    int update(uint16_t address,uint8_t value) { return EEPROM_update(address,value); }\n"+
+        "    uint16_t length() { return EEPROM_length(); }\n"+
+        "};\n"+
+        "static EEPROMClass EEPROM;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["ESP8266_AT.h"]="#ifndef DRAGON_ESP_AT_H\n"+
+        "#define DRAGON_ESP_AT_H\n"+
+        "#define DRAGON_BUFFERED_SERIAL 1\n"+
+        "#include <Arduino.h>\n"+
+        "/* ESP8266/ESP32 running ESP-AT firmware, on the hardware USART.\n"+
+        "   Binary TCP frames, multiple connections, one 256-byte receive buffer. */\n"+
+        "#define ESP_AT_MAX_FRAME 256\n"+
+        "int ESP_begin(unsigned long baud);\n"+
+        "int ESP_join(const char *ssid, const char *password);\n"+
+        "int ESP_accessPoint(const char *ssid, const char *password, uint8_t channel);\n"+
+        "int ESP_server(uint16_t port);\n"+
+        "int ESP_stopServer(void);\n"+
+        "int ESP_connect(uint8_t id, const char *host, uint16_t port);\n"+
+        "int ESP_send(uint8_t id, const uint8_t *data, uint16_t size);\n"+
+        "int ESP_sendText(uint8_t id, const char *text);\n"+
+        "int ESP_close(uint8_t id);\n"+
+        "/* Call poll frequently. Returns frame length, 0 if no frame, -1 if transport desynchronized. */\n"+
+        "int ESP_poll(void);\n"+
+        "int ESP_client(void);\n"+
+        "int ESP_read(void);\n"+
+        "uint16_t ESP_dropped(void);\n"+
+        "/* Changes when the modem reports closure of the given link. */\n"+
+        "uint16_t ESP_linkEpoch(uint8_t id);\n"+
+        "/* HTTP/1.0 close-delimited GET server: one request at a time, bounded path/headers. */\n"+
+        "int ESP_httpBegin(uint16_t port);\n"+
+        "int ESP_httpPoll(void);\n"+
+        "const char *ESP_httpPath(void);\n"+
+        "int ESP_httpReply(uint16_t status, const char *body);\n"+
+        "\n"+
+        "#ifdef __cplusplus\n"+
+        "class ESPAT {\n"+
+        "public:\n"+
+        "    int begin(unsigned long baud) { return ESP_begin(baud); }\n"+
+        "    int join(const char *ssid,const char *password) { return ESP_join(ssid,password); }\n"+
+        "    int accessPoint(const char *ssid,const char *password,uint8_t channel) { return ESP_accessPoint(ssid,password,channel); }\n"+
+        "    int server(uint16_t port) { return ESP_server(port); }\n"+
+        "    int stopServer() { return ESP_stopServer(); }\n"+
+        "    int connect(uint8_t id,const char *host,uint16_t port) { return ESP_connect(id,host,port); }\n"+
+        "    int sendText(uint8_t id,const char *text) { return ESP_sendText(id,text); }\n"+
+        "    int close(uint8_t id) { return ESP_close(id); }\n"+
+        "    int poll() { return ESP_poll(); }\n"+
+        "    int client() { return ESP_client(); }\n"+
+        "    int read() { return ESP_read(); }\n"+
+        "    int httpBegin(uint16_t port) { return ESP_httpBegin(port); }\n"+
+        "    int httpPoll() { return ESP_httpPoll(); }\n"+
+        "    const char *httpPath() { return ESP_httpPath(); }\n"+
+        "    int httpReply(uint16_t status,const char *body) { return ESP_httpReply(status,body); }\n"+
+        "};\n"+
+        "static ESPAT WiFi;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["FAT32.h"]="#ifndef DRAGON_FAT32_H\n"+
+        "#define DRAGON_FAT32_H\n"+
+        "#include <SD.h>\n"+
+        "/* One open short-name file. No long filenames or directory creation. */\n"+
+        "int FAT_begin(uint8_t cs);\n"+
+        "int FAT_mount(void);\n"+
+        "int FAT_open(const char *path);\n"+
+        "int FAT_create(const char *path); /* fail if exists; parent directory must exist */\n"+
+        "int FAT_append(uint8_t value); /* append one byte; allocates clusters as required */\n"+
+        "void FAT_close(void);\n"+
+        "uint32_t FAT_size(void);\n"+
+        "uint32_t FAT_position(void);\n"+
+        "int FAT_seek(uint32_t position);\n"+
+        "int FAT_read(void);\n"+
+        "int FAT_overwrite(uint8_t value);\n"+
+        "int FAT_error(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class FAT32Class {\n"+
+        "public:\n"+
+        "    int begin(uint8_t cs) { return FAT_begin(cs); }\n"+
+        "    int open(const char *path) { return FAT_open(path); }\n"+
+        "    int create(const char *path) { return FAT_create(path); }\n"+
+        "    int append(uint8_t v) { return FAT_append(v); }\n"+
+        "    void close() { FAT_close(); }\n"+
+        "    uint32_t size() { return FAT_size(); }\n"+
+        "    uint32_t position() { return FAT_position(); }\n"+
+        "    int seek(uint32_t p) { return FAT_seek(p); }\n"+
+        "    int read() { return FAT_read(); }\n"+
+        "    int overwrite(uint8_t v) { return FAT_overwrite(v); }\n"+
+        "    int error() { return FAT_error(); }\n"+
+        "};\n"+
+        "static FAT32Class FAT32;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["LiquidCrystal.h"]="#ifndef DRAGON_LCD_H\n"+
+        "#define DRAGON_LCD_H\n"+
+        "#include <Arduino.h>\n"+
+        "/* HD44780-compatible display in four-bit mode, RW tied to GND. */\n"+
+        "int LCD_begin(uint8_t rs,uint8_t en,uint8_t d4,uint8_t d5,uint8_t d6,uint8_t d7,uint8_t columns,uint8_t rows);\n"+
+        "void LCD_clear(void);\n"+
+        "void LCD_home(void);\n"+
+        "void LCD_cursor(uint8_t column,uint8_t row);\n"+
+        "void LCD_write(uint8_t value);\n"+
+        "void LCD_print(const char *text);\n"+
+        "void LCD_display(uint8_t enabled);\n"+
+        "#endif\n"+
+        "\n"
+    m["MAX7219.h"]="#ifndef DRAGON_MAX7219_H\n"+
+        "#define DRAGON_MAX7219_H\n"+
+        "#include <Arduino.h>\n"+
+        "/* One MAX7219 module with software three-wire serial, MSB first. */\n"+
+        "int MAX7219_begin(uint8_t data,uint8_t clock,uint8_t latch);\n"+
+        "void MAX7219_row(uint8_t row,uint8_t bits);\n"+
+        "void MAX7219_clear(void);\n"+
+        "void MAX7219_intensity(uint8_t value);\n"+
+        "void MAX7219_enable(uint8_t enabled);\n"+
+        "#endif\n"+
+        "\n"
+    m["MQTT.h"]="#ifndef DRAGON_MQTT_H\n"+
+        "#define DRAGON_MQTT_H\n"+
+        "#include <NetTransport.h>\n"+
+        "/* MQTT 3.1.1, single plain TCP connection, clean session, QoS 0 only.\n"+
+        "   No credentials or TLS. 128-byte packet body cap; call poll frequently. */\n"+
+        "int MQTT_connect(uint8_t id,const char *host,uint16_t port,const char *client_id);\n"+
+        "int MQTT_publish(const char *topic,const char *message,uint8_t retain);\n"+
+        "int MQTT_subscribe(const char *filter);\n"+
+        "int MQTT_poll(void); /* 1 publication; 2 SUBACK; 0 no event; -1 disconnected/error */\n"+
+        "int MQTT_topicByte(uint8_t index);\n"+
+        "int MQTT_payloadByte(uint8_t index);\n"+
+        "uint8_t MQTT_topicLength(void);\n"+
+        "uint8_t MQTT_payloadLength(void);\n"+
+        "int MQTT_disconnect(void);\n"+
+        "#endif\n"+
+        "\n"
+    m["Motor.h"]="#ifndef DRAGON_MOTOR_H\n"+
+        "#define DRAGON_MOTOR_H\n"+
+        "#include <Arduino.h>\n"+
+        "/* PWM enable, two direction pins; external H-bridge required. */\n"+
+        "int Motor_begin(uint8_t enable,uint8_t in1,uint8_t in2);\n"+
+        "int Motor_speed(int speed); /* -255..255 */\n"+
+        "void Motor_stop(void);\n"+
+        "/* Four-wire full-step sequence; external suitable current-limited driver required. */\n"+
+        "int Stepper_begin(uint8_t a,uint8_t b,uint8_t c,uint8_t d);\n"+
+        "int Stepper_step(int steps,uint16_t interval_ms);\n"+
+        "void Stepper_release(void);\n"+
+        "#endif\n"+
+        "\n"
+    m["NativeBLE.h"]="#ifndef DRAGON_NATIVE_BLE_H\n"+
+        "#define DRAGON_NATIVE_BLE_H\n"+
+        "#include <stdint.h>\n"+
+        "/* Bluetooth LE host scan layer; HCI packet interface, not a controller.\n"+
+        "   Callback send accepts command bytes (opcode, length, parameters),\n"+
+        "   recv returns HCI event bytes (event code, length, parameters). No H4\n"+
+        "   type prefix. Provider must own controller initialization and timing. */\n"+
+        "int ble_hci_send(const uint8_t *p,uint16_t n);\n"+
+        "int ble_hci_recv(uint8_t *p,uint16_t cap);\n"+
+        "unsigned long millis(void);\n"+
+        "int BLE_scanStart(uint16_t interval,uint16_t window,uint8_t active);\n"+
+        "int BLE_scanStop(void);\n"+
+        "int BLE_poll(void); /* 1: report; 0: idle; -1: invalid event/transport */\n"+
+        "int BLE_addressByte(uint8_t i); /* on-wire little-endian order */\n"+
+        "int BLE_addressType(void);\n"+
+        "int BLE_eventType(void);\n"+
+        "int BLE_rssi(void); /* 127: unavailable */\n"+
+        "int BLE_dataLength(void);\n"+
+        "int BLE_dataByte(uint8_t i);\n"+
+        "#endif\n"+
+        "\n"
+    m["NativeTCP.h"]="#ifndef DRAGON_NATIVE_TCP_H\n"+
+        "#define DRAGON_NATIVE_TCP_H\n"+
+        "#include <NetTransport.h>\n"+
+        "/* One TCP connection; IPv4 packet interface. Link provider owns routing,\n"+
+        "   ARP, network association and clocks. Addresses use network byte order as\n"+
+        "   integers (e.g. 0xc0a80102). Callback send returns 1 on acceptance;\n"+
+        "   recv returns packet length, zero when idle, negative on error. */\n"+
+        "int net_link_send(const uint8_t *packet,uint16_t length);\n"+
+        "int net_link_recv(uint8_t *packet,uint16_t capacity);\n"+
+        "uint32_t net_random(void);\n"+
+        "void TCP_config(uint32_t local_ip);\n"+
+        "#endif\n"+
+        "\n"
+    m["NetAliases.h"]="#ifndef DRAGON_NET_ALIASES_H\n"+
+        "#define DRAGON_NET_ALIASES_H\n"+
+        "#ifdef __AVR__\n"+
+        "#define DN_connect ESP_connect\n"+
+        "#define DN_server ESP_server\n"+
+        "#define DN_poll ESP_poll\n"+
+        "#define DN_client ESP_client\n"+
+        "#define DN_read ESP_read\n"+
+        "#define DN_dropped ESP_dropped\n"+
+        "#define DN_linkEpoch ESP_linkEpoch\n"+
+        "#define DN_send ESP_send\n"+
+        "#define DN_sendText ESP_sendText\n"+
+        "#define DN_close ESP_close\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["NetTransport.h"]="#ifndef DRAGON_NET_TRANSPORT_H\n"+
+        "#define DRAGON_NET_TRANSPORT_H\n"+
+        "#include <stdint.h>\n"+
+        "#ifdef __AVR__\n"+
+        "#include <ESP8266_AT.h>\n"+
+        "#else\n"+
+        "unsigned long millis(void);\n"+
+        "int DN_connect(uint8_t id,const char *host,uint16_t port);\n"+
+        "int DN_server(uint16_t port);\n"+
+        "int DN_poll(void);\n"+
+        "int DN_client(void);\n"+
+        "int DN_read(void);\n"+
+        "uint16_t DN_dropped(void);\n"+
+        "uint16_t DN_linkEpoch(uint8_t id);\n"+
+        "int DN_send(uint8_t id,const uint8_t *p,uint16_t n);\n"+
+        "int DN_sendText(uint8_t id,const char *s);\n"+
+        "int DN_close(uint8_t id);\n"+
+        "#endif\n"+
+        "#include <NetAliases.h>\n"+
+        "#endif\n"+
+        "\n"
+    m["OLED.h"]="#ifndef DRAGON_OLED_H\n"+
+        "#define DRAGON_OLED_H\n"+
+        "#include <Wire.h>\n"+
+        "/* SSD1306 128x64 I2C panels, page mode, internal charge pump. No full framebuffer. */\n"+
+        "int OLED_begin(uint8_t addr);\n"+
+        "int OLED_clear(void);\n"+
+        "int OLED_cursor(uint8_t page,uint8_t column);\n"+
+        "int OLED_column(uint8_t value); /* eight vertical pixels */\n"+
+        "int OLED_print(const char *text); /* digits and uppercase A-Z */\n"+
+        "int OLED_on(uint8_t on);\n"+
+        "#endif\n"+
+        "\n"
+    m["SD.h"]="#ifndef DRAGON_SD_H\n"+
+        "#define DRAGON_SD_H\n"+
+        "#include <SPI.h>\n"+
+        "/* Raw 512-byte SD v2 card block driver, SPI mode. No filesystem.\n"+
+        "   Write operations overwrite the specified sector; never use on valuable data. */\n"+
+        "int SD_begin(uint8_t cs);\n"+
+        "int SD_readBlock(uint32_t sector);\n"+
+        "int SD_writeBlock(uint32_t sector);\n"+
+        "int SD_get(uint16_t index);\n"+
+        "int SD_set(uint16_t index,uint8_t value);\n"+
+        "uint8_t SD_highCapacity(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class SDClass {\n"+
+        "public:\n"+
+        "    int begin(uint8_t cs) { return SD_begin(cs); }\n"+
+        "    int readBlock(uint32_t sector) { return SD_readBlock(sector); }\n"+
+        "    int writeBlock(uint32_t sector) { return SD_writeBlock(sector); }\n"+
+        "    int get(uint16_t index) { return SD_get(index); }\n"+
+        "    int set(uint16_t index,uint8_t value) { return SD_set(index,value); }\n"+
+        "    uint8_t highCapacity() { return SD_highCapacity(); }\n"+
+        "};\n"+
+        "static SDClass SD;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["SPI.h"]="#ifndef DRAGON_SPI_H\n"+
+        "#define DRAGON_SPI_H\n"+
+        "#include <Arduino.h>\n"+
+        "void SPI_begin(void);\n"+
+        "void SPI_end(void);\n"+
+        "void SPI_configure(uint8_t mode, uint8_t bitOrder, uint8_t divisorCode);\n"+
+        "int SPI_transfer(uint8_t value);\n"+
+        "#ifdef __cplusplus\n"+
+        "class SPIClass {\n"+
+        "public:\n"+
+        "    void begin() { SPI_begin(); }\n"+
+        "    void end() { SPI_end(); }\n"+
+        "    int transfer(uint8_t value) { return SPI_transfer(value); }\n"+
+        "    void configure(uint8_t mode, uint8_t order, uint8_t divisor) { SPI_configure(mode,order,divisor); }\n"+
+        "};\n"+
+        "static SPIClass SPI;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["Sensors.h"]="#ifndef DRAGON_SENSORS_H\n"+
+        "#define DRAGON_SENSORS_H\n"+
+        "#include <Wire.h>\n"+
+        "/* I2C device helpers. All functions return 1/0 or -1 on error as documented. */\n"+
+        "int BH1750_begin(uint8_t addr);\n"+
+        "long BH1750_lux(void); /* integer lux; -1 on bus error */\n"+
+        "int SHT31_begin(uint8_t addr);\n"+
+        "int SHT31_read(void);\n"+
+        "long SHT31_temperature(void); /* hundredths Celsius */\n"+
+        "long SHT31_humidity(void); /* hundredths percent */\n"+
+        "int MPU6050_begin(uint8_t addr);\n"+
+        "int MPU6050_read(void);\n"+
+        "int MPU6050_axis(uint8_t axis); /* raw signed 16-bit ax ay az temp gx gy gz */\n"+
+        "int HCSR04_begin(uint8_t trigger,uint8_t echo);\n"+
+        "long HCSR04_mm(void); /* -1 timeout */\n"+
+        "#endif\n"+
+        "\n"
+    m["Servo.h"]="#ifndef DRAGON_SERVO_H\n"+
+        "#define DRAGON_SERVO_H\n"+
+        "#include <Arduino.h>\n"+
+        "uint8_t Servo_attach(uint8_t pin);\n"+
+        "void Servo_write(uint8_t slot, int angle);\n"+
+        "void Servo_writeMicroseconds(uint8_t slot, int micros);\n"+
+        "void Servo_detach(uint8_t slot);\n"+
+        "#ifdef __cplusplus\n"+
+        "class Servo {\n"+
+        "public:\n"+
+        "    uint8_t slot;\n"+
+        "    uint8_t attach(uint8_t pin) { if (slot) Servo_detach(slot); slot=Servo_attach(pin); return slot; }\n"+
+        "    void write(int angle) { Servo_write(slot,angle); }\n"+
+        "    void writeMicroseconds(int us) { Servo_writeMicroseconds(slot,us); }\n"+
+        "    void detach() { Servo_detach(slot); slot=0; }\n"+
+        "};\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["WebSocket.h"]="#ifndef DRAGON_WS_H\n"+
+        "#define DRAGON_WS_H\n"+
+        "#include <NetTransport.h>\n"+
+        "/* Plain RFC6455 server subset. One client, binary or ASCII text, FIN frames <=125.\n"+
+        "   No TLS, subprotocol, extensions, fragmentation or arbitrary UTF-8 text. */\n"+
+        "int WS_begin(uint16_t port);\n"+
+        "int WS_poll(void); /* 2 upgraded, 1 message, 0 idle, -1 closed/error */\n"+
+        "int WS_read(uint8_t index);\n"+
+        "uint8_t WS_length(void);\n"+
+        "uint8_t WS_opcode(void);\n"+
+        "int WS_sendText(const char *text);\n"+
+        "int WS_set(uint8_t index,uint8_t value);\n"+
+        "int WS_sendBinary(uint8_t size);\n"+
+        "int WS_close(void);\n"+
+        "#endif\n"+
+        "\n"
+    m["Wire.h"]="#ifndef DRAGON_WIRE_H\n"+
+        "#define DRAGON_WIRE_H\n"+
+        "#include <Arduino.h>\n"+
+        "void Wire_begin(void);\n"+
+        "int Wire_setClock(unsigned long frequency);\n"+
+        "void Wire_beginTransmission(uint8_t address);\n"+
+        "uint8_t Wire_write(uint8_t value);\n"+
+        "uint8_t Wire_endTransmission(void);\n"+
+        "uint8_t Wire_endTransmissionStop(uint8_t stop);\n"+
+        "uint8_t Wire_requestFrom(uint8_t address, uint8_t count);\n"+
+        "uint8_t Wire_requestFromStop(uint8_t address,uint8_t count,uint8_t stop);\n"+
+        "int Wire_available(void);\n"+
+        "int Wire_read(void);\n"+
+        "#ifdef __cplusplus\n"+
+        "class TwoWire {\n"+
+        "public:\n"+
+        "    void begin() { Wire_begin(); }\n"+
+        "    int setClock(unsigned long frequency) { return Wire_setClock(frequency); }\n"+
+        "    void beginTransmission(uint8_t address) { Wire_beginTransmission(address); }\n"+
+        "    uint8_t write(uint8_t value) { return Wire_write(value); }\n"+
+        "    uint8_t endTransmission() { return Wire_endTransmission(); }\n"+
+        "    uint8_t endTransmissionStop(uint8_t stop) { return Wire_endTransmissionStop(stop); }\n"+
+        "    uint8_t requestFrom(uint8_t address,uint8_t count) { return Wire_requestFrom(address,count); }\n"+
+        "    uint8_t requestFromStop(uint8_t addr,uint8_t count,uint8_t stop) { return Wire_requestFromStop(addr,count,stop); }\n"+
+        "    int available() { return Wire_available(); }\n"+
+        "    int read() { return Wire_read(); }\n"+
+        "};\n"+
+        "static TwoWire Wire;\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["__arduino.c"]="#include <Arduino.h>\n"+
+        "/* pin -> port: 0..7 = PORTD, 8..13 = PORTB bits 0..5, 14..19 = PORTC bits 0..5 */\n"+
+        "static volatile uint8_t *pin_ddr(uint8_t p) { return p < 8 ? &DDRD : (p < 14 ? &DDRB : &DDRC); }\n"+
+        "static volatile uint8_t *pin_port(uint8_t p) { return p < 8 ? &PORTD : (p < 14 ? &PORTB : &PORTC); }\n"+
+        "static volatile uint8_t *pin_pin(uint8_t p) { return p < 8 ? &PIND : (p < 14 ? &PINB : &PINC); }\n"+
+        "static uint8_t pin_bit(uint8_t p) { return p < 8 ? p : (p < 14 ? p - 8 : p - 14); }\n"+
+        "#ifndef DRAGON_QEMU_TIMER1\n"+
+        "static volatile unsigned long t0_overflows = 0;\n"+
+        "static volatile unsigned long t0_millis = 0;\n"+
+        "static volatile uint8_t t0_fract = 0;\n"+
+        "ISR(TIMER0_OVF_vect) {\n"+
+        "    unsigned long m = t0_millis; uint8_t f = t0_fract;\n"+
+        "    m += 1; f += 3;\n"+
+        "    if (f >= 125) { f -= 125; m += 1; }\n"+
+        "    t0_fract = f; t0_millis = m; t0_overflows++;\n"+
+        "}\n"+
+        "void init(void) {\n"+
+        "    sei();\n"+
+        "    TCCR0A = _BV(WGM01) | _BV(WGM00);\n"+
+        "    TCCR0B = _BV(CS01) | _BV(CS00);\n"+
+        "    TIMSK0 |= _BV(TOIE0);\n"+
+        "    TCCR1B = _BV(CS11) | _BV(CS10);\n"+
+        "    TCCR1A = _BV(WGM10);\n"+
+        "    TCCR2B = _BV(CS22);\n"+
+        "    TCCR2A = _BV(WGM20);\n"+
+        "    ADCSRA |= _BV(ADPS2) | _BV(ADPS1) | _BV(ADPS0);\n"+
+        "    ADCSRA |= _BV(ADEN);\n"+
+        "}\n"+
+        "unsigned long millis(void) { unsigned long m; uint8_t s = SREG; cli(); m = t0_millis; SREG = s; return m; }\n"+
+        "unsigned long micros(void) {\n"+
+        "    unsigned long m; uint8_t t; uint8_t s = SREG; cli();\n"+
+        "    m = t0_overflows; t = TCNT0;\n"+
+        "    if ((TIFR0 & _BV(TOV0)) && (t < 255)) m++;\n"+
+        "    SREG = s;\n"+
+        "    return ((m << 8) + t) * 4;\n"+
+        "}\n"+
+        "#else\n"+
+        "/* Test configuration: QEMU's ATmega328P model does not raise Timer0 interrupts, so the clock runs from Timer1. */\n"+
+        "static volatile unsigned long t1_overflows = 0;\n"+
+        "ISR(TIMER1_OVF_vect) { t1_overflows++; }\n"+
+        "void init(void) {\n"+
+        "    sei();\n"+
+        "    TCCR1A = 0; TCCR1B = _BV(CS11) | _BV(CS10); TIMSK1 = _BV(TOIE1);\n"+
+        "}\n"+
+        "unsigned long micros(void) {\n"+
+        "    unsigned long m; uint16_t t; uint8_t s = SREG; cli();\n"+
+        "    m = t1_overflows; t = TCNT1;\n"+
+        "    SREG = s;\n"+
+        "    return ((m << 16) + t) * 4;\n"+
+        "}\n"+
+        "unsigned long millis(void) { return micros() / 1000; }\n"+
+        "#endif\n"+
+        "void delay(unsigned long ms) {\n"+
+        "    unsigned long start = micros();\n"+
+        "    while (ms > 0) {\n"+
+        "        while (ms > 0 && (micros() - start) >= 1000) { ms--; start += 1000; }\n"+
+        "    }\n"+
+        "}\n"+
+        "void delayMicroseconds(unsigned int us) { while (us--) { __delay_cycles(15); } }\n"+
+        "void pinMode(uint8_t pin, uint8_t mode) {\n"+
+        "    if (pin>19 || mode>2) return;\n"+
+        "    uint8_t b = _BV(pin_bit(pin)); volatile uint8_t *ddr = pin_ddr(pin); volatile uint8_t *port = pin_port(pin);\n"+
+        "    uint8_t s = SREG; cli();\n"+
+        "    if (mode == OUTPUT) { *ddr |= b; }\n"+
+        "    else { *ddr &= (uint8_t)~b; if (mode == INPUT_PULLUP) { *port |= b; } else { *port &= (uint8_t)~b; } }\n"+
+        "    SREG = s;\n"+
+        "}\n"+
+        "static void pwm_off(uint8_t pin) {\n"+
+        "    switch (pin) {\n"+
+        "    case 3: TCCR2A &= (uint8_t)~_BV(COM2B1); break;\n"+
+        "    case 5: TCCR0A &= (uint8_t)~_BV(COM0B1); break;\n"+
+        "    case 6: TCCR0A &= (uint8_t)~_BV(COM0A1); break;\n"+
+        "    case 9: TCCR1A &= (uint8_t)~_BV(COM1A1); break;\n"+
+        "    case 10: TCCR1A &= (uint8_t)~_BV(COM1B1); break;\n"+
+        "    case 11: TCCR2A &= (uint8_t)~_BV(COM2A1); break;\n"+
+        "    default: break;\n"+
+        "    }\n"+
+        "}\n"+
+        "void digitalWrite(uint8_t pin, uint8_t val) {\n"+
+        "    if (pin>19) return;\n"+
+        "    uint8_t b = _BV(pin_bit(pin)); volatile uint8_t *port = pin_port(pin);\n"+
+        "    pwm_off(pin);\n"+
+        "    uint8_t s = SREG; cli();\n"+
+        "    if (val == LOW) { *port &= (uint8_t)~b; } else { *port |= b; }\n"+
+        "    SREG = s;\n"+
+        "}\n"+
+        "int digitalRead(uint8_t pin) {\n"+
+        "    if (pin>19) return LOW;\n"+
+        "    pwm_off(pin);\n"+
+        "    return (*pin_pin(pin) & _BV(pin_bit(pin))) ? HIGH : LOW;\n"+
+        "}\n"+
+        "int analogRead(uint8_t pin) {\n"+
+        "    if (pin >= 14) { pin -= 14; }\n"+
+        "    if (pin>7) return -1;\n"+
+        "    ADMUX = _BV(REFS0) | (pin & 7);\n"+
+        "    ADCSRA |= _BV(ADSC);\n"+
+        "    while (ADCSRA & _BV(ADSC)) { }\n"+
+        "    return ADC;\n"+
+        "}\n"+
+        "void analogWrite(uint8_t pin, int val) {\n"+
+        "    if (pin>19) return;\n"+
+        "    if (val <= 0) { digitalWrite(pin, LOW); return; }\n"+
+        "    if (val >= 255) { digitalWrite(pin, HIGH); return; }\n"+
+        "    pinMode(pin, OUTPUT);\n"+
+        "    switch (pin) {\n"+
+        "    case 3: TCCR2A |= _BV(COM2B1); OCR2B = val; break;\n"+
+        "    case 5: TCCR0A |= _BV(COM0B1); OCR0B = val; break;\n"+
+        "    case 6: TCCR0A |= _BV(COM0A1); OCR0A = val; break;\n"+
+        "    case 9: TCCR1A |= _BV(COM1A1); OCR1A = val; break;\n"+
+        "    case 10: TCCR1A |= _BV(COM1B1); OCR1B = val; break;\n"+
+        "    case 11: TCCR2A |= _BV(COM2A1); OCR2A = val; break;\n"+
+        "    default: digitalWrite(pin, val < 128 ? LOW : HIGH); break;\n"+
+        "    }\n"+
+        "}\n"+
+        "long map(long x, long in_min, long in_max, long out_min, long out_max) {\n"+
+        "    return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;\n"+
+        "}\n"+
+        "static unsigned long rnd_state = 1;\n"+
+        "void randomSeed(unsigned long seed) { if (seed != 0) { rnd_state = seed; } }\n"+
+        "long random(long max) {\n"+
+        "    rnd_state = rnd_state * 1103515245UL + 12345UL;\n"+
+        "    if (max <= 0) { return 0; }\n"+
+        "    return (long)((rnd_state >> 8) % (unsigned long)max);\n"+
+        "}\n"+
+        "long random2(long lo, long hi) { return lo + random(hi - lo); }\n"+
+        "void shiftOut(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder, uint8_t val) {\n"+
+        "    for (uint8_t i = 0; i < 8; i++) {\n"+
+        "        if (bitOrder == LSBFIRST) { digitalWrite(dataPin, !!(val & (1 << i))); }\n"+
+        "        else { digitalWrite(dataPin, !!(val & (1 << (7 - i)))); }\n"+
+        "        digitalWrite(clockPin, HIGH);\n"+
+        "        digitalWrite(clockPin, LOW);\n"+
+        "    }\n"+
+        "}\n"+
+        "uint8_t shiftIn(uint8_t dataPin, uint8_t clockPin, uint8_t bitOrder) {\n"+
+        "    uint8_t value = 0;\n"+
+        "    for (uint8_t i = 0; i < 8; ++i) {\n"+
+        "        digitalWrite(clockPin, HIGH);\n"+
+        "        if (bitOrder == LSBFIRST) { value |= digitalRead(dataPin) << i; }\n"+
+        "        else { value |= digitalRead(dataPin) << (7 - i); }\n"+
+        "        digitalWrite(clockPin, LOW);\n"+
+        "    }\n"+
+        "    return value;\n"+
+        "}\n"+
+        "unsigned long pulseIn(uint8_t pin, uint8_t state, unsigned long timeout) {\n"+
+        "    unsigned long start = micros();\n"+
+        "    while (digitalRead(pin) == state) { if (micros() - start > timeout) { return 0; } }\n"+
+        "    while (digitalRead(pin) != state) { if (micros() - start > timeout) { return 0; } }\n"+
+        "    unsigned long t0 = micros();\n"+
+        "    while (digitalRead(pin) == state) { if (micros() - start > timeout) { return 0; } }\n"+
+        "    return micros() - t0;\n"+
+        "}\n"+
+        "static uint8_t serial_wrote;\n"+
+        "#ifdef DRAGON_BUFFERED_SERIAL\n"+
+        "static volatile uint8_t serial_rx[128], serial_head, serial_tail, serial_error;\n"+
+        "ISR(USART_RX_vect) {\n"+
+        "    uint8_t status=UCSR0A;\n"+
+        "    uint8_t value=UDR0;\n"+
+        "    uint8_t next=(serial_head+1)&127;\n"+
+        "    if ((status&(_BV(FE0)|_BV(DOR0)|_BV(UPE0))) || next==serial_tail) { serial_error=1; return; }\n"+
+        "    serial_rx[serial_head]=value;\n"+
+        "    serial_head=next;\n"+
+        "}\n"+
+        "#endif\n"+
+        "int Serial_beginChecked(unsigned long baud) {\n"+
+        "    if (baud<300 || baud>250000) return 0;\n"+
+        "    unsigned long divisor=(F_CPU+baud*4UL)/(baud*8UL);\n"+
+        "    if (divisor==0 || divisor>4096) return 0;\n"+
+        "    unsigned long actual=F_CPU/(8UL*divisor);\n"+
+        "    unsigned long error=actual>baud?actual-baud:baud-actual;\n"+
+        "    if (error*100UL>baud*3UL) return 0;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    UCSR0B=0;\n"+
+        "    UBRR0=(uint16_t)(divisor-1);\n"+
+        "    UCSR0A=_BV(U2X0)|_BV(TXC0);\n"+
+        "    UCSR0C=_BV(UCSZ01)|_BV(UCSZ00);\n"+
+        "    serial_wrote=0;\n"+
+        "#ifdef DRAGON_BUFFERED_SERIAL\n"+
+        "    serial_head=0; serial_tail=0; serial_error=0;\n"+
+        "    UCSR0B=_BV(RXEN0)|_BV(TXEN0)|_BV(RXCIE0);\n"+
+        "#else\n"+
+        "    UCSR0B=_BV(RXEN0)|_BV(TXEN0);\n"+
+        "#endif\n"+
+        "    SREG=saved;\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "void Serial_begin(unsigned long baud) { Serial_beginChecked(baud); }\n"+
+        "void Serial_write(uint8_t c) {\n"+
+        "    while (!(UCSR0A&_BV(UDRE0))) {}\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    UDR0=c; UCSR0A=_BV(U2X0)|_BV(TXC0); serial_wrote=1;\n"+
+        "    SREG=saved;\n"+
+        "}\n"+
+        "void Serial_print(const char *s) { while (*s) { Serial_write((uint8_t)*s++); } }\n"+
+        "void Serial_println(const char *s) { Serial_print(s); Serial_write('\\r'); Serial_write('\\n'); }\n"+
+        "void Serial_printBase(unsigned long v, uint8_t base) {\n"+
+        "    char buf[33]; uint8_t i = 0;\n"+
+        "    if (base < 2 || base > 36) { base = 10; }\n"+
+        "    if (v == 0) { Serial_write('0'); return; }\n"+
+        "    while (v) { uint8_t d = (uint8_t)(v % base); buf[i++] = d < 10 ? '0' + d : 'A' + d - 10; v /= base; }\n"+
+        "    while (i) { Serial_write((uint8_t)buf[--i]); }\n"+
+        "}\n"+
+        "void Serial_printInt(long v) {\n"+
+        "    if (v < 0) { Serial_write('-'); Serial_printBase((unsigned long)(-(v + 1)) + 1, 10); }\n"+
+        "    else { Serial_printBase((unsigned long)v, 10); }\n"+
+        "}\n"+
+        "void Serial_printlnInt(long v) { Serial_printInt(v); Serial_write('\\r'); Serial_write('\\n'); }\n"+
+        "#ifdef DRAGON_BUFFERED_SERIAL\n"+
+        "int Serial_available(void) { return (serial_head-serial_tail)&127; }\n"+
+        "int Serial_read(void) {\n"+
+        "    if (serial_head==serial_tail) return -1;\n"+
+        "    uint8_t value=serial_rx[serial_tail];\n"+
+        "    serial_tail=(serial_tail+1)&127;\n"+
+        "    return value;\n"+
+        "}\n"+
+        "uint8_t Serial_overflow(void) {\n"+
+        "    uint8_t saved=SREG; cli(); uint8_t error=serial_error; serial_error=0; SREG=saved; return error;\n"+
+        "}\n"+
+        "#else\n"+
+        "int Serial_available(void) { return (UCSR0A & _BV(RXC0)) ? 1 : 0; }\n"+
+        "int Serial_read(void) { if (UCSR0A & _BV(RXC0)) { return UDR0; } return -1; }\n"+
+        "uint8_t Serial_overflow(void) { return (UCSR0A&_BV(DOR0))!=0; }\n"+
+        "#endif\n"+
+        "void Serial_flush(void) { if (serial_wrote) { while (!(UCSR0A&_BV(TXC0))) {} } }\n"+
+        "\n"
+    m["can_impl.c"]="#ifdef DRAGON_CAN_H\n"+
+        "static uint8_t can_cs,can_ok,can_mode,can_bad,can_tx[8],can_rx[8],can_len;\n"+
+        "static uint16_t can_id;\n"+
+        "static void can_select(void) {SPI_configure(0,MSBFIRST,0);digitalWrite(can_cs,LOW);}\n"+
+        "static void can_release(void) {digitalWrite(can_cs,HIGH);}\n"+
+        "static int can_x(uint8_t v) {int r=SPI_transfer(v);if (r<0) {can_bad=1;return 0;}return r;}\n"+
+        "static uint8_t can_reg(uint8_t a) {can_select();can_x(3);can_x(a);uint8_t r=can_x(0);can_release();return r;}\n"+
+        "static void can_write(uint8_t a,uint8_t v) {can_select();can_x(2);can_x(a);can_x(v);can_release();}\n"+
+        "static void can_modify(uint8_t a,uint8_t mask,uint8_t v) {can_select();can_x(5);can_x(a);can_x(mask);can_x(v);can_release();}\n"+
+        "static int can_setmode(uint8_t mode) {\n"+
+        "    can_modify(0x0f,0xe0,mode);\n"+
+        "    for (uint16_t i=0;i<1000 && !can_bad;i++) if ((can_reg(0x0e)&0xe0)==mode) return 1;\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "int CAN_begin(uint8_t cs,uint16_t kbps,uint8_t mode) {\n"+
+        "    can_ok=0;can_bad=0;can_len=0;\n"+
+        "    if (cs>19 || cs==11 || cs==12 || cs==13 || mode>2) return 0;\n"+
+        "    uint8_t brp;\n"+
+        "    if (kbps==500) brp=0;else if (kbps==250) brp=1;else if (kbps==125) brp=3;else return 0;\n"+
+        "    can_cs=cs;SPI_begin();pinMode(cs,OUTPUT);digitalWrite(cs,HIGH);\n"+
+        "    can_select();can_x(0xc0);can_release();delay(5);\n"+
+        "    if (!can_setmode(0x80)) return 0;\n"+
+        "    /* 16 time quanta: SYNC 1, PROP 5, PH1 8, PH2 2; sample 87.5%. */\n"+
+        "    can_write(0x2a,brp);can_write(0x29,0xbc);can_write(0x28,1);\n"+
+        "    if (can_reg(0x2a)!=brp || can_reg(0x29)!=0xbc || can_reg(0x28)!=1) return 0;\n"+
+        "    can_write(0x60,0x64);can_write(0x70,0x60); /* receive all, rollover */\n"+
+        "    can_write(0x2b,0);can_write(0x2c,0);can_write(0x30,0);\n"+
+        "    can_mode=mode;\n"+
+        "    can_ok=can_setmode(mode==0?0:mode==1?0x40:0x60);\n"+
+        "    return can_ok;\n"+
+        "}\n"+
+        "int CAN_set(uint8_t index,uint8_t value) {if (index>=8) return 0;can_tx[index]=value;return 1;}\n"+
+        "int CAN_send(uint16_t id,uint8_t length) {\n"+
+        "    if (!can_ok || can_mode==2 || id>2047 || length>8 || can_bad || (can_reg(0x30)&8)) return 0;\n"+
+        "    can_select();can_x(2);can_x(0x31);can_x(id>>3);can_x((id&7)<<5);can_x(0);can_x(0);can_x(length);\n"+
+        "    for (uint8_t i=0;i<length;i++) can_x(can_tx[i]);\n"+
+        "    can_release();\n"+
+        "    if (can_bad) return 0;\n"+
+        "    can_select();can_x(0x81);can_release();\n"+
+        "    return !can_bad; /* queued, not acknowledgement of delivery */\n"+
+        "}\n"+
+        "int CAN_poll(void) {\n"+
+        "    can_len=0;if (!can_ok || can_bad) return -1;\n"+
+        "    uint8_t flags=can_reg(0x2c),slot=0;\n"+
+        "    if (flags&1) slot=0;else if (flags&2) slot=1;else return can_bad?-1:0;\n"+
+        "    uint8_t a=slot?0x71:0x61;\n"+
+        "    can_select();can_x(3);can_x(a);\n"+
+        "    uint8_t hi=can_x(0),lo=can_x(0);can_x(0);can_x(0);uint8_t dlc=can_x(0);\n"+
+        "    uint8_t n=dlc&15;\n"+
+        "    if (n<=8) for (uint8_t i=0;i<n;i++) can_rx[i]=can_x(0);\n"+
+        "    can_release();can_modify(0x2c,slot?2:1,0);\n"+
+        "    if (can_bad || (lo&8) || (dlc&64) || n>8) return -1;\n"+
+        "    can_id=((uint16_t)hi<<3)|(lo>>5);can_len=n;return 1;\n"+
+        "}\n"+
+        "uint16_t CAN_id(void) {return can_id;}\n"+
+        "uint8_t CAN_length(void) {return can_len;}\n"+
+        "int CAN_read(uint8_t index) {return index<can_len?can_rx[index]:-1;}\n"+
+        "int CAN_errors(void) {if (!can_ok || can_bad) return -1;int e=can_reg(0x2d);return can_bad?-1:e;}\n"+
+        "#endif\n"+
+        "\n"
+    m["__devices.c"]="#ifdef DRAGON_EEPROM_H\n"+
+        "uint16_t EEPROM_length(void) { return 1024; }\n"+
+        "static int ee_wait(void) {\n"+
+        "    unsigned long start=millis();\n"+
+        "    while (EECR&_BV(EEPE)) { if (millis()-start>20) return 0; }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "int EEPROM_read(uint16_t address) {\n"+
+        "    if (address>=1024 || !ee_wait()) return -1;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    EEAR=address; EECR|=_BV(EERE); int value=EEDR; SREG=saved; return value;\n"+
+        "}\n"+
+        "int EEPROM_write(uint16_t address,uint8_t value) {\n"+
+        "    if (address>=1024 || !ee_wait()) return 0;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    EEAR=address; EEDR=value; EECR=0;\n"+
+        "    /* Must be adjacent machine instructions: EEPE within 4 cycles of EEMPE. */\n"+
+        "    __asm__ __volatile__(\"dragon_eeprom_commit\" ::: \"memory\");\n"+
+        "    SREG=saved; return ee_wait();\n"+
+        "}\n"+
+        "int EEPROM_update(uint16_t address,uint8_t value) {\n"+
+        "    int old=EEPROM_read(address); if (old<0) return 0; if (old==value) return 1;\n"+
+        "    return EEPROM_write(address,value);\n"+
+        "}\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_DMD_H\n"+
+        "static uint8_t dmd_pixels[64], dmd_a,dmd_b,dmd_latch,dmd_oe,dmd_enable,dmd_invert,dmd_row,dmd_ok,dmd_auto;\n"+
+        "static void dmd_out(uint8_t pin,uint8_t value) { digitalWrite(pin,value); }\n"+
+        "int DMD_begin(uint8_t a,uint8_t b,uint8_t latch,uint8_t oe,uint8_t enableHigh,uint8_t pixelsActiveLow) {\n"+
+        "    if (dmd_auto || a>19 || b>19 || latch>19 || oe>19 || a==b || a==latch || a==oe || b==latch || b==oe || latch==oe) return 0;\n"+
+        "    if ((a>=10 && a<=13) || (b>=10 && b<=13) || (latch>=10 && latch<=13) || (oe>=10 && oe<=13)) return 0;\n"+
+        "    dmd_a=a; dmd_b=b; dmd_latch=latch; dmd_oe=oe; dmd_enable=!!enableHigh; dmd_invert=!!pixelsActiveLow;\n"+
+        "    dmd_out(oe,!dmd_enable); pinMode(oe,OUTPUT);\n"+
+        "    pinMode(a,OUTPUT); pinMode(b,OUTPUT); pinMode(latch,OUTPUT); dmd_out(latch,LOW);\n"+
+        "    pinMode(SS,OUTPUT); digitalWrite(SS,HIGH); pinMode(MOSI,OUTPUT); pinMode(SCK,OUTPUT);\n"+
+        "    SPCR=_BV(SPE)|_BV(MSTR); SPSR=_BV(SPI2X); // mode zero, fosc/2\n"+
+        "    dmd_row=0; dmd_ok=1; DMD_clear(); return 1;\n"+
+        "}\n"+
+        "void DMD_clear(void) {\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    for (uint8_t i=0;i<64;i++) dmd_pixels[i]=0;\n"+
+        "    SREG=saved;\n"+
+        "}\n"+
+        "void DMD_pixel(uint8_t x,uint8_t y,uint8_t on) {\n"+
+        "    if (x>=32 || y>=16) return;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    uint8_t index=y*4+x/8; uint8_t mask=0x80>>(x&7);\n"+
+        "    if (on) dmd_pixels[index]|=mask; else dmd_pixels[index]&=~mask;\n"+
+        "    SREG=saved;\n"+
+        "}\n"+
+        "static const uint8_t dmd_font[180]={\n"+
+        "    126,9,9,9,126, /* A */\n"+
+        "    127,73,73,73,54, /* B */\n"+
+        "    62,65,65,65,65, /* C */\n"+
+        "    127,65,65,65,62, /* D */\n"+
+        "    127,73,73,73,65, /* E */\n"+
+        "    127,9,9,9,1, /* F */\n"+
+        "    62,65,73,73,58, /* G */\n"+
+        "    127,8,8,8,127, /* H */\n"+
+        "    65,65,127,65,65, /* I */\n"+
+        "    32,64,65,63,1, /* J */\n"+
+        "    127,8,20,34,65, /* K */\n"+
+        "    127,64,64,64,64, /* L */\n"+
+        "    127,2,12,2,127, /* M */\n"+
+        "    127,6,8,48,127, /* N */\n"+
+        "    62,65,65,65,62, /* O */\n"+
+        "    127,9,9,9,6, /* P */\n"+
+        "    62,65,81,33,94, /* Q */\n"+
+        "    127,9,25,41,70, /* R */\n"+
+        "    70,73,73,73,49, /* S */\n"+
+        "    1,1,127,1,1, /* T */\n"+
+        "    63,64,64,64,63, /* U */\n"+
+        "    31,32,64,32,31, /* V */\n"+
+        "    127,32,24,32,127, /* W */\n"+
+        "    99,20,8,20,99, /* X */\n"+
+        "    3,4,120,4,3, /* Y */\n"+
+        "    97,81,73,69,67, /* Z */\n"+
+        "    62,81,73,69,62, /* 0 */\n"+
+        "    0,66,127,64,0, /* 1 */\n"+
+        "    66,97,81,73,70, /* 2 */\n"+
+        "    65,73,73,73,54, /* 3 */\n"+
+        "    24,20,18,127,16, /* 4 */\n"+
+        "    79,73,73,73,49, /* 5 */\n"+
+        "    62,73,73,73,48, /* 6 */\n"+
+        "    1,113,9,5,3, /* 7 */\n"+
+        "    54,73,73,73,54, /* 8 */\n"+
+        "    6,73,73,73,62, /* 9 */\n"+
+        "};\n"+
+        "void DMD_text(int x,int y,const char *text) {\n"+
+        "    while (*text && x<32) {\n"+
+        "        uint8_t ch=*text++, index=255;\n"+
+        "        if (ch>='a' && ch<='z') ch-='a'-'A';\n"+
+        "        if (ch>='A' && ch<='Z') index=ch-'A';\n"+
+        "        else if (ch>='0' && ch<='9') index=26+ch-'0';\n"+
+        "        for (uint8_t col=0;col<6;col++) {\n"+
+        "            uint8_t bits=0; if (col<5 && index!=255) bits=dmd_font[index*5+col];\n"+
+        "            for (uint8_t row=0;row<7;row++) {\n"+
+        "                int px=x+col, py=y+row;\n"+
+        "                if (px>=0 && px<32 && py>=0 && py<16) DMD_pixel(px,py,(bits>>row)&1);\n"+
+        "            }\n"+
+        "        }\n"+
+        "        x+=6;\n"+
+        "    }\n"+
+        "}\n"+
+        "static int dmd_shift(uint8_t value) {\n"+
+        "    SPDR=dmd_invert?~value:value; uint16_t timeout=1024;\n"+
+        "    while (!(SPSR&_BV(SPIF))) { if (--timeout==0) return 0; }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "void DMD_scan(void) {\n"+
+        "    if (!dmd_ok) return;\n"+
+        "    dmd_out(dmd_oe,!dmd_enable);\n"+
+        "    for (uint8_t col=0;col<4;col++) {\n"+
+        "        for (uint8_t bank=4;bank>0;bank--) {\n"+
+        "            if (!dmd_shift(dmd_pixels[(dmd_row+(bank-1)*4)*4+col])) return;\n"+
+        "        }\n"+
+        "    }\n"+
+        "    dmd_out(dmd_a,dmd_row&1); dmd_out(dmd_b,(dmd_row>>1)&1);\n"+
+        "    dmd_out(dmd_latch,HIGH); dmd_out(dmd_latch,LOW);\n"+
+        "    dmd_out(dmd_oe,dmd_enable);\n"+
+        "    dmd_row=(dmd_row+1)&3;\n"+
+        "}\n"+
+        "void DMD_blank(void) { if (dmd_ok) dmd_out(dmd_oe,!dmd_enable); }\n"+
+        "ISR(TIMER2_COMPA_vect) { DMD_scan(); }\n"+
+        "int DMD_autoRefresh(void) {\n"+
+        "    if (!dmd_ok) return 0;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    TCCR2A=_BV(WGM21); TCCR2B=_BV(CS22)|_BV(CS21)|_BV(CS20);\n"+
+        "    OCR2A=31; TCNT2=0; TIFR2=_BV(OCF2A); TIMSK2=_BV(OCIE2A);\n"+
+        "    dmd_auto=1; SREG=saved; return 1;\n"+
+        "}\n"+
+        "void DMD_stopRefresh(void) {\n"+
+        "    uint8_t saved=SREG; cli(); TIMSK2&=~_BV(OCIE2A); dmd_auto=0; DMD_blank(); SREG=saved;\n"+
+        "}\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_MAX7219_H\n"+
+        "static uint8_t mx_data,mx_clock,mx_latch,mx_ok;\n"+
+        "static void mx_send(uint8_t reg,uint8_t data) {\n"+
+        "    if (!mx_ok) return;\n"+
+        "    digitalWrite(mx_latch,LOW); shiftOut(mx_data,mx_clock,MSBFIRST,reg); shiftOut(mx_data,mx_clock,MSBFIRST,data); digitalWrite(mx_latch,HIGH);\n"+
+        "}\n"+
+        "int MAX7219_begin(uint8_t data,uint8_t clock,uint8_t latch) {\n"+
+        "    if (data>19 || clock>19 || latch>19 || data==clock || data==latch || clock==latch) return 0;\n"+
+        "    mx_data=data; mx_clock=clock; mx_latch=latch;\n"+
+        "    pinMode(data,OUTPUT); pinMode(clock,OUTPUT); pinMode(latch,OUTPUT); digitalWrite(latch,HIGH); digitalWrite(clock,LOW);\n"+
+        "    mx_ok=1; mx_send(12,0); mx_send(15,0); mx_send(9,0); mx_send(11,7); mx_send(10,1); MAX7219_clear(); mx_send(12,1); return 1;\n"+
+        "}\n"+
+        "void MAX7219_row(uint8_t row,uint8_t bits) { if (row<8) mx_send(row+1,bits); }\n"+
+        "void MAX7219_clear(void) { for (uint8_t i=0;i<8;i++) MAX7219_row(i,0); }\n"+
+        "void MAX7219_intensity(uint8_t value) { if (value<=15) mx_send(10,value); }\n"+
+        "void MAX7219_enable(uint8_t enabled) { mx_send(12,!!enabled); }\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_LCD_H\n"+
+        "static uint8_t lcd_rs,lcd_en,lcd_pins[4],lcd_cols,lcd_rows,lcd_ok;\n"+
+        "static void lcd_nibble(uint8_t n) {\n"+
+        "    for (uint8_t i=0;i<4;i++) digitalWrite(lcd_pins[i],(n>>i)&1);\n"+
+        "    digitalWrite(lcd_en,HIGH); delayMicroseconds(2); digitalWrite(lcd_en,LOW); delayMicroseconds(60);\n"+
+        "}\n"+
+        "static void lcd_byte(uint8_t data,uint8_t rs) { if (!lcd_ok) return; digitalWrite(lcd_rs,rs); lcd_nibble(data>>4); lcd_nibble(data&15); }\n"+
+        "int LCD_begin(uint8_t rs,uint8_t en,uint8_t d4,uint8_t d5,uint8_t d6,uint8_t d7,uint8_t columns,uint8_t rows) {\n"+
+        "    uint8_t pins[6]={rs,en,d4,d5,d6,d7};\n"+
+        "    if (!columns || columns>40 || !(rows==1 || rows==2 || rows==4) || (rows==4 && columns>20)) return 0;\n"+
+        "    for (uint8_t i=0;i<6;i++) { if (pins[i]>19) return 0; for (uint8_t j=0;j<i;j++) if (pins[i]==pins[j]) return 0; }\n"+
+        "    lcd_rs=rs; lcd_en=en; lcd_cols=columns; lcd_rows=rows;\n"+
+        "    for (uint8_t i=0;i<4;i++) lcd_pins[i]=pins[i+2];\n"+
+        "    for (uint8_t i=0;i<6;i++) { digitalWrite(pins[i],LOW); pinMode(pins[i],OUTPUT); }\n"+
+        "    lcd_ok=1; delay(50); lcd_nibble(3); delay(5); lcd_nibble(3); delay(1); lcd_nibble(3); lcd_nibble(2);\n"+
+        "    lcd_byte(rows==1?0x20:0x28,0); lcd_byte(8,0); LCD_clear(); lcd_byte(6,0); lcd_byte(12,0); return 1;\n"+
+        "}\n"+
+        "void LCD_clear(void) { if (lcd_ok) { lcd_byte(1,0); delay(2); } }\n"+
+        "void LCD_home(void) { if (lcd_ok) { lcd_byte(2,0); delay(2); } }\n"+
+        "void LCD_cursor(uint8_t column,uint8_t row) {\n"+
+        "    if (!lcd_ok || column>=lcd_cols || row>=lcd_rows) return;\n"+
+        "    uint8_t base=0; if (row&1) base=0x40; if (row&2) base+=lcd_cols; lcd_byte(0x80+base+column,0);\n"+
+        "}\n"+
+        "void LCD_write(uint8_t value) { lcd_byte(value,1); }\n"+
+        "void LCD_print(const char *text) { while (*text) LCD_write(*text++); }\n"+
+        "void LCD_display(uint8_t enabled) { lcd_byte(enabled?12:8,0); }\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_SD_H\n"+
+        "static uint8_t sd_buf[512], sd_cs, sd_ok, sd_hc, sd_valid;\n"+
+        "static int sd_x(uint8_t value) { return SPI_transfer(value); }\n"+
+        "static void sd_release(void) { digitalWrite(sd_cs,HIGH); sd_x(255); }\n"+
+        "static int sd_ready(unsigned long timeout) {\n"+
+        "    unsigned long start=millis();\n"+
+        "    do { int b=sd_x(255); if (b<0) return 0; if (b==255) return 1; } while (millis()-start<timeout);\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "static int sd_cmd(uint8_t cmd,uint32_t arg,uint8_t crc) {\n"+
+        "    digitalWrite(sd_cs,LOW);\n"+
+        "    if (!sd_ready(500)) return -1;\n"+
+        "    if (sd_x(0x40|cmd)<0 || sd_x(arg>>24)<0 || sd_x(arg>>16)<0 || sd_x(arg>>8)<0 || sd_x(arg)<0 || sd_x(crc)<0) return -1;\n"+
+        "    for (uint8_t i=0;i<10;i++) {\n"+
+        "        int r=sd_x(255); if (r<0) return -1; if (!(r&128)) return r;\n"+
+        "    }\n"+
+        "    return -1;\n"+
+        "}\n"+
+        "static int sd_simple(uint8_t cmd,uint32_t arg,uint8_t crc) { int r=sd_cmd(cmd,arg,crc); sd_release(); return r; }\n"+
+        "int SD_begin(uint8_t cs) {\n"+
+        "    sd_ok=0; sd_valid=0; sd_hc=0;\n"+
+        "    if (cs>19 || cs==MOSI || cs==MISO || cs==SCK) return 0;\n"+
+        "    sd_cs=cs; digitalWrite(cs,HIGH); pinMode(cs,OUTPUT);\n"+
+        "    SPI_begin(); SPI_configure(0,MSBFIRST,3); // 125 kHz at 16 MHz\n"+
+        "    for (uint8_t i=0;i<10;i++) if (sd_x(255)<0) return 0;\n"+
+        "    unsigned long start=millis();\n"+
+        "    while (sd_simple(0,0,0x95)!=1) { if (millis()-start>1500) return 0; }\n"+
+        "    if (sd_cmd(8,0x1aa,0x87)!=1) { sd_release(); return 0; }\n"+
+        "    int a=sd_x(255),b=sd_x(255),c=sd_x(255),d=sd_x(255); sd_release();\n"+
+        "    if (a!=0 || b!=0 || c!=1 || d!=0xaa) return 0;\n"+
+        "    start=millis();\n"+
+        "    while (1) {\n"+
+        "        int r=sd_simple(55,0,1); if (r!=1 && r!=0) return 0;\n"+
+        "        r=sd_simple(41,0x40000000UL,1);\n"+
+        "        if (r==0) break;\n"+
+        "        if (r!=1 || millis()-start>2000) return 0;\n"+
+        "    }\n"+
+        "    if (sd_cmd(58,0,1)!=0) { sd_release(); return 0; }\n"+
+        "    a=sd_x(255); b=sd_x(255); c=sd_x(255); d=sd_x(255); sd_release();\n"+
+        "    if (a<0 || b<0 || c<0 || d<0 || !(a&128) || !(b&0x30)) return 0;\n"+
+        "    sd_hc=(a&64)!=0;\n"+
+        "    if (!sd_hc && sd_simple(16,512,1)!=0) return 0;\n"+
+        "    SPI_configure(0,MSBFIRST,0); sd_ok=1; return 1;\n"+
+        "}\n"+
+        "static uint16_t sd_crc(uint16_t crc,uint8_t b) {\n"+
+        "    crc^=(uint16_t)b<<8;\n"+
+        "    for (uint8_t i=0;i<8;i++) { if (crc&0x8000) crc=(crc<<1)^0x1021; else crc<<=1; }\n"+
+        "    return crc;\n"+
+        "}\n"+
+        "int SD_readBlock(uint32_t sector) {\n"+
+        "    sd_valid=0;\n"+
+        "    if (!sd_ok || (!sd_hc && sector>0x7fffffUL)) return 0;\n"+
+        "    if (sd_cmd(17,sd_hc?sector:sector*512UL,1)!=0) { sd_release(); return 0; }\n"+
+        "    unsigned long start=millis(); int r;\n"+
+        "    do { r=sd_x(255); } while (r==255 && millis()-start<300);\n"+
+        "    if (r!=0xfe) { sd_release(); return 0; }\n"+
+        "    uint16_t crc=0;\n"+
+        "    for (uint16_t i=0;i<512;i++) {\n"+
+        "        r=sd_x(255); if (r<0) { sd_release(); return 0; }\n"+
+        "        sd_buf[i]=r; crc=sd_crc(crc,r);\n"+
+        "    }\n"+
+        "    int hi=sd_x(255),lo=sd_x(255); sd_release();\n"+
+        "    if (hi<0 || lo<0 || crc!=(((uint16_t)hi<<8)|lo)) return 0;\n"+
+        "    sd_valid=1; return 1;\n"+
+        "}\n"+
+        "int SD_writeBlock(uint32_t sector) {\n"+
+        "    if (!sd_ok || !sd_valid || (!sd_hc && sector>0x7fffffUL)) return 0;\n"+
+        "    if (sd_cmd(24,sd_hc?sector:sector*512UL,1)!=0) { sd_release(); return 0; }\n"+
+        "    if (sd_x(255)<0 || sd_x(0xfe)<0) { sd_release(); return 0; }\n"+
+        "    uint16_t crc=0;\n"+
+        "    for (uint16_t i=0;i<512;i++) { crc=sd_crc(crc,sd_buf[i]); if (sd_x(sd_buf[i])<0) { sd_release(); return 0; } }\n"+
+        "    if (sd_x(crc>>8)<0 || sd_x(crc)<0) { sd_release(); return 0; }\n"+
+        "    int r=sd_x(255);\n"+
+        "    if (r<0 || (r&31)!=5 || !sd_ready(1000)) { sd_release(); return 0; }\n"+
+        "    sd_release(); return 1;\n"+
+        "}\n"+
+        "int SD_get(uint16_t index) { if (!sd_valid || index>=512) return -1; return sd_buf[index]; }\n"+
+        "int SD_set(uint16_t index,uint8_t value) { if (!sd_valid || index>=512) return 0; sd_buf[index]=value; return 1; }\n"+
+        "uint8_t SD_highCapacity(void) { return sd_ok && sd_hc; }\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_DS3231_H\n"+
+        "static uint8_t rtc_values[7], rtc_valid;\n"+
+        "static int rtc_bcd(uint8_t n) { if ((n&15)>9 || (n>>4)>9) return -1; return (n>>4)*10+(n&15); }\n"+
+        "static uint8_t rtc_bin(uint8_t n) { return (n/10)*16+(n%10); }\n"+
+        "static int rtc_date(uint8_t year,uint8_t month,uint8_t day) {\n"+
+        "    if (year>99 || month<1 || month>12 || day<1) return 0;\n"+
+        "    uint8_t limit=31;\n"+
+        "    if (month==4 || month==6 || month==9 || month==11) limit=30;\n"+
+        "    else if (month==2) limit=(year%4==0)?29:28;\n"+
+        "    return day<=limit;\n"+
+        "}\n"+
+        "static int rtc_reg(uint8_t reg) {\n"+
+        "    Wire_beginTransmission(0x68); Wire_write(reg); if (Wire_endTransmission()) return -1;\n"+
+        "    if (Wire_requestFrom(0x68,1)!=1) return -1; return Wire_read();\n"+
+        "}\n"+
+        "int RTC_read(void) {\n"+
+        "    rtc_valid=0;\n"+
+        "    Wire_beginTransmission(0x68); Wire_write(0); if (Wire_endTransmission()) return 0;\n"+
+        "    if (Wire_requestFrom(0x68,7)!=7) return 0;\n"+
+        "    for (uint8_t i=0;i<7;i++) { int v=Wire_read(); if (v<0) return 0; rtc_values[i]=v; }\n"+
+        "    if ((rtc_values[2]&0x40) || (rtc_values[5]&0x80)) return 0;\n"+
+        "    for (uint8_t i=0;i<7;i++) { int v=rtc_bcd(rtc_values[i]); if (v<0) return 0; rtc_values[i]=v; }\n"+
+        "    if (rtc_values[0]>59 || rtc_values[1]>59 || rtc_values[2]>23 || rtc_values[3]<1 || rtc_values[3]>7 || !rtc_date(rtc_values[6],rtc_values[5],rtc_values[4])) return 0;\n"+
+        "    rtc_valid=1; return 1;\n"+
+        "}\n"+
+        "int RTC_set(uint8_t year,uint8_t month,uint8_t day,uint8_t weekday,uint8_t hour,uint8_t minute,uint8_t second) {\n"+
+        "    rtc_valid=0;\n"+
+        "    if (!rtc_date(year,month,day) || weekday<1 || weekday>7 || hour>23 || minute>59 || second>59) return 0;\n"+
+        "    Wire_beginTransmission(0x68); Wire_write(0);\n"+
+        "    Wire_write(rtc_bin(second)); Wire_write(rtc_bin(minute)); Wire_write(rtc_bin(hour)); Wire_write(weekday); Wire_write(rtc_bin(day)); Wire_write(rtc_bin(month)); Wire_write(rtc_bin(year));\n"+
+        "    if (Wire_endTransmission()) return 0;\n"+
+        "    int status=rtc_reg(0x0f); if (status<0) return 0;\n"+
+        "    Wire_beginTransmission(0x68); Wire_write(0x0f); Wire_write(status&0x7f); return Wire_endTransmission()==0;\n"+
+        "}\n"+
+        "int RTC_year(void) { return rtc_valid?2000+rtc_values[6]:-1; }\n"+
+        "int RTC_month(void) { return rtc_valid?rtc_values[5]:-1; }\n"+
+        "int RTC_day(void) { return rtc_valid?rtc_values[4]:-1; }\n"+
+        "int RTC_weekday(void) { return rtc_valid?rtc_values[3]:-1; }\n"+
+        "int RTC_hour(void) { return rtc_valid?rtc_values[2]:-1; }\n"+
+        "int RTC_minute(void) { return rtc_valid?rtc_values[1]:-1; }\n"+
+        "int RTC_second(void) { return rtc_valid?rtc_values[0]:-1; }\n"+
+        "int RTC_lostPower(void) { int status=rtc_reg(0x0f); return status<0?-1:!!(status&0x80); }\n"+
+        "#endif\n"+
+        "\n"
+    m["extra_impl.c"]="#ifdef DRAGON_SENSORS_H\n"+
+        "static uint8_t bh_addr,sht_addr,mpu_addr;\n"+
+        "static int16_t mpu_values[7];\n"+
+        "static long sht_t,sht_h;\n"+
+        "static uint8_t hc_trig,hc_echo,hc_ok;\n"+
+        "static int sensor_write(uint8_t addr,uint8_t a,uint8_t b,uint8_t count) {\n"+
+        "    Wire_beginTransmission(addr);Wire_write(a);if (count==2) Wire_write(b);\n"+
+        "    return Wire_endTransmission()==0;\n"+
+        "}\n"+
+        "int BH1750_begin(uint8_t addr) {\n"+
+        "    bh_addr=0;if (addr!=0x23 && addr!=0x5c) return 0;\n"+
+        "    if (!sensor_write(addr,1,0,1) || !sensor_write(addr,0x10,0,1)) return 0;\n"+
+        "    bh_addr=addr;delay(180);return 1;\n"+
+        "}\n"+
+        "long BH1750_lux(void) {\n"+
+        "    if (!bh_addr || Wire_requestFrom(bh_addr,2)!=2) return -1;\n"+
+        "    uint16_t v=(uint16_t)Wire_read()<<8;v|=Wire_read();return (long)v*5/6;\n"+
+        "}\n"+
+        "static uint8_t sht_crc(uint8_t a,uint8_t b) {\n"+
+        "    uint8_t crc=255;\n"+
+        "    crc^=a;for (uint8_t i=0;i<8;i++) crc=crc&128?(crc<<1)^0x31:crc<<1;\n"+
+        "    crc^=b;for (uint8_t j=0;j<8;j++) crc=crc&128?(crc<<1)^0x31:crc<<1;\n"+
+        "    return crc;\n"+
+        "}\n"+
+        "int SHT31_begin(uint8_t addr) {\n"+
+        "    sht_addr=0;if (addr!=0x44 && addr!=0x45) return 0;\n"+
+        "    if (!sensor_write(addr,0x30,0xa2,2)) return 0;\n"+
+        "    delay(2);sht_addr=addr;return 1;\n"+
+        "}\n"+
+        "int SHT31_read(void) {\n"+
+        "    if (!sht_addr || !sensor_write(sht_addr,0x24,0,2)) return 0;\n"+
+        "    delay(16);if (Wire_requestFrom(sht_addr,6)!=6) return 0;\n"+
+        "    uint8_t a=Wire_read(),b=Wire_read(),c=Wire_read(),d=Wire_read(),e=Wire_read(),f=Wire_read();\n"+
+        "    if (sht_crc(a,b)!=c || sht_crc(d,e)!=f) return 0;\n"+
+        "    uint16_t t=((uint16_t)a<<8)|b,h=((uint16_t)d<<8)|e;\n"+
+        "    sht_t=(long)((uint32_t)t*17500UL/65535UL)-4500L;\n"+
+        "    sht_h=(long)((uint32_t)h*10000UL/65535UL);return 1;\n"+
+        "}\n"+
+        "long SHT31_temperature(void) {return sht_t;}\n"+
+        "long SHT31_humidity(void) {return sht_h;}\n"+
+        "static int mpu_register(uint8_t addr,uint8_t reg) {\n"+
+        "    Wire_beginTransmission(addr);Wire_write(reg);\n"+
+        "    return Wire_endTransmissionStop(0)==0;\n"+
+        "}\n"+
+        "int MPU6050_begin(uint8_t addr) {\n"+
+        "    mpu_addr=0;if (addr!=0x68 && addr!=0x69) return 0;\n"+
+        "    if (!mpu_register(addr,0x75) || Wire_requestFrom(addr,1)!=1 || Wire_read()!=0x68) return 0;\n"+
+        "    if (!sensor_write(addr,0x6b,0,2) || !sensor_write(addr,0x1b,0,2) || !sensor_write(addr,0x1c,0,2)) return 0;\n"+
+        "    delay(100);mpu_addr=addr;return 1;\n"+
+        "}\n"+
+        "int MPU6050_read(void) {\n"+
+        "    if (!mpu_addr || !mpu_register(mpu_addr,0x3b) || Wire_requestFrom(mpu_addr,14)!=14) return 0;\n"+
+        "    for (uint8_t i=0;i<7;i++) {\n"+
+        "        uint16_t hi=Wire_read();mpu_values[i]=(int16_t)((hi<<8)|Wire_read());\n"+
+        "    }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "int MPU6050_axis(uint8_t axis) {return axis<7?mpu_values[axis]:0;}\n"+
+        "int HCSR04_begin(uint8_t trigger,uint8_t echo) {\n"+
+        "    hc_ok=0;if (trigger==echo || trigger>19 || echo>19) return 0;\n"+
+        "    hc_trig=trigger;hc_echo=echo;pinMode(trigger,OUTPUT);digitalWrite(trigger,LOW);pinMode(echo,INPUT);hc_ok=1;return 1;\n"+
+        "}\n"+
+        "long HCSR04_mm(void) {\n"+
+        "    if (!hc_ok) return -1;\n"+
+        "    digitalWrite(hc_trig,LOW);delayMicroseconds(2);digitalWrite(hc_trig,HIGH);delayMicroseconds(10);digitalWrite(hc_trig,LOW);\n"+
+        "    unsigned long us=pulseIn(hc_echo,HIGH,30000);\n"+
+        "    return us?(long)(us*343UL/2000UL):-1;\n"+
+        "}\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_OLED_H\n"+
+        "static uint8_t oled_addr,oled_page,oled_col;\n"+
+        "static int oled_command(uint8_t a) {\n"+
+        "    Wire_beginTransmission(oled_addr);Wire_write(0);Wire_write(a);return Wire_endTransmission()==0;\n"+
+        "}\n"+
+        "int OLED_begin(uint8_t addr) {\n"+
+        "    oled_addr=0;if (addr!=0x3c && addr!=0x3d) return 0;\n"+
+        "    oled_addr=addr;\n"+
+        "    const uint8_t initcmd[]={0xae,0xd5,0x80,0xa8,0x3f,0xd3,0,0x40,0x8d,0x14,0x20,2,0xa1,0xc8,0xda,0x12,0x81,0x7f,0xd9,0xf1,0xdb,0x40,0xa4,0xa6,0xaf};\n"+
+        "    for (uint8_t i=0;i<25;i++) if (!oled_command(initcmd[i])) {oled_addr=0;return 0;}\n"+
+        "    return OLED_clear();\n"+
+        "}\n"+
+        "int OLED_cursor(uint8_t page,uint8_t col) {\n"+
+        "    if (!oled_addr || page>7 || col>127) return 0;\n"+
+        "    if (!oled_command(0xb0|page) || !oled_command(col&15) || !oled_command(0x10|(col>>4))) return 0;\n"+
+        "    oled_page=page;oled_col=col;return 1;\n"+
+        "}\n"+
+        "int OLED_column(uint8_t value) {\n"+
+        "    if (!oled_addr || oled_col>=128) return 0;\n"+
+        "    Wire_beginTransmission(oled_addr);Wire_write(0x40);Wire_write(value);\n"+
+        "    if (Wire_endTransmission()!=0) return 0;\n"+
+        "    oled_col++;return 1;\n"+
+        "}\n"+
+        "int OLED_clear(void) {\n"+
+        "    if (!oled_addr) return 0;\n"+
+        "    for (uint8_t p=0;p<8;p++) {\n"+
+        "        if (!OLED_cursor(p,0)) return 0;\n"+
+        "        for (uint8_t c=0;c<8;c++) {\n"+
+        "            Wire_beginTransmission(oled_addr);Wire_write(0x40);\n"+
+        "            for (uint8_t i=0;i<16;i++) Wire_write(0);\n"+
+        "            if (Wire_endTransmission()!=0) return 0;\n"+
+        "        }\n"+
+        "    }\n"+
+        "    return OLED_cursor(0,0);\n"+
+        "}\n"+
+        "/* 5-column font; small static table. */\n"+
+        "static const uint8_t oled_font[180]={\n"+
+        "  62,81,73,69,62, 0,66,127,64,0, 66,97,81,73,70, 33,65,69,75,49, 24,20,18,127,16,\n"+
+        "  39,69,69,69,57, 60,74,73,73,48, 1,113,9,5,3, 54,73,73,73,54, 6,73,73,41,30,\n"+
+        "  126,17,17,17,126, 127,73,73,73,54, 62,65,65,65,34, 127,65,65,34,28,\n"+
+        "  127,73,73,73,65, 127,9,9,9,1, 62,65,73,73,122, 127,8,8,8,127,\n"+
+        "  0,65,127,65,0, 32,64,65,63,1, 127,8,20,34,65, 127,64,64,64,64,\n"+
+        "  127,2,12,2,127, 127,4,8,16,127, 62,65,65,65,62, 127,9,9,9,6,\n"+
+        "  62,65,81,33,94, 127,9,25,41,70, 70,73,73,73,49, 1,1,127,1,1,\n"+
+        "  63,64,64,64,63, 31,32,64,32,31, 63,64,56,64,63, 99,20,8,20,99,\n"+
+        "  7,8,112,8,7, 97,81,73,69,67\n"+
+        "};\n"+
+        "int OLED_print(const char *text) {\n"+
+        "    while (*text) {\n"+
+        "        uint8_t c=*text++,id=255;\n"+
+        "        if (c>='a' && c<='z') c-=32;\n"+
+        "        if (c>='0' && c<='9') id=c-'0';\n"+
+        "        if (c>='A' && c<='Z') id=c-'A'+10;\n"+
+        "        if (oled_col>122) {if (oled_page==7 || !OLED_cursor(oled_page+1,0)) return 0;}\n"+
+        "        for (uint8_t i=0;i<5;i++) if (!OLED_column(id==255?0:oled_font[(uint16_t)id*5+i])) return 0;\n"+
+        "        if (!OLED_column(0)) return 0;\n"+
+        "    }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "int OLED_on(uint8_t on) {return oled_addr && oled_command(on?0xaf:0xae);}\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_MOTOR_H\n"+
+        "static uint8_t motor_en,motor_a,motor_b,motor_ok;\n"+
+        "static uint8_t step_pins[4],step_phase,step_ok;\n"+
+        "static int motor_pwm(uint8_t p) {return p==3 || p==5 || p==6 || p==9 || p==10 || p==11;}\n"+
+        "int Motor_begin(uint8_t en,uint8_t a,uint8_t b) {\n"+
+        "    Motor_stop();motor_ok=0;\n"+
+        "    if (!motor_pwm(en) || a>19 || b>19 || en==a || en==b || a==b) return 0;\n"+
+        "#ifdef DRAGON_SERVO_H\n"+
+        "    if (en==9 || en==10) return 0;\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_DMD_H\n"+
+        "    if (en==3 || en==11) return 0;\n"+
+        "#endif\n"+
+        "    motor_en=en;motor_a=a;motor_b=b;\n"+
+        "    pinMode(en,OUTPUT);pinMode(a,OUTPUT);pinMode(b,OUTPUT);\n"+
+        "    motor_ok=1;Motor_stop();return 1;\n"+
+        "}\n"+
+        "void Motor_stop(void) {\n"+
+        "    if (!motor_ok) return;\n"+
+        "    analogWrite(motor_en,0);digitalWrite(motor_a,LOW);digitalWrite(motor_b,LOW);\n"+
+        "}\n"+
+        "int Motor_speed(int speed) {\n"+
+        "    if (!motor_ok || speed< -255 || speed>255) return 0;\n"+
+        "    Motor_stop();if (!speed) return 1;\n"+
+        "    delayMicroseconds(10);digitalWrite(motor_a,speed>0);digitalWrite(motor_b,speed<0);\n"+
+        "    analogWrite(motor_en,speed<0?-speed:speed);return 1;\n"+
+        "}\n"+
+        "int Stepper_begin(uint8_t a,uint8_t b,uint8_t c,uint8_t d) {\n"+
+        "    Stepper_release();step_ok=0;\n"+
+        "    if (a>19 || b>19 || c>19 || d>19 || a==b || a==c || a==d || b==c || b==d || c==d) return 0;\n"+
+        "    step_pins[0]=a;step_pins[1]=b;step_pins[2]=c;step_pins[3]=d;\n"+
+        "    for (uint8_t i=0;i<4;i++) pinMode(step_pins[i],OUTPUT);\n"+
+        "    step_ok=1;step_phase=0;Stepper_release();return 1;\n"+
+        "}\n"+
+        "int Stepper_step(int steps,uint16_t interval_ms) {\n"+
+        "    if (!step_ok || !interval_ms || steps==(-32767-1)) return 0;\n"+
+        "    uint8_t forward=steps>=0;\n"+
+        "    uint16_t n=forward?steps:-steps;\n"+
+        "    while (n--) {\n"+
+        "        step_phase=(step_phase+(forward?1:3))&3;\n"+
+        "        for (uint8_t i=0;i<4;i++) digitalWrite(step_pins[i],i==step_phase || i==((step_phase+1)&3));\n"+
+        "        delay(interval_ms);\n"+
+        "    }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "void Stepper_release(void) {if (step_ok) for (uint8_t i=0;i<4;i++) digitalWrite(step_pins[i],LOW);}\n"+
+        "#endif\n"+
+        "\n"
+    m["fat32_impl.c"]="#ifdef DRAGON_FAT32_H\n"+
+        "static uint32_t fat_base, fat_total, fat_table, fat_data, fat_clusters, fat_root;\n"+
+        "static uint32_t fat_start, fat_length, fat_pos, fat_walk, fat_index;\n"+
+        "static uint8_t fat_spc, fat_mounted, fat_opened, fat_err;\n"+
+        "static uint32_t fat_first_table,fat_fsize,fat_entry_sector,fat_free_sector;\n"+
+        "static uint16_t fat_entry_offset,fat_free_offset,fat_reserved,fat_fsinfo,fat_backup;\n"+
+        "static uint8_t fat_copies,fat_mirrored,fat_free_kind;\n"+
+        "static uint32_t fat_cached;\n"+
+        "static uint8_t fat_cache_valid;\n"+
+        "static uint16_t fat_u16(uint16_t i) {\n"+
+        "    return (uint16_t)SD_get(i) | ((uint16_t)SD_get(i+1)<<8);\n"+
+        "}\n"+
+        "static uint32_t fat_u32(uint16_t i) {\n"+
+        "    return (uint32_t)fat_u16(i) | ((uint32_t)fat_u16(i+2)<<16);\n"+
+        "}\n"+
+        "static int fat_load(uint32_t s) {\n"+
+        "    if (fat_cache_valid && s==fat_cached) return 1;\n"+
+        "    fat_cache_valid=0;\n"+
+        "    if (!SD_readBlock(s)) {fat_err=1;fat_mounted=0;return 0;}\n"+
+        "    fat_cached=s;fat_cache_valid=1;return 1;\n"+
+        "}\n"+
+        "static int fat_valid(uint32_t c) {return c>=2 && c-2<fat_clusters;}\n"+
+        "static int fat_boot(void) {\n"+
+        "    return fat_u16(510)==0xaa55 && fat_u16(11)==512 && SD_get(13)>0\n"+
+        "        && fat_u16(17)==0 && fat_u16(22)==0 && fat_u32(36)>0;\n"+
+        "}\n"+
+        "void FAT_close(void) {fat_opened=0;fat_pos=0;fat_length=0;}\n"+
+        "int FAT_mount(void) {\n"+
+        "    FAT_close();fat_mounted=0;fat_err=0;fat_cache_valid=0;fat_base=0;\n"+
+        "    uint32_t partition=0;\n"+
+        "    if (!fat_load(0) || fat_u16(510)!=0xaa55) return 0;\n"+
+        "    if (!fat_boot()) {\n"+
+        "        for (uint8_t i=0;i<4;i++) {\n"+
+        "            uint16_t e=446+(uint16_t)i*16;\n"+
+        "            int t=SD_get(e+4);\n"+
+        "            if (t==0x0b || t==0x0c) {\n"+
+        "                fat_base=fat_u32(e+8);partition=fat_u32(e+12);break;\n"+
+        "            }\n"+
+        "        }\n"+
+        "        if (!fat_base || !partition || !fat_load(fat_base) || !fat_boot()) return 0;\n"+
+        "    }\n"+
+        "    fat_spc=SD_get(13);\n"+
+        "    if (fat_spc>128 || (fat_spc&(fat_spc-1))) return 0;\n"+
+        "    uint32_t reserved=fat_u16(14), fsize=fat_u32(36);\n"+
+        "    uint8_t copies=SD_get(16);\n"+
+        "    fat_total=fat_u16(19);\n"+
+        "    if (!fat_total) fat_total=fat_u32(32);\n"+
+        "    if (!reserved || !copies || copies>2 || fat_total<=reserved || fat_total>0xffffffffUL-fat_base) return 0;\n"+
+        "    if (partition && fat_total>partition) return 0;\n"+
+        "    if (fsize>(fat_total-reserved)/copies) return 0;\n"+
+        "    uint32_t overhead=reserved+fsize*copies;\n"+
+        "    fat_clusters=(fat_total-overhead)/fat_spc;\n"+
+        "    if (fat_clusters<65525UL || fat_clusters>0x0fffffeeUL) return 0;\n"+
+        "    if (fsize<(fat_clusters+129)/128) return 0;\n"+
+        "    uint16_t flags=fat_u16(40);\n"+
+        "    uint8_t active=0;\n"+
+        "    if (flags&128) {active=flags&15;if (active>=copies) return 0;}\n"+
+        "    if (fat_u16(42)!=0) return 0;\n"+
+        "    fat_first_table=fat_base+reserved;fat_fsize=fsize;fat_copies=copies;fat_mirrored=!(flags&128);fat_reserved=reserved;\n"+
+        "    fat_fsinfo=fat_u16(48);fat_backup=fat_u16(50);\n"+
+        "    fat_table=fat_first_table+fsize*active;\n"+
+        "    fat_data=fat_base+overhead;fat_root=fat_u32(44)&0x0fffffffUL;\n"+
+        "    if (!fat_valid(fat_root)) return 0;\n"+
+        "    fat_mounted=1;return 1;\n"+
+        "}\n"+
+        "int FAT_begin(uint8_t cs) {\n"+
+        "    fat_mounted=0;FAT_close();\n"+
+        "    return SD_begin(cs) && FAT_mount();\n"+
+        "}\n"+
+        "static uint32_t fat_next(uint32_t c) {\n"+
+        "    if (!fat_valid(c) || !fat_load(fat_table+c/128)) {fat_err=1;return 0;}\n"+
+        "    uint32_t n=fat_u32((uint16_t)(c%128)*4)&0x0fffffffUL;\n"+
+        "    if (n>=0x0ffffff8UL) return 0;\n"+
+        "    if (!fat_valid(n) || n==c) {fat_err=1;return 0;}\n"+
+        "    return n;\n"+
+        "}\n"+
+        "static uint32_t fat_sector(uint32_t c,uint8_t s) {\n"+
+        "    return fat_data+(c-2)*fat_spc+s;\n"+
+        "}\n"+
+        "static int fat_char(int c) {\n"+
+        "    if (c>='a' && c<='z') c=c-32;\n"+
+        "    if ((c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-' || c=='~' || c=='$') return c;\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "static uint8_t fat_name[11];\n"+
+        "static uint32_t fat_found, fat_found_size;\n"+
+        "static uint8_t fat_attr;\n"+
+        "static int fat_find(uint32_t cluster) {\n"+
+        "    fat_free_kind=0;\n"+
+        "    for (uint32_t steps=0;steps<fat_clusters && fat_valid(cluster);steps++) {\n"+
+        "        for (uint8_t s=0;s<fat_spc;s++) {\n"+
+        "            if (!fat_load(fat_sector(cluster,s))) return 0;\n"+
+        "            for (uint16_t e=0;e<512;e+=32) {\n"+
+        "                int first=SD_get(e),attr=SD_get(e+11);\n"+
+        "                if (!first) {\n"+
+        "                    // A following entry in this same sector can safely be set to end-of-directory.\n"+
+        "                    // At the final slot, do not move the end marker without following-sector handling.\n"+
+        "                    if (!fat_free_kind && e<480) {fat_free_kind=2;fat_free_sector=fat_cached;fat_free_offset=e;}\n"+
+        "                    return 0;\n"+
+        "                }\n"+
+        "                if (first==229) {\n"+
+        "                    if (!fat_free_kind) {fat_free_kind=1;fat_free_sector=fat_cached;fat_free_offset=e;}\n"+
+        "                    continue;\n"+
+        "                }\n"+
+        "                if (attr&8) continue;\n"+
+        "                uint8_t same=1;\n"+
+        "                for (uint8_t i=0;i<11;i++) {if (SD_get(e+i)!=fat_name[i]) {same=0;break;}}\n"+
+        "                if (!same) continue;\n"+
+        "                fat_found=((uint32_t)fat_u16(e+20)<<16)|fat_u16(e+26);\n"+
+        "                fat_found=fat_found&0x0fffffffUL;\n"+
+        "                fat_found_size=fat_u32(e+28);fat_attr=attr;fat_entry_sector=fat_cached;fat_entry_offset=e;return 1;\n"+
+        "            }\n"+
+        "        }\n"+
+        "        cluster=fat_next(cluster);\n"+
+        "        if (!cluster) return 0;\n"+
+        "    }\n"+
+        "    fat_err=1;return 0;\n"+
+        "}\n"+
+        "static int fat_save(void) {\n"+
+        "    if (!SD_writeBlock(fat_cached)) {fat_err=1;fat_cache_valid=0;fat_mounted=0;return 0;}\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static void fat_put32(uint16_t off,uint32_t v) {\n"+
+        "    SD_set(off,v);SD_set(off+1,v>>8);SD_set(off+2,v>>16);SD_set(off+3,v>>24);\n"+
+        "}\n"+
+        "static int fat_make_entry(void) {\n"+
+        "    if (!fat_free_kind || fat_err || !fat_load(fat_free_sector)) return 0;\n"+
+        "    uint16_t off=fat_free_offset;\n"+
+        "    if (fat_free_kind==2) SD_set(off+32,0);\n"+
+        "    for (uint8_t i=0;i<32;i++) SD_set(off+i,0);\n"+
+        "    for (uint8_t i=0;i<11;i++) SD_set(off+i,fat_name[i]);\n"+
+        "    SD_set(off+11,32);\n"+
+        "    // A valid DOS date when no RTC date is supplied: 1980-01-01.\n"+
+        "    SD_set(off+16,0x21);SD_set(off+18,0x21);SD_set(off+24,0x21);\n"+
+        "    if (!fat_save()) return 0;\n"+
+        "    fat_found=0;fat_found_size=0;fat_attr=32;fat_entry_sector=fat_free_sector;fat_entry_offset=off;\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static int fat_open_path(const char *path,uint8_t create) {\n"+
+        "    FAT_close();fat_err=0;fat_cache_valid=0;\n"+
+        "    if (!fat_mounted || !path) return 0;\n"+
+        "    if (*path=='/') path++;\n"+
+        "    uint32_t dir=fat_root;\n"+
+        "    while (*path) {\n"+
+        "        for (uint8_t i=0;i<11;i++) fat_name[i]=' ';\n"+
+        "        uint8_t n=0,ext=0,dot=0;\n"+
+        "        while (*path && *path!='/') {\n"+
+        "            int c=*path++;\n"+
+        "            if (c=='.') {if (!n || dot) return 0;dot=1;continue;}\n"+
+        "            c=fat_char(c);if (!c) return 0;\n"+
+        "            if (dot) {if (ext>=3) return 0;fat_name[8+ext++]=c;}\n"+
+        "            else {if (n>=8) return 0;fat_name[n++]=c;}\n"+
+        "        }\n"+
+        "        if (!n || (dot && !ext)) return 0;\n"+
+        "        int found=fat_find(dir);\n"+
+        "        if (*path=='/') {\n"+
+        "            if (!found) return 0;\n"+
+        "            if (!(fat_attr&16) || !fat_valid(fat_found)) return 0;\n"+
+        "            dir=fat_found;path++;continue;\n"+
+        "        }\n"+
+        "        if (create) {if (found || !fat_make_entry()) return 0;}\n"+
+        "        else if (!found) return 0;\n"+
+        "        if (fat_attr&16 || (fat_found_size && !fat_valid(fat_found))) return 0;\n"+
+        "        fat_start=fat_found;fat_length=fat_found_size;fat_pos=0;\n"+
+        "        fat_walk=fat_start;fat_index=0;fat_opened=1;return 1;\n"+
+        "    }\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "int FAT_open(const char *path) {return fat_open_path(path,0);}\n"+
+        "int FAT_create(const char *path) {return fat_open_path(path,1);}\n"+
+        "uint32_t FAT_size(void) {return fat_length;}\n"+
+        "uint32_t FAT_position(void) {return fat_pos;}\n"+
+        "int FAT_error(void) {return fat_err;}\n"+
+        "int FAT_seek(uint32_t position) {\n"+
+        "    if (!fat_opened || position>fat_length) return 0;\n"+
+        "    fat_pos=position;return 1;\n"+
+        "}\n"+
+        "static int fat_locate(void) {\n"+
+        "    if (!fat_mounted || !fat_opened || fat_pos>=fat_length || fat_err) return 0;\n"+
+        "    uint32_t sec=fat_pos/512,idx=sec/fat_spc;\n"+
+        "    if (idx>=fat_clusters) {fat_err=1;return 0;}\n"+
+        "    if (idx<fat_index) {fat_walk=fat_start;fat_index=0;}\n"+
+        "    while (fat_index<idx) {\n"+
+        "        fat_walk=fat_next(fat_walk);fat_index++;\n"+
+        "        if (!fat_walk) {fat_err=1;return 0;}\n"+
+        "    }\n"+
+        "    if (!fat_valid(fat_walk)) {fat_err=1;return 0;}\n"+
+        "    return fat_load(fat_sector(fat_walk,sec%fat_spc));\n"+
+        "}\n"+
+        "int FAT_read(void) {\n"+
+        "    if (!fat_locate()) return -1;\n"+
+        "    int value=SD_get(fat_pos%512);fat_pos++;return value;\n"+
+        "}\n"+
+        "int FAT_overwrite(uint8_t v) {\n"+
+        "    if ((fat_attr&1) || !fat_locate()) return 0;\n"+
+        "    if (!SD_set(fat_pos%512,v) || !fat_save()) return 0;\n"+
+        "    fat_pos++;return 1;\n"+
+        "}\n"+
+        "/* Invalidate optional allocation hints before changing the FAT. We do not trust\n"+
+        "   FSInfo counts on mount; the allocation scan uses actual FAT entries. */\n"+
+        "static int fat_hint(uint16_t off) {\n"+
+        "    if (!off || off>=fat_reserved) return 1;\n"+
+        "    if (!fat_load(fat_base+off)) return 0;\n"+
+        "    if (fat_u32(0)!=0x41615252UL || fat_u32(484)!=0x61417272UL || fat_u32(508)!=0xaa550000UL) return 1;\n"+
+        "    if (fat_u32(488)==0xffffffffUL && fat_u32(492)==0xffffffffUL) return 1;\n"+
+        "    fat_put32(488,0xffffffffUL);fat_put32(492,0xffffffffUL);return fat_save();\n"+
+        "}\n"+
+        "static int fat_set_entry(uint32_t cluster,uint32_t value) {\n"+
+        "    uint8_t copies=fat_mirrored?fat_copies:1;\n"+
+        "    uint32_t start=fat_mirrored?fat_first_table:fat_table;\n"+
+        "    for (uint8_t i=0;i<copies;i++) {\n"+
+        "        if (!fat_load(start+fat_fsize*i+cluster/128)) return 0;\n"+
+        "        uint16_t off=(uint16_t)(cluster%128)*4;\n"+
+        "        uint32_t old=fat_u32(off);\n"+
+        "        fat_put32(off,(old&0xf0000000UL)|value);\n"+
+        "        if (!fat_save()) return 0;\n"+
+        "    }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static uint32_t fat_allocate(void) {\n"+
+        "    uint32_t free_cluster=0;\n"+
+        "    for (uint32_t c=2;c-2<fat_clusters;c++) {\n"+
+        "        if (!fat_load(fat_table+c/128)) return 0;\n"+
+        "        if (!(fat_u32((uint16_t)(c%128)*4)&0x0fffffffUL)) {free_cluster=c;break;}\n"+
+        "    }\n"+
+        "    if (!free_cluster) return 0;\n"+
+        "    if (!fat_hint(fat_fsinfo)) return 0;\n"+
+        "    if (fat_backup && fat_fsinfo && (uint32_t)fat_backup+fat_fsinfo<fat_reserved && !fat_hint(fat_backup+fat_fsinfo)) return 0;\n"+
+        "    if (!fat_set_entry(free_cluster,0x0fffffffUL)) return 0;\n"+
+        "    // Reserve then initialize; a power loss can leak an allocation, never expose uninitialized data.\n"+
+        "    for (uint8_t s=0;s<fat_spc;s++) {\n"+
+        "        if (!fat_load(fat_sector(free_cluster,s))) return 0;\n"+
+        "        for (uint16_t i=0;i<512;i++) SD_set(i,0);\n"+
+        "        if (!fat_save()) return 0;\n"+
+        "    }\n"+
+        "    return free_cluster;\n"+
+        "}\n"+
+        "int FAT_append(uint8_t v) {\n"+
+        "    if (!fat_mounted || !fat_opened || fat_err || (fat_attr&1) || fat_length==0xffffffffUL) return 0;\n"+
+        "    uint32_t cluster=0;\n"+
+        "    if (!fat_length) {\n"+
+        "        // Empty files may already own an allocated first cluster.\n"+
+        "        cluster=fat_start;\n"+
+        "        if (!fat_valid(cluster)) {\n"+
+        "            if (cluster) return 0;\n"+
+        "            cluster=fat_allocate();if (!cluster) return 0;\n"+
+        "        }\n"+
+        "    } else {\n"+
+        "        fat_pos=fat_length-1;\n"+
+        "        if (!fat_locate()) return 0;\n"+
+        "        cluster=fat_walk;\n"+
+        "        if (fat_length%((uint32_t)fat_spc*512)==0) {\n"+
+        "            uint32_t next=fat_next(cluster);\n"+
+        "            if (fat_err) return 0;\n"+
+        "            if (!next) {\n"+
+        "                next=fat_allocate();if (!next) return 0;\n"+
+        "                if (!fat_set_entry(cluster,next)) return 0;\n"+
+        "            }\n"+
+        "            cluster=next;\n"+
+        "        }\n"+
+        "    }\n"+
+        "    if (!fat_load(fat_sector(cluster,(fat_length/512)%fat_spc))) return 0;\n"+
+        "    if (!SD_set(fat_length%512,v) || !fat_save()) return 0;\n"+
+        "    // Publish new length only after the data sector and any FAT entries are persisted.\n"+
+        "    if (!fat_load(fat_entry_sector)) return 0;\n"+
+        "    uint32_t first=fat_length?fat_start:cluster;\n"+
+        "    SD_set(fat_entry_offset+20,first>>16);SD_set(fat_entry_offset+21,first>>24);\n"+
+        "    SD_set(fat_entry_offset+26,first);SD_set(fat_entry_offset+27,first>>8);\n"+
+        "    fat_put32(fat_entry_offset+28,fat_length+1);\n"+
+        "    if (!fat_save()) return 0;\n"+
+        "    fat_start=first;fat_length++;fat_pos=fat_length;fat_walk=cluster;fat_index=(fat_length-1)/((uint32_t)fat_spc*512);\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "#endif\n"+
+        "\n"
+    m["__libc.c"]="/* Freestanding C library for the AVR back end. Only the functions a program uses end up in the image. */\n"+
+        "typedef unsigned int size_t;\n"+
+        "void *memcpy(void *dst, const void *src, size_t n) {\n"+
+        "    unsigned char *d = (unsigned char *)dst; const unsigned char *s = (const unsigned char *)src;\n"+
+        "    while (n--) { *d++ = *s++; }\n"+
+        "    return dst;\n"+
+        "}\n"+
+        "void *memmove(void *dst, const void *src, size_t n) {\n"+
+        "    unsigned char *d = (unsigned char *)dst; const unsigned char *s = (const unsigned char *)src;\n"+
+        "    if (d < s) { while (n--) { *d++ = *s++; } }\n"+
+        "    else { d += n; s += n; while (n--) { *--d = *--s; } }\n"+
+        "    return dst;\n"+
+        "}\n"+
+        "void *memset(void *dst, int c, size_t n) {\n"+
+        "    unsigned char *d = (unsigned char *)dst;\n"+
+        "    while (n--) { *d++ = (unsigned char)c; }\n"+
+        "    return dst;\n"+
+        "}\n"+
+        "int memcmp(const void *a, const void *b, size_t n) {\n"+
+        "    const unsigned char *x = (const unsigned char *)a; const unsigned char *y = (const unsigned char *)b;\n"+
+        "    while (n--) { if (*x != *y) { return *x - *y; } x++; y++; }\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "size_t strlen(const char *s) { size_t n = 0; while (s[n]) { n++; } return n; }\n"+
+        "char *strcpy(char *dst, const char *src) { char *d = dst; while ((*d++ = *src++)) { } return dst; }\n"+
+        "char *strncpy(char *dst, const char *src, size_t n) {\n"+
+        "    size_t i = 0;\n"+
+        "    while (i < n && src[i]) { dst[i] = src[i]; i++; }\n"+
+        "    while (i < n) { dst[i] = 0; i++; }\n"+
+        "    return dst;\n"+
+        "}\n"+
+        "int strcmp(const char *a, const char *b) {\n"+
+        "    while (*a && *a == *b) { a++; b++; }\n"+
+        "    return (unsigned char)*a - (unsigned char)*b;\n"+
+        "}\n"+
+        "int strncmp(const char *a, const char *b, size_t n) {\n"+
+        "    while (n && *a && *a == *b) { a++; b++; n--; }\n"+
+        "    if (n == 0) { return 0; }\n"+
+        "    return (unsigned char)*a - (unsigned char)*b;\n"+
+        "}\n"+
+        "char *strchr(const char *s, int c) {\n"+
+        "    while (*s) { if (*s == (char)c) { return (char *)s; } s++; }\n"+
+        "    return c == 0 ? (char *)s : (char *)0;\n"+
+        "}\n"+
+        "char *strcat(char *dst, const char *src) { char *d = dst; while (*d) { d++; } while ((*d++ = *src++)) { } return dst; }\n"+
+        "int abs(int v) { return v < 0 ? -v : v; }\n"+
+        "long labs(long v) { return v < 0 ? -v : v; }\n"+
+        "int atoi(const char *s) {\n"+
+        "    int sign = 1; int v = 0;\n"+
+        "    while (*s == ' ') { s++; }\n"+
+        "    if (*s == '-') { sign = -1; s++; } else if (*s == '+') { s++; }\n"+
+        "    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }\n"+
+        "    return sign * v;\n"+
+        "}\n"+
+        "\n"
+    m["limits.h"]="#ifndef _LIMITS_H\n"+
+        "#define _LIMITS_H\n"+
+        "#define CHAR_BIT 8\n"+
+        "#define SCHAR_MIN (-128)\n"+
+        "#define SCHAR_MAX 127\n"+
+        "#define UCHAR_MAX 255\n"+
+        "#define CHAR_MIN (-128)\n"+
+        "#define CHAR_MAX 127\n"+
+        "#define SHRT_MIN (-32767-1)\n"+
+        "#define SHRT_MAX 32767\n"+
+        "#define USHRT_MAX 65535U\n"+
+        "#ifdef __riscv\n"+
+        "#define INT_MIN (-2147483647-1)\n"+
+        "#define INT_MAX 2147483647\n"+
+        "#define UINT_MAX 4294967295U\n"+
+        "#else\n"+
+        "#define INT_MIN (-32767-1)\n"+
+        "#define INT_MAX 32767\n"+
+        "#define UINT_MAX 65535U\n"+
+        "#endif\n"+
+        "#define LONG_MIN (-2147483647L-1)\n"+
+        "#define LONG_MAX 2147483647L\n"+
+        "#define ULONG_MAX 4294967295UL\n"+
+        "#endif\n"+
+        "\n"
+    m["mqtt_impl.c"]="#ifdef DRAGON_MQTT_H\n"+
+        "#include <NetAliases.h>\n"+
+        "static uint8_t mq_buf[131],mq_rx[128],mq_conn,mq_id,mq_state,mq_header,mq_n,mq_rembytes;\n"+
+        "static uint16_t mq_len,mq_remaining,mq_seq,mq_pending,mq_drops,mq_epoch;\n"+
+        "static uint8_t mq_topic,mq_payload,mq_ping;\n"+
+        "static unsigned long mq_sent,mq_ping_at;\n"+
+        "static int mq_failure(void) {\n"+
+        "    if (mq_conn) {mq_conn=0;if (DN_linkEpoch(mq_id)==mq_epoch) DN_close(mq_id);}\n"+
+        "    mq_topic=0;mq_payload=0;return -1;\n"+
+        "}\n"+
+        "static int mq_string(const char *s,uint8_t topic,uint8_t allowwild) {\n"+
+        "    uint16_t n=strlen(s);if (!n || n>100) return 0;\n"+
+        "    for (uint16_t i=0;i<n;i++) {\n"+
+        "        uint8_t c=s[i];\n"+
+        "        if (c<32 || c>126) return 0; /* ASCII subset */\n"+
+        "        if (topic && !allowwild && (c=='#' || c=='+')) return 0;\n"+
+        "        if (topic && allowwild && c=='#' && (i+1!=n || (i && s[i-1]!='/'))) return 0;\n"+
+        "        if (topic && allowwild && c=='+' && ((i && s[i-1]!='/') || (i+1<n && s[i+1]!='/'))) return 0;\n"+
+        "    }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static int mq_send(uint8_t type,uint8_t length) {\n"+
+        "    uint8_t off=2;mq_buf[0]=type;\n"+
+        "    if (length<128) mq_buf[1]=length;\n"+
+        "    else {mq_buf[1]=128;mq_buf[2]=1;off=3;}\n"+
+        "    if (off==2) for (uint8_t i=0;i<length;i++) mq_buf[2+i]=mq_buf[3+i];\n"+
+        "    if (!DN_send(mq_id,mq_buf,(uint16_t)length+off)) return 0;\n"+
+        "    mq_sent=millis();return 1;\n"+
+        "}\n"+
+        "static void mq_putstr(uint8_t offset,const char *s) {\n"+
+        "    uint8_t n=strlen(s);mq_buf[offset]=0;mq_buf[offset+1]=n;\n"+
+        "    for (uint8_t i=0;i<n;i++) mq_buf[offset+2+i]=s[i];\n"+
+        "}\n"+
+        "static int mq_packet(void) {\n"+
+        "    while (1) {\n"+
+        "        int n=DN_poll();\n"+
+        "        if (n<0 || DN_dropped()!=mq_drops || DN_linkEpoch(mq_id)!=mq_epoch) return -1;\n"+
+        "        if (!n) return 0;\n"+
+        "        if (DN_client()!=mq_id) return -1;\n"+
+        "        while (n--) {\n"+
+        "            int c=DN_read();if (c<0) return -1;\n"+
+        "            if (!mq_state) {mq_header=c;mq_remaining=0;mq_n=0;mq_rembytes=0;mq_state=1;}\n"+
+        "            else if (mq_state==1) {\n"+
+        "                if (mq_rembytes==0) mq_remaining=c&127;\n"+
+        "                else {if ((c&128) || c!=1 || mq_remaining!=0) return -1;mq_remaining=128;}\n"+
+        "                mq_rembytes++;\n"+
+        "                if (c&128) continue;\n"+
+        "                if (mq_remaining>128) return -1;\n"+
+        "                mq_len=mq_remaining;\n"+
+        "                if (!mq_remaining) {mq_state=0;return 1;}\n"+
+        "                mq_state=2;\n"+
+        "            } else {\n"+
+        "                mq_rx[mq_n++]=c;\n"+
+        "                if (mq_n==mq_remaining) {mq_state=0;return 1;}\n"+
+        "            }\n"+
+        "        }\n"+
+        "    }\n"+
+        "}\n"+
+        "int MQTT_connect(uint8_t id,const char *host,uint16_t port,const char *client_id) {\n"+
+        "    if (mq_conn || id>4 || !mq_string(client_id,0,0)) return 0;\n"+
+        "    mq_id=id;mq_state=0;mq_pending=0;mq_ping=0;mq_topic=0;mq_payload=0;\n"+
+        "    mq_drops=DN_dropped();\n"+
+        "    if (!DN_connect(id,host,port)) return 0;\n"+
+        "    mq_conn=1;mq_epoch=DN_linkEpoch(id);\n"+
+        "    mq_buf[3]=0;mq_buf[4]=4;mq_buf[5]='M';mq_buf[6]='Q';mq_buf[7]='T';mq_buf[8]='T';\n"+
+        "    mq_buf[9]=4;mq_buf[10]=2;mq_buf[11]=0;mq_buf[12]=30;\n"+
+        "    mq_putstr(13,client_id);\n"+
+        "    if (!mq_send(0x10,12+strlen(client_id))) {mq_failure();return 0;}\n"+
+        "    unsigned long start=millis();\n"+
+        "    while ((unsigned long)(millis()-start)<5000) {\n"+
+        "        int r=mq_packet();\n"+
+        "        if (r<0) break;\n"+
+        "        if (r>0) {\n"+
+        "            if (mq_header==0x20 && mq_len==2 && mq_rx[0]==0 && mq_rx[1]==0) return 1;\n"+
+        "            break;\n"+
+        "        }\n"+
+        "    }\n"+
+        "    mq_failure();return 0;\n"+
+        "}\n"+
+        "int MQTT_publish(const char *topic,const char *message,uint8_t retain) {\n"+
+        "    if (!mq_conn || !mq_string(topic,1,0)) return 0;\n"+
+        "    uint16_t t=strlen(topic),m=strlen(message);\n"+
+        "    if (m>126-t) return 0;\n"+
+        "    mq_putstr(3,topic);\n"+
+        "    for (uint16_t i=0;i<m;i++) mq_buf[5+t+i]=message[i];\n"+
+        "    if (!mq_send(0x30|(retain?1:0),2+t+m)) {mq_failure();return 0;}\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "int MQTT_subscribe(const char *filter) {\n"+
+        "    if (!mq_conn || mq_pending || !mq_string(filter,1,1)) return 0;\n"+
+        "    if (++mq_seq==0) mq_seq=1;\n"+
+        "    mq_buf[3]=mq_seq>>8;mq_buf[4]=mq_seq;mq_putstr(5,filter);\n"+
+        "    uint8_t n=strlen(filter);mq_buf[7+n]=0;mq_pending=mq_seq;\n"+
+        "    if (!mq_send(0x82,5+n)) {mq_failure();return 0;}\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "int MQTT_poll(void) {\n"+
+        "    if (!mq_conn) return -1;\n"+
+        "    mq_topic=0;mq_payload=0;\n"+
+        "    int r=mq_packet();\n"+
+        "    if (r<0) return mq_failure();\n"+
+        "    if (r>0) {\n"+
+        "        if ((mq_header&0xfe)==0x30) {\n"+
+        "            if (mq_len<3 || mq_rx[0] || !mq_rx[1] || mq_rx[1]>mq_len-2) return mq_failure();\n"+
+        "            mq_topic=mq_rx[1];mq_payload=mq_len-2-mq_topic;return 1;\n"+
+        "        }\n"+
+        "        if (mq_header==0x90 && mq_len==3 && mq_pending && (((uint16_t)mq_rx[0]<<8)|mq_rx[1])==mq_pending) {\n"+
+        "            mq_pending=0;if (mq_rx[2]!=0) return mq_failure();return 2;\n"+
+        "        }\n"+
+        "        if (mq_header==0xd0 && mq_len==0 && mq_ping) mq_ping=0;\n"+
+        "        else return mq_failure();\n"+
+        "    }\n"+
+        "    unsigned long now=millis();\n"+
+        "    if (mq_ping && (unsigned long)(now-mq_ping_at)>5000) return mq_failure();\n"+
+        "    if (!mq_ping && (unsigned long)(now-mq_sent)>20000) {\n"+
+        "        if (!mq_send(0xc0,0)) return mq_failure();\n"+
+        "        mq_ping=1;mq_ping_at=millis();\n"+
+        "    }\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "uint8_t MQTT_topicLength(void) {return mq_topic;}\n"+
+        "uint8_t MQTT_payloadLength(void) {return mq_payload;}\n"+
+        "int MQTT_topicByte(uint8_t i) {return i<mq_topic?mq_rx[2+i]:-1;}\n"+
+        "int MQTT_payloadByte(uint8_t i) {return i<mq_payload?mq_rx[2+mq_topic+i]:-1;}\n"+
+        "int MQTT_disconnect(void) {\n"+
+        "    if (!mq_conn) return 0;\n"+
+        "    int ok=mq_send(0xe0,0);mq_conn=0;return DN_close(mq_id) && ok;\n"+
+        "}\n"+
+        "#endif\n"+
+        "\n"
+    m["native_ble.c"]="#ifdef DRAGON_NATIVE_BLE_H\n"+
+        "#include <string.h>\n"+
+        "static uint8_t bl_event[257],bl_cmd[10],bl_addr[6],bl_data[31];\n"+
+        "static uint16_t bl_pos,bl_end;\n"+
+        "static uint8_t bl_count,bl_enabled,bl_valid,bl_type,bl_addrtype,bl_len;\n"+
+        "static int8_t bl_rssi;\n"+
+        "static int bl_recv(void){\n"+
+        "    int n=ble_hci_recv(bl_event,257);\n"+
+        "    if(n<=0)return n;\n"+
+        "    if(n<2||n>257||bl_event[1]!=n-2)return -1;\n"+
+        "    return n;\n"+
+        "}\n"+
+        "static int bl_command(uint16_t op,const uint8_t *params,uint8_t n){\n"+
+        "    bl_cmd[0]=op;bl_cmd[1]=op>>8;bl_cmd[2]=n;\n"+
+        "    if(n)memcpy(bl_cmd+3,params,n);\n"+
+        "    if(!ble_hci_send(bl_cmd,n+3))return 0;\n"+
+        "    uint32_t start=millis();\n"+
+        "    for(uint32_t i=0;i<100000&&(uint32_t)(millis()-start)<1000;i++){\n"+
+        "        int z=bl_recv();if(z<0)return 0;if(!z)continue;\n"+
+        "        if(bl_event[0]==0x0e&&z>=6&&bl_event[3]==(uint8_t)op&&bl_event[4]==(uint8_t)(op>>8))\n"+
+        "            return bl_event[5]==0&&bl_event[2]!=0;\n"+
+        "        if(bl_event[0]==0x0f&&z==6&&bl_event[4]==(uint8_t)op&&bl_event[5]==(uint8_t)(op>>8)&&bl_event[2])return 0;\n"+
+        "    }return 0;\n"+
+        "}\n"+
+        "int BLE_scanStart(uint16_t interval,uint16_t window,uint8_t active){\n"+
+        "    if(bl_enabled||active>1||interval<4||interval>0x4000||window<4||window>interval)return 0;\n"+
+        "    uint8_t p[7];p[0]=active;p[1]=interval;p[2]=interval>>8;p[3]=window;p[4]=window>>8;p[5]=0;p[6]=0;\n"+
+        "    if(!bl_command(0x200b,p,7))return 0;\n"+
+        "    p[0]=1;p[1]=0;if(!bl_command(0x200c,p,2))return 0;\n"+
+        "    bl_enabled=1;bl_count=0;bl_valid=0;return 1;\n"+
+        "}\n"+
+        "int BLE_scanStop(void){\n"+
+        "    if(!bl_enabled)return 0;\n"+
+        "    uint8_t p[2]={0,0};if(!bl_command(0x200c,p,2))return 0;\n"+
+        "    bl_enabled=0;bl_count=0;bl_valid=0;return 1;\n"+
+        "}\n"+
+        "int BLE_poll(void){\n"+
+        "    bl_valid=0;\n"+
+        "    if(!bl_enabled)return 0;\n"+
+        "    if(!bl_count){\n"+
+        "        int n=bl_recv();if(n<=0)return n;\n"+
+        "        if(bl_event[0]!=0x3e)return 0;\n"+
+        "        if(n<3)return -1;\n"+
+        "        if(bl_event[2]!=2)return 0;\n"+
+        "        if(n<4||!bl_event[3])return -1;\n"+
+        "        uint16_t pos=4;\n"+
+        "        /* Validate the entire event before yielding any of its reports. */\n"+
+        "        for(uint8_t i=0;i<bl_event[3];i++){\n"+
+        "            if(pos+10>n||bl_event[pos]>4||bl_event[pos+1]>1)return -1;\n"+
+        "            uint8_t len=bl_event[pos+8];if(len>31||pos+10+len>n)return -1;\n"+
+        "            pos+=10+len;\n"+
+        "        }\n"+
+        "        if(pos!=n)return -1;\n"+
+        "        bl_count=bl_event[3];bl_pos=4;bl_end=n;\n"+
+        "    }\n"+
+        "    uint8_t *p=bl_event+bl_pos;\n"+
+        "    bl_type=p[0];bl_addrtype=p[1];memcpy(bl_addr,p+2,6);bl_len=p[8];\n"+
+        "    memcpy(bl_data,p+9,bl_len);bl_rssi=(int8_t)p[9+bl_len];\n"+
+        "    bl_pos+=10+bl_len;bl_count--;bl_valid=1;return 1;\n"+
+        "}\n"+
+        "int BLE_addressByte(uint8_t i){return bl_valid&&i<6?bl_addr[i]:-1;}\n"+
+        "int BLE_addressType(void){return bl_valid?bl_addrtype:-1;}\n"+
+        "int BLE_eventType(void){return bl_valid?bl_type:-1;}\n"+
+        "int BLE_rssi(void){return bl_valid?bl_rssi:127;}\n"+
+        "int BLE_dataLength(void){return bl_valid?bl_len:0;}\n"+
+        "int BLE_dataByte(uint8_t i){return bl_valid&&i<bl_len?bl_data[i]:-1;}\n"+
+        "#endif\n"+
+        "\n"
+    m["native_tcp.c"]="#ifdef DRAGON_NATIVE_TCP_H\n"+
+        "#include <string.h>\n"+
+        "static uint8_t nt_in[1500],nt_out[552],nt_rx[1024];\n"+
+        "static uint32_t nt_local,nt_peer,nt_seq,nt_ack,nt_una,nt_syn_at;\n"+
+        "static uint16_t nt_port,nt_remote,nt_listen,nt_epoch,nt_drop,nt_rn,nt_rp,nt_window,nt_ipid;\n"+
+        "static uint8_t nt_state; /* 0 idle, 1 SYN_SENT, 2 SYN_RECEIVED, 3 ESTABLISHED, 4 peer FIN (drain queued bytes) */\n"+
+        "static uint16_t nt_u16(const uint8_t *p){return ((uint16_t)p[0]<<8)|p[1];}\n"+
+        "static uint32_t nt_u32(const uint8_t *p){return ((uint32_t)nt_u16(p)<<16)|nt_u16(p+2);}\n"+
+        "static void nt_w16(uint8_t *p,uint16_t v){p[0]=v>>8;p[1]=v;}\n"+
+        "static void nt_w32(uint8_t *p,uint32_t v){nt_w16(p,v>>16);nt_w16(p+2,v);}\n"+
+        "static uint32_t nt_sum(const uint8_t *p,uint16_t n,uint32_t s){\n"+
+        "    while(n>=2){s+=nt_u16(p);p+=2;n-=2;}if(n)s+=(uint16_t)p[0]<<8;return s;\n"+
+        "}\n"+
+        "static uint16_t nt_fold(uint32_t s){while(s>>16)s=(s&65535)+(s>>16);return (uint16_t)~s;}\n"+
+        "static uint32_t nt_pseudo(const uint8_t *p,uint16_t n){return nt_sum(p+12,8,6+n);}\n"+
+        "static void nt_reset(void){nt_state=0;nt_rn=0;nt_rp=0;nt_epoch++;}\n"+
+        "void TCP_config(uint32_t ip){nt_reset();nt_local=ip;nt_listen=0;nt_drop=0;}\n"+
+        "static int nt_packet(uint8_t flags,const uint8_t *data,uint16_t n,uint32_t seq){\n"+
+        "    uint16_t t=20+n,z=t+20;\n"+
+        "    memset(nt_out,0,40);nt_out[0]=0x45;nt_w16(nt_out+2,z);nt_w16(nt_out+4,nt_ipid++);nt_out[6]=0x40;\n"+
+        "    nt_out[8]=64;nt_out[9]=6;nt_w32(nt_out+12,nt_local);nt_w32(nt_out+16,nt_peer);\n"+
+        "    nt_w16(nt_out+10,nt_fold(nt_sum(nt_out,20,0)));\n"+
+        "    uint8_t *p=nt_out+20;nt_w16(p,nt_port);nt_w16(p+2,nt_remote);\n"+
+        "    nt_w32(p+4,seq);nt_w32(p+8,nt_ack);p[12]=0x50;p[13]=flags;\n"+
+        "    nt_w16(p+14,1024-(nt_rn-nt_rp));\n"+
+        "    if(n)memcpy(p+20,data,n);\n"+
+        "    nt_w16(p+16,nt_fold(nt_sum(p,t,nt_pseudo(nt_out,t))));\n"+
+        "    return net_link_send(nt_out,z);\n"+
+        "}\n"+
+        "static int nt_less(uint32_t a,uint32_t b){return (int32_t)(a-b)<0;}\n"+
+        "static int nt_input(void){\n"+
+        "    int n=net_link_recv(nt_in,1500);\n"+
+        "    if(n<=0)return n;\n"+
+        "    if(n<40||n>1500||(nt_in[0]>>4)!=4||nt_in[9]!=6||nt_u32(nt_in+16)!=nt_local)return 1;\n"+
+        "    uint16_t h=(nt_in[0]&15)*4,z=nt_u16(nt_in+2);\n"+
+        "    if(h<20||z<h+20||z>n||(nt_u16(nt_in+6)&0x3fff)||nt_fold(nt_sum(nt_in,h,0)))return 1;\n"+
+        "    uint8_t *p=nt_in+h;uint16_t t=z-h,k=(p[12]>>4)*4;\n"+
+        "    if(k<20||k>t||nt_fold(nt_sum(p,t,nt_pseudo(nt_in,t))))return 1;\n"+
+        "    uint16_t src=nt_u16(p),dst=nt_u16(p+2),payload=t-k;\n"+
+        "    uint32_t ip=nt_u32(nt_in+12),seq=nt_u32(p+4),ack=nt_u32(p+8);uint8_t flags=p[13];\n"+
+        "    if(!nt_state){\n"+
+        "        if(!nt_listen||dst!=nt_listen||(flags&0x17)!=2||payload)return 1;\n"+
+        "        nt_peer=ip;nt_remote=src;nt_port=dst;nt_ack=seq+1;nt_una=net_random();nt_seq=nt_una+1;\n"+
+        "        nt_state=2;nt_syn_at=millis();nt_window=nt_u16(p+14);nt_packet(0x12,0,0,nt_una);return 1;\n"+
+        "    }\n"+
+        "    if(ip!=nt_peer||src!=nt_remote||dst!=nt_port)return 1;\n"+
+        "    if(nt_state==1){\n"+
+        "        if((flags&0x17)==0x12&&ack==nt_seq&&!payload){nt_ack=seq+1;nt_una=ack;nt_window=nt_u16(p+14);nt_state=3;nt_packet(0x10,0,0,nt_seq);}\n"+
+        "        else if((flags&0x14)==0x14&&ack==nt_seq)nt_reset();\n"+
+        "        return 1;\n"+
+        "    }\n"+
+        "    if(nt_state==2&&(flags&0x17)==2&&seq+1==nt_ack){nt_packet(0x12,0,0,nt_una);return 1;}\n"+
+        "    if(seq!=nt_ack){nt_packet(0x10,0,0,nt_seq);return 1;}\n"+
+        "    if(flags&4){nt_reset();return 1;}\n"+
+        "    if(nt_state==4)return 1;\n"+
+        "    if(!(flags&16)||(flags&2)||nt_less(nt_seq,ack))return 1;\n"+
+        "    if(!nt_less(ack,nt_una)){nt_una=ack;nt_window=nt_u16(p+14);}\n"+
+        "    if(nt_state==2){if(ack!=nt_seq)return 1;nt_state=3;}\n"+
+        "    if(payload){\n"+
+        "        uint16_t pending=nt_rn-nt_rp;\n"+
+        "        if(payload>1024-pending){nt_packet(0x10,0,0,nt_seq);return 1;}\n"+
+        "        for(uint16_t i=0;i<pending;i++)nt_rx[i]=nt_rx[nt_rp+i];\n"+
+        "        nt_rp=0;nt_rn=pending+payload;memcpy(nt_rx+pending,p+k,payload);nt_ack+=payload;\n"+
+        "    }\n"+
+        "    if(flags&1){nt_ack++;nt_packet(0x10,0,0,nt_seq);nt_state=4;return 1;}\n"+
+        "    if(payload)nt_packet(0x10,0,0,nt_seq);\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static int nt_wait(uint32_t start,uint32_t timeout){return (uint32_t)(millis()-start)<timeout;}\n"+
+        "static int nt_ipv4(const char *s,uint32_t *out){\n"+
+        "    uint32_t ip=0;for(uint8_t i=0;i<4;i++){uint16_t v=0;uint8_t digits=0;\n"+
+        "        while(*s>='0'&&*s<='9'){v=v*10+(*s++-'0');if(++digits>3||v>255)return 0;}\n"+
+        "        if(!digits)return 0;ip=(ip<<8)|v;if(i<3&&*s++!='.')return 0;\n"+
+        "    }if(*s)return 0;*out=ip;return 1;\n"+
+        "}\n"+
+        "int DN_connect(uint8_t id,const char *host,uint16_t port){\n"+
+        "    if(id||nt_state||!nt_local||!port||!nt_ipv4(host,&nt_peer))return 0;\n"+
+        "    nt_listen=0;nt_remote=port;nt_port=49152+(net_random()&16383);nt_una=net_random();nt_seq=nt_una+1;nt_ack=0;nt_state=1;\n"+
+        "    for(uint8_t i=0;i<3;i++){nt_packet(2,0,0,nt_una);uint32_t start=millis();\n"+
+        "        for(uint32_t j=0;j<100000&&nt_wait(start,1000)&&nt_state==1;j++){if(nt_input()<0)break;}\n"+
+        "        if(nt_state==3)return 1;if(!nt_state)return 0;\n"+
+        "    }nt_reset();return 0;\n"+
+        "}\n"+
+        "int DN_server(uint16_t port){if(nt_state||!port||!nt_local)return 0;nt_listen=port;return 1;}\n"+
+        "int DN_poll(void){if(nt_state==2&&(uint32_t)(millis()-nt_syn_at)>=3000)nt_reset();if(nt_state==4&&nt_rp==nt_rn){nt_reset();return 0;}for(uint8_t i=0;i<8;i++){int n=nt_input();if(n<0){nt_reset();return -1;}if(!n)break;}return nt_rn-nt_rp;}\n"+
+        "int DN_client(void){return nt_state==3||nt_state==4?0:-1;}\n"+
+        "int DN_read(void){if(nt_rp>=nt_rn)return -1;int c=nt_rx[nt_rp++];if(nt_rp==nt_rn){nt_rp=0;nt_rn=0;}if(nt_state==3&&nt_rn==0)nt_packet(16,0,0,nt_seq);return c;}\n"+
+        "uint16_t DN_dropped(void){return nt_drop;}\n"+
+        "uint16_t DN_linkEpoch(uint8_t id){return nt_epoch;}\n"+
+        "int DN_send(uint8_t id,const uint8_t *p,uint16_t n){\n"+
+        "    if(id||nt_state!=3||n>512||n>nt_window)return 0;\n"+
+        "    if(!n)return 1;uint32_t first=nt_seq;nt_seq+=n;\n"+
+        "    for(uint8_t i=0;i<3;i++){nt_packet(0x18,p,n,first);uint32_t start=millis();\n"+
+        "        for(uint32_t j=0;j<100000&&nt_wait(start,1000)&&nt_state==3&&nt_una!=nt_seq;j++){if(nt_input()<0)break;}\n"+
+        "        if(nt_state==3&&nt_una==nt_seq)return 1;if(nt_state!=3)return 0;\n"+
+        "    }nt_reset();return 0;\n"+
+        "}\n"+
+        "int DN_sendText(uint8_t id,const char *s){size_t n=strlen(s);return n<=512&&DN_send(id,(const uint8_t *)s,n);}\n"+
+        "int DN_close(uint8_t id){if(id||!nt_state)return 0;int ok=nt_packet(0x14,0,0,nt_seq);nt_reset();return ok;}\n"+
+        "#endif\n"+
+        "\n"
+    m["__network.c"]="#ifdef DRAGON_BT_SERIAL_H\n"+
+        "int Bluetooth_begin(unsigned long baud) { return Serial_beginChecked(baud); }\n"+
+        "int Bluetooth_available(void) { return Serial_available(); }\n"+
+        "int Bluetooth_read(void) { return Serial_read(); }\n"+
+        "void Bluetooth_write(uint8_t value) { Serial_write(value); }\n"+
+        "void Bluetooth_print(const char *text) { Serial_print(text); }\n"+
+        "uint8_t Bluetooth_overflow(void) { return Serial_overflow(); }\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_ESP_AT_H\n"+
+        "/* A bounded streaming parser. TCP payload bytes are never parsed as modem responses. */\n"+
+        "static uint8_t esp_frame[ESP_AT_MAX_FRAME];\n"+
+        "static uint16_t esp_size, esp_pos, esp_left, esp_build, esp_lost;\n"+
+        "static uint16_t esp_epochs[5];\n"+
+        "static uint8_t esp_id, esp_build_id, esp_capture, esp_ready, esp_bad;\n"+
+        "static char esp_line[48];\n"+
+        "static uint8_t esp_line_n, esp_line_long, esp_signal;\n"+
+        "static uint8_t http_mode, http_ready, http_state, http_method, http_path_n, http_end, http_reject, http_version;\n"+
+        "static int http_id=-1;\n"+
+        "static uint16_t http_total;\n"+
+        "static unsigned long http_start;\n"+
+        "static char http_path[96];\n"+
+        "static void http_reset(void) { http_id=-1; http_ready=0; http_state=0; http_method=0; http_path_n=0; http_end=0; http_version=0; http_total=0; }\n"+
+        "static void http_byte(uint8_t id,uint8_t c) {\n"+
+        "    if (http_id<0) { http_reset(); http_id=id; http_start=millis(); }\n"+
+        "    if (id!=http_id) { http_reject|=1<<id; return; }\n"+
+        "    if (http_ready) return;\n"+
+        "    if (++http_total>2048) { http_ready=2; return; }\n"+
+        "    if (http_state==0) {\n"+
+        "        /* only GET, followed by a single space */\n"+
+        "        if (c!=\"GET \"[http_method++]) { http_ready=2; return; }\n"+
+        "        if (http_method==4) http_state=1;\n"+
+        "    } else if (http_state==1) {\n"+
+        "        if (c==' ') {\n"+
+        "            if (!http_path_n) { http_ready=2; return; }\n"+
+        "            http_path[http_path_n]=0; http_state=2;\n"+
+        "        } else {\n"+
+        "            if (c<33 || c>126 || http_path_n==95 || (!http_path_n && c!='/')) { http_ready=2; return; }\n"+
+        "            http_path[http_path_n++]=c;\n"+
+        "        }\n"+
+        "    } else if (http_state==2) {\n"+
+        "        if (http_version<7 && c!=\"HTTP/1.\"[http_version]) { http_ready=2; return; }\n"+
+        "        if (http_version==7 && c!='0' && c!='1') { http_ready=2; return; }\n"+
+        "        if (http_version==8 && c!='\\r') { http_ready=2; return; }\n"+
+        "        if (http_version==9 && c!='\\n') { http_ready=2; return; }\n"+
+        "        if (++http_version==10) { http_state=3; http_end=2; }\n"+
+        "    } else {\n"+
+        "        if (c==\"\\r\\n\\r\\n\"[http_end]) http_end++;\n"+
+        "        else http_end=c=='\\r'?1:0;\n"+
+        "        if (http_end==4) http_ready=1;\n"+
+        "    }\n"+
+        "}\n"+
+        "#define ES_OK 1\n"+
+        "#define ES_ERROR 2\n"+
+        "#define ES_PROMPT 4\n"+
+        "#define ES_SENT 8\n"+
+        "static void esp_reset(void) {\n"+
+        "    esp_size=0; esp_pos=0; esp_left=0; esp_build=0; esp_lost=0;\n"+
+        "    for (uint8_t i=0;i<5;i++) esp_epochs[i]++;\n"+
+        "    http_reset(); http_mode=0; http_reject=0;\n"+
+        "    esp_ready=0; esp_bad=0; esp_capture=0; esp_line_n=0; esp_line_long=0; esp_signal=0;\n"+
+        "}\n"+
+        "static void esp_drop(void) { if (esp_lost!=65535U) esp_lost++; }\n"+
+        "static int esp_number(const char *p, uint8_t start, uint8_t end) {\n"+
+        "    unsigned int n=0;\n"+
+        "    if (start==end) return -1;\n"+
+        "    while (start<end) {\n"+
+        "        uint8_t c=p[start++];\n"+
+        "        if (c<'0' || c>'9' || n>3276 || (n==3276 && c>'7')) return -1;\n"+
+        "        n=n*10+(c-'0');\n"+
+        "    }\n"+
+        "    return n;\n"+
+        "}\n"+
+        "static void esp_byte(uint8_t c) {\n"+
+        "    if (esp_left) {\n"+
+        "        if (http_mode) http_byte(esp_build_id,c);\n"+
+        "        else if (esp_capture) esp_frame[esp_build++]=c;\n"+
+        "        esp_left--;\n"+
+        "        if (!esp_left && esp_capture) {\n"+
+        "            esp_size=esp_build; esp_pos=0; esp_id=esp_build_id; esp_ready=1; esp_capture=0;\n"+
+        "        }\n"+
+        "        return;\n"+
+        "    }\n"+
+        "    if (c==':' && esp_line_n>=5 && esp_line[0]=='+' && esp_line[1]=='I' && esp_line[2]=='P' && esp_line[3]=='D' && esp_line[4]==',') {\n"+
+        "        uint8_t comma=5;\n"+
+        "        while (comma<esp_line_n && esp_line[comma]!=',') comma++;\n"+
+        "        int id=esp_number(esp_line,5,comma);\n"+
+        "        int count=comma<esp_line_n?esp_number(esp_line,comma+1,esp_line_n):-1;\n"+
+        "        esp_line_n=0;\n"+
+        "        if (esp_line_long || id<0 || id>4 || count<0) { esp_bad=1; return; }\n"+
+        "        if (!count) return;\n"+
+        "        esp_left=count; esp_build=0; esp_build_id=id;\n"+
+        "        esp_capture=!http_mode && !esp_ready && count<=ESP_AT_MAX_FRAME;\n"+
+        "        if (!http_mode && !esp_capture) esp_drop();\n"+
+        "        return;\n"+
+        "    }\n"+
+        "    if (c=='>' && esp_line_n==0 && !esp_line_long) { esp_signal|=ES_PROMPT; return; }\n"+
+        "    if (c=='\\n') {\n"+
+        "        if (!esp_line_long) {\n"+
+        "            esp_line[esp_line_n]=0;\n"+
+        "            if (esp_line_n==8 && esp_line[1]==',' && !strcmp(esp_line+2,\"CLOSED\") && esp_line[0]>='0' && esp_line[0]<='4') { uint8_t id=esp_line[0]-'0'; esp_epochs[id]++; if (http_mode) { if (http_id==id) http_reset(); http_reject&=~(1<<id); } }\n"+
+        "            if (!strcmp(esp_line,\"OK\")) esp_signal|=ES_OK;\n"+
+        "            if (!strcmp(esp_line,\"SEND OK\")) esp_signal|=ES_SENT;\n"+
+        "            if (!strcmp(esp_line,\"ERROR\") || !strcmp(esp_line,\"FAIL\") || !strcmp(esp_line,\"SEND FAIL\") || !strncmp(esp_line,\"busy\",4)) esp_signal|=ES_ERROR;\n"+
+        "        }\n"+
+        "        esp_line_n=0; esp_line_long=0; return;\n"+
+        "    }\n"+
+        "    if (c=='\\r' || (c==' ' && esp_line_n==0)) return;\n"+
+        "    if (esp_line_n<47) esp_line[esp_line_n++]=c;\n"+
+        "    else esp_line_long=1;\n"+
+        "}\n"+
+        "static void esp_pump(void) {\n"+
+        "    if (Serial_overflow()) esp_bad=1;\n"+
+        "    uint8_t limit=128;\n"+
+        "    while (!esp_bad && limit--) {\n"+
+        "        int c=Serial_read();\n"+
+        "        if (c<0) break;\n"+
+        "        esp_byte((uint8_t)c);\n"+
+        "    }\n"+
+        "}\n"+
+        "static int esp_wait(uint8_t signal,unsigned long timeout) {\n"+
+        "    unsigned long start=millis();\n"+
+        "    while (!esp_bad) {\n"+
+        "        esp_pump();\n"+
+        "        if (esp_bad || (esp_signal&ES_ERROR)) return 0;\n"+
+        "        if (esp_signal&signal) return 1;\n"+
+        "        if ((unsigned long)(millis()-start)>=timeout) { esp_bad=1; return 0; }\n"+
+        "    }\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "static int esp_start(void) {\n"+
+        "    esp_pump();\n"+
+        "    if (esp_bad) return 0;\n"+
+        "    esp_signal=0;\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static int esp_command(const char *cmd,unsigned long timeout) {\n"+
+        "    if (!esp_start()) return 0;\n"+
+        "    Serial_print(cmd); Serial_print(\"\\r\\n\"); return esp_wait(ES_OK,timeout);\n"+
+        "}\n"+
+        "static int esp_safe(const char *s,uint8_t maxlen) {\n"+
+        "    uint8_t n=0;\n"+
+        "    while (*s) { if (*s<32 || *s>126 || *s=='\"' || *s=='\\\\' || *s==',') return 0; if (++n>maxlen) return 0; s++; }\n"+
+        "    return n!=0;\n"+
+        "}\n"+
+        "static void esp_quote(const char *s) { Serial_write('\"'); Serial_print(s); Serial_write('\"'); }\n"+
+        "static void esp_decimal(uint16_t n) { Serial_printBase(n,10); }\n"+
+        "static int esp_finish(unsigned long timeout) { Serial_print(\"\\r\\n\"); return esp_wait(ES_OK,timeout); }\n"+
+        "int ESP_begin(unsigned long baud) {\n"+
+        "    esp_reset();\n"+
+        "    if (!Serial_beginChecked(baud)) return 0;\n"+
+        "    return esp_command(\"AT\",2000) && esp_command(\"ATE0\",2000) && esp_command(\"AT+CIPMODE=0\",2000) &&\n"+
+        "        esp_command(\"AT+CIPMUX=1\",2000) && esp_command(\"AT+CIPDINFO=0\",2000) && esp_command(\"AT+CIPRECVMODE=0\",2000);\n"+
+        "}\n"+
+        "int ESP_join(const char *ssid,const char *password) {\n"+
+        "    if (!esp_safe(ssid,32) || (*password && !esp_safe(password,63))) return 0;\n"+
+        "    if (!esp_command(\"AT+CWMODE=1\",2000) || !esp_start()) return 0;\n"+
+        "    Serial_print(\"AT+CWJAP=\"); esp_quote(ssid); Serial_write(','); esp_quote(password); return esp_finish(30000);\n"+
+        "}\n"+
+        "int ESP_accessPoint(const char *ssid,const char *password,uint8_t channel) {\n"+
+        "    if (!esp_safe(ssid,32) || !esp_safe(password,63) || strlen(password)<8 || channel<1 || channel>11) return 0;\n"+
+        "    if (!esp_command(\"AT+CWMODE=2\",2000) || !esp_start()) return 0;\n"+
+        "    Serial_print(\"AT+CWSAP=\"); esp_quote(ssid); Serial_write(','); esp_quote(password); Serial_write(','); esp_decimal(channel); Serial_print(\",3\"); return esp_finish(10000);\n"+
+        "}\n"+
+        "int ESP_server(uint16_t port) {\n"+
+        "    if (!port || !esp_start()) return 0;\n"+
+        "    Serial_print(\"AT+CIPSERVER=1,\"); esp_decimal(port); return esp_finish(3000);\n"+
+        "}\n"+
+        "int ESP_stopServer(void) {\n"+
+        "    if (!esp_command(\"AT+CIPSERVER=0\",3000)) return 0;\n"+
+        "    http_mode=0; http_reset(); http_reject=0; return 1;\n"+
+        "}\n"+
+        "int ESP_connect(uint8_t id,const char *host,uint16_t port) {\n"+
+        "    if (id>4 || !port || !esp_safe(host,63) || !esp_start()) return 0;\n"+
+        "    Serial_print(\"AT+CIPSTART=\"); esp_decimal(id); Serial_print(\",\\\"TCP\\\",\"); esp_quote(host); Serial_write(','); esp_decimal(port); return esp_finish(15000);\n"+
+        "}\n"+
+        "int ESP_send(uint8_t id,const uint8_t *data,uint16_t size) {\n"+
+        "    if (id>4 || !size || size>2048 || !esp_start()) return 0;\n"+
+        "    Serial_print(\"AT+CIPSEND=\"); esp_decimal(id); Serial_write(','); esp_decimal(size); Serial_print(\"\\r\\n\");\n"+
+        "    if (!esp_wait(ES_PROMPT,5000)) return 0;\n"+
+        "    esp_signal=0;\n"+
+        "    for (uint16_t i=0;i<size;i++) { Serial_write(data[i]); esp_pump(); }\n"+
+        "    return esp_wait(ES_SENT,10000);\n"+
+        "}\n"+
+        "int ESP_sendText(uint8_t id,const char *text) { return ESP_send(id,(const uint8_t *)text,strlen(text)); }\n"+
+        "int ESP_close(uint8_t id) {\n"+
+        "    if (id>4 || !esp_start()) return 0;\n"+
+        "    Serial_print(\"AT+CIPCLOSE=\"); esp_decimal(id); return esp_finish(3000);\n"+
+        "}\n"+
+        "int ESP_poll(void) { esp_pump(); if (esp_bad) return -1; return esp_ready?esp_size-esp_pos:0; }\n"+
+        "int ESP_client(void) { return esp_ready?esp_id:-1; }\n"+
+        "int ESP_read(void) {\n"+
+        "    if (!esp_ready || esp_bad) return -1;\n"+
+        "    int c=esp_frame[esp_pos++];\n"+
+        "    if (esp_pos==esp_size) esp_ready=0;\n"+
+        "    return c;\n"+
+        "}\n"+
+        "uint16_t ESP_dropped(void) { return esp_lost; }\n"+
+        "uint16_t ESP_linkEpoch(uint8_t id) {return id<5?esp_epochs[id]:0;}\n"+
+        "int ESP_httpBegin(uint16_t port) {\n"+
+        "    if (!esp_command(\"AT+CIPSTO=5\",2000) || !ESP_server(port)) return 0;\n"+
+        "    http_reset(); http_reject=0; esp_ready=0; esp_pos=0; esp_size=0; http_mode=1; return 1;\n"+
+        "}\n"+
+        "int ESP_httpPoll(void) {\n"+
+        "    if (!http_mode) return -1;\n"+
+        "    esp_pump(); if (esp_bad) return -1;\n"+
+        "    for (uint8_t i=0;i<5;i++) {\n"+
+        "        if (http_reject&(1<<i)) { http_reject&=~(1<<i); ESP_close(i); }\n"+
+        "    }\n"+
+        "    if (http_id>=0 && (http_ready==2 || millis()-http_start>=5000)) {\n"+
+        "        int id=http_id; http_reset(); ESP_close(id);\n"+
+        "    }\n"+
+        "    return esp_bad?-1:(http_ready==1);\n"+
+        "}\n"+
+        "const char *ESP_httpPath(void) { return http_ready==1?http_path:\"\"; }\n"+
+        "int ESP_httpReply(uint16_t status,const char *body) {\n"+
+        "    if (http_ready!=1 || http_id<0) return 0;\n"+
+        "    const char *head;\n"+
+        "    if (status==200) head=\"HTTP/1.0 200 OK\\r\\nContent-Type: text/html; charset=utf-8\\r\\nConnection: close\\r\\n\\r\\n\";\n"+
+        "    else if (status==404) head=\"HTTP/1.0 404 Not Found\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\n\";\n"+
+        "    else return 0;\n"+
+        "    int id=http_id;\n"+
+        "    int ok=ESP_sendText(id,head);\n"+
+        "    if (ok && *body) ok=ESP_sendText(id,body);\n"+
+        "    http_reset();\n"+
+        "    int closed=ESP_close(id);\n"+
+        "    return ok && closed;\n"+
+        "}\n"+
+        "#endif\n"+
+        "\n"
+    m["__peripherals.c"]="/* Native freestanding ATmega328P peripheral implementation, no Arduino binary runtime. */\n"+
+        "#ifdef DRAGON_SPI_H\n"+
+        "void SPI_begin(void) {\n"+
+        "    pinMode(SS,OUTPUT); digitalWrite(SS,HIGH);\n"+
+        "    pinMode(MOSI,OUTPUT); pinMode(SCK,OUTPUT); pinMode(MISO,INPUT);\n"+
+        "    SPCR = _BV(SPE)|_BV(MSTR); SPSR = 0;\n"+
+        "}\n"+
+        "void SPI_end(void) { SPCR=0; }\n"+
+        "void SPI_configure(uint8_t mode,uint8_t bitOrder,uint8_t divisorCode) {\n"+
+        "    SPCR = _BV(SPE)|_BV(MSTR)|((mode&3)<<2)|(bitOrder==LSBFIRST?_BV(DORD):0)|(divisorCode&3);\n"+
+        "    SPSR=(divisorCode&4)?_BV(SPI2X):0;\n"+
+        "}\n"+
+        "int SPI_transfer(uint8_t value) {\n"+
+        "    SPDR=value;\n"+
+        "    unsigned int timeout=65535;\n"+
+        "    while (!(SPSR&_BV(SPIF))) { if (--timeout==0) return -1; }\n"+
+        "    return SPDR;\n"+
+        "}\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_WIRE_H\n"+
+        "static uint8_t tx[32], rx[32], txlen, rxlen, rxpos, txaddr, txerr, tw_held;\n"+
+        "static int tw_wait(void) {\n"+
+        "    unsigned int timeout=65535;\n"+
+        "    while (!(TWCR&_BV(TWINT))) { if (--timeout==0) return -1; }\n"+
+        "    return TWSR&0xf8;\n"+
+        "}\n"+
+        "static int tw_stop(void) {\n"+
+        "    tw_held=0;\n"+
+        "    TWCR=_BV(TWINT)|_BV(TWEN)|_BV(TWSTO);\n"+
+        "    unsigned int timeout=65535;\n"+
+        "    while (TWCR&_BV(TWSTO)) { if (--timeout==0) { TWCR=0; TWCR=_BV(TWEN); return 0; } }\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static void tw_abort(int status) {\n"+
+        "    if (status==0x38) { tw_held=0; TWCR=_BV(TWINT)|_BV(TWEN); }\n"+
+        "    else tw_stop();\n"+
+        "}\n"+
+        "static int tw_start(uint8_t address) {\n"+
+        "    TWCR=_BV(TWINT)|_BV(TWSTA)|_BV(TWEN);\n"+
+        "    int status=tw_wait();\n"+
+        "    if (status!=0x08 && status!=0x10) return -1;\n"+
+        "    TWDR=address; TWCR=_BV(TWINT)|_BV(TWEN);\n"+
+        "    return tw_wait();\n"+
+        "}\n"+
+        "void Wire_begin(void) {\n"+
+        "    pinMode(SDA,INPUT_PULLUP); pinMode(SCL,INPUT_PULLUP);\n"+
+        "    TWSR=0; TWBR=72; TWCR=_BV(TWEN); txlen=0; rxlen=0; rxpos=0; txerr=0; tw_held=0;\n"+
+        "}\n"+
+        "int Wire_setClock(unsigned long frequency) {\n"+
+        "    if (frequency<31250 || frequency>400000) return 0;\n"+
+        "    unsigned long rate=(F_CPU/frequency-16)/2;\n"+
+        "    if (rate<10 || rate>255) return 0;\n"+
+        "    TWSR=0; TWBR=rate; return 1;\n"+
+        "}\n"+
+        "void Wire_beginTransmission(uint8_t addr) { txaddr=addr&127; txlen=0; txerr=addr>127; }\n"+
+        "uint8_t Wire_write(uint8_t b) { if (txlen>=32) { txerr=1; return 0; } tx[txlen++]=b; return 1; }\n"+
+        "uint8_t Wire_endTransmissionStop(uint8_t stop) {\n"+
+        "    if (txerr) { if (tw_held) tw_stop(); return 1; }\n"+
+        "    int status=tw_start(txaddr<<1);\n"+
+        "    if (status!=0x18) { tw_abort(status); return status==0x20?2:4; }\n"+
+        "    for (uint8_t i=0;i<txlen;i++) {\n"+
+        "        TWDR=tx[i]; TWCR=_BV(TWINT)|_BV(TWEN);\n"+
+        "        status=tw_wait();\n"+
+        "        if (status!=0x28) { tw_abort(status); return status==0x30?3:4; }\n"+
+        "    }\n"+
+        "    if (stop) { if (!tw_stop()) return 4; } else tw_held=1; return 0;\n"+
+        "}\n"+
+        "uint8_t Wire_endTransmission(void) { return Wire_endTransmissionStop(1); }\n"+
+        "uint8_t Wire_requestFromStop(uint8_t addr,uint8_t count,uint8_t stop) {\n"+
+        "    rxlen=0; rxpos=0; if (count>32) count=32;\n"+
+        "    if (count==0 || addr>127) { if (tw_held) tw_stop(); return 0; }\n"+
+        "    int start=tw_start(((addr&127)<<1)|1);\n"+
+        "    if (start!=0x40) { tw_abort(start); return 0; }\n"+
+        "    while (rxlen<count) {\n"+
+        "        uint8_t ack=rxlen+1<count;\n"+
+        "        TWCR=_BV(TWINT)|_BV(TWEN)|(ack?_BV(TWEA):0);\n"+
+        "        int status=tw_wait();\n"+
+        "        if (status!=(ack?0x50:0x58)) { tw_abort(status); return rxlen; }\n"+
+        "        rx[rxlen++]=TWDR;\n"+
+        "    }\n"+
+        "    if (stop || rxlen!=count) { if (!tw_stop()) rxlen=0; } else tw_held=1; return rxlen;\n"+
+        "}\n"+
+        "uint8_t Wire_requestFrom(uint8_t addr,uint8_t count) { return Wire_requestFromStop(addr,count,1); }\n"+
+        "int Wire_available(void) { return rxlen-rxpos; }\n"+
+        "int Wire_read(void) { if (rxpos==rxlen) return -1; return rx[rxpos++]; }\n"+
+        "#endif\n"+
+        "#ifdef DRAGON_SERVO_H\n"+
+        "#ifdef DRAGON_QEMU_TIMER1\n"+
+        "#error Servo needs exclusive Timer1\n"+
+        "#endif\n"+
+        "/* Four servo slots, sequential pulse scheduling over a 20 ms frame.\n"+
+        "   Timer1 normal mode, prescaler 8, compare-A ISR, 0.5 us/tick at 16 MHz. */\n"+
+        "static volatile uint8_t servo_used[4], servo_pin[4], servo_active=0, servo_next=0, servo_high=0;\n"+
+        "static volatile uint16_t servo_ticks[4], servo_total=0;\n"+
+        "ISR(TIMER1_COMPA_vect) {\n"+
+        "    if (servo_high) {\n"+
+        "        uint8_t slot=servo_high-1;\n"+
+        "        digitalWrite(servo_pin[slot],LOW);\n"+
+        "        servo_high=0;\n"+
+        "    }\n"+
+        "    while (servo_next<4 && !servo_used[servo_next]) servo_next++;\n"+
+        "    if (servo_next<4) {\n"+
+        "        uint8_t slot=servo_next++;\n"+
+        "        servo_high=slot+1;\n"+
+        "        digitalWrite(servo_pin[slot],HIGH);\n"+
+        "        uint16_t ticks=servo_ticks[slot];\n"+
+        "        OCR1A=TCNT1+ticks;\n"+
+        "        servo_total+=ticks;\n"+
+        "    } else {\n"+
+        "        OCR1A=TCNT1+(40000U-servo_total);\n"+
+        "        servo_next=0; servo_total=0;\n"+
+        "    }\n"+
+        "}\n"+
+        "uint8_t Servo_attach(uint8_t pin) {\n"+
+        "    if (pin>19) return 0;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    for (uint8_t slot=0;slot<4;slot++) { if (servo_used[slot] && servo_pin[slot]==pin) { SREG=saved; return 0; } }\n"+
+        "    for (uint8_t slot=0;slot<4;slot++) {\n"+
+        "        if (!servo_used[slot]) {\n"+
+        "            pinMode(pin,OUTPUT); digitalWrite(pin,LOW);\n"+
+        "            servo_pin[slot]=pin; servo_ticks[slot]=3000; servo_used[slot]=1;\n"+
+        "            if (!servo_active) {\n"+
+        "                TCCR1A=0; TCCR1B=_BV(CS11); TCNT1=0; OCR1A=200;\n"+
+        "                TIFR1=_BV(OCF1A); servo_next=0; servo_high=0; servo_total=0; TIMSK1|=_BV(OCIE1A);\n"+
+        "            }\n"+
+        "            servo_active++; SREG=saved; return slot+1;\n"+
+        "        }\n"+
+        "    }\n"+
+        "    SREG=saved; return 0;\n"+
+        "}\n"+
+        "void Servo_writeMicroseconds(uint8_t slot,int us) {\n"+
+        "    if (slot==0 || slot>4) return;\n"+
+        "    if (us<544) us=544; if (us>2400) us=2400;\n"+
+        "    uint8_t saved=SREG; cli(); servo_ticks[slot-1]=us*2; SREG=saved;\n"+
+        "}\n"+
+        "void Servo_write(uint8_t slot,int angle) {\n"+
+        "    if (angle<0) angle=0; if (angle>180) angle=180;\n"+
+        "    Servo_writeMicroseconds(slot,544+(int)((long)angle*1856L/180L));\n"+
+        "}\n"+
+        "void Servo_detach(uint8_t slot) {\n"+
+        "    if (slot==0 || slot>4) return;\n"+
+        "    uint8_t saved=SREG; cli();\n"+
+        "    if (servo_used[slot-1]) {\n"+
+        "        servo_used[slot-1]=0; digitalWrite(servo_pin[slot-1],LOW);\n"+
+        "        if (servo_high==slot) servo_high=0;\n"+
+        "        if (--servo_active==0) TIMSK1&=(uint8_t)~_BV(OCIE1A);\n"+
+        "    }\n"+
+        "    SREG=saved;\n"+
+        "}\n"+
+        "#endif\n"+
+        "\n"
+    m["stdbool.h"]="#ifndef _STDBOOL_H\n"+
+        "#define _STDBOOL_H\n"+
+        "#define bool _Bool\n"+
+        "#define true 1\n"+
+        "#define false 0\n"+
+        "#define __bool_true_false_are_defined 1\n"+
+        "#endif\n"+
+        "\n"
+    m["stddef.h"]="#ifndef _STDDEF_H\n"+
+        "#define _STDDEF_H\n"+
+        "typedef unsigned int size_t;\n"+
+        "typedef int ptrdiff_t;\n"+
+        "#define NULL ((void*)0)\n"+
+        "#define offsetof(t,m) ((size_t)&(((t*)0)->m))\n"+
+        "#endif\n"+
+        "\n"
+    m["stdint.h"]="#ifndef _STDINT_H\n"+
+        "#define _STDINT_H\n"+
+        "typedef signed char int8_t;\n"+
+        "typedef unsigned char uint8_t;\n"+
+        "typedef short int16_t;\n"+
+        "typedef unsigned short uint16_t;\n"+
+        "typedef long int32_t;\n"+
+        "typedef unsigned long uint32_t;\n"+
+        "typedef int intptr_t;\n"+
+        "typedef unsigned int uintptr_t;\n"+
+        "typedef long intmax_t;\n"+
+        "typedef unsigned long uintmax_t;\n"+
+        "#define INT8_MIN (-128)\n"+
+        "#define INT8_MAX 127\n"+
+        "#define UINT8_MAX 255\n"+
+        "#define INT16_MIN (-32767-1)\n"+
+        "#define INT16_MAX 32767\n"+
+        "#define UINT16_MAX 65535U\n"+
+        "#define INT32_MIN (-2147483647L-1)\n"+
+        "#define INT32_MAX 2147483647L\n"+
+        "#define UINT32_MAX 4294967295UL\n"+
+        "#ifdef __riscv\n"+
+        "#define SIZE_MAX 4294967295U\n"+
+        "#else\n"+
+        "#define SIZE_MAX 65535U\n"+
+        "#endif\n"+
+        "#endif\n"+
+        "\n"
+    m["stdlib.h"]="#ifndef _STDLIB_H\n"+
+        "#define _STDLIB_H\n"+
+        "#include <stddef.h>\n"+
+        "int abs(int v);\n"+
+        "long labs(long v);\n"+
+        "int atoi(const char *s);\n"+
+        "#endif\n"+
+        "\n"
+    m["string.h"]="#ifndef _STRING_H\n"+
+        "#define _STRING_H\n"+
+        "#include <stddef.h>\n"+
+        "void *memcpy(void *dst, const void *src, size_t n);\n"+
+        "void *memmove(void *dst, const void *src, size_t n);\n"+
+        "void *memset(void *dst, int c, size_t n);\n"+
+        "int memcmp(const void *a, const void *b, size_t n);\n"+
+        "size_t strlen(const char *s);\n"+
+        "char *strcpy(char *dst, const char *src);\n"+
+        "char *strncpy(char *dst, const char *src, size_t n);\n"+
+        "int strcmp(const char *a, const char *b);\n"+
+        "int strncmp(const char *a, const char *b, size_t n);\n"+
+        "char *strchr(const char *s, int c);\n"+
+        "char *strcat(char *dst, const char *src);\n"+
+        "#endif\n"+
+        "\n"
+    m["ws_impl.c"]="#ifdef DRAGON_WS_H\n"+
+        "#include <NetAliases.h>\n"+
+        "static uint8_t ws_live,ws_started,ws_stage,ws_flags,ws_line_n,ws_long,ws_cr,ws_n,ws_size,ws_op,ws_mask[4],ws_maskn,ws_step;\n"+
+        "static int ws_id=-1;\n"+
+        "static uint16_t ws_total,ws_drops,ws_epoch;\n"+
+        "static unsigned long ws_time;\n"+
+        "static char ws_line[160],ws_key[25];\n"+
+        "static uint8_t ws_data[125],ws_tx[127];\n"+
+        "static uint32_t ws_rol(uint32_t x,uint8_t n) {return (x<<n)|(x>>(32-n));}\n"+
+        "static void ws_accept(char *out) {\n"+
+        "    /* 24 byte base64 nonce + 36 byte GUID, fixed SHA1 two-block input. */\n"+
+        "    uint32_t h[5],w[16];h[0]=0x67452301UL;h[1]=0xefcdab89UL;h[2]=0x98badcfeUL;h[3]=0x10325476UL;h[4]=0xc3d2e1f0UL;\n"+
+        "    const char *guid=\"258EAFA5-E914-47DA-95CA-C5AB0DC85B11\";\n"+
+        "    for (uint8_t block=0;block<2;block++) {\n"+
+        "        for (uint8_t i=0;i<16;i++) {\n"+
+        "            uint32_t word=0;\n"+
+        "            for (uint8_t j=0;j<4;j++) {\n"+
+        "                uint8_t k=block*64+i*4+j,c=0;\n"+
+        "                if (k<24) c=ws_key[k];else if (k<60) c=guid[k-24];else if (k==60) c=128;else if (k==126) c=1;else if (k==127) c=224;\n"+
+        "                word=(word<<8)|c;\n"+
+        "            }\n"+
+        "            w[i]=word;\n"+
+        "        }\n"+
+        "        uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4];\n"+
+        "        for (uint8_t t=0;t<80;t++) {\n"+
+        "            if (t>=16) w[t&15]=ws_rol(w[(t-3)&15]^w[(t-8)&15]^w[(t-14)&15]^w[t&15],1);\n"+
+        "            uint32_t f,k;\n"+
+        "            if (t<20) {f=(b&c)|((~b)&d);k=0x5a827999UL;}\n"+
+        "            else if (t<40) {f=b^c^d;k=0x6ed9eba1UL;}\n"+
+        "            else if (t<60) {f=(b&c)|(b&d)|(c&d);k=0x8f1bbcdcUL;}\n"+
+        "            else {f=b^c^d;k=0xca62c1d6UL;}\n"+
+        "            uint32_t tmp=ws_rol(a,5)+f+e+k+w[t&15];e=d;d=c;c=ws_rol(b,30);b=a;a=tmp;\n"+
+        "        }\n"+
+        "        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;\n"+
+        "    }\n"+
+        "    const char *alphabet=\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\";\n"+
+        "    uint32_t carry=0;uint8_t bits=0,n=0;\n"+
+        "    for (uint8_t x=0;x<20;x++) {\n"+
+        "        carry=(carry<<8)|((h[x/4]>>((3-(x&3))*8))&255);bits+=8;\n"+
+        "        while (bits>=6) {bits-=6;out[n++]=alphabet[(carry>>bits)&63];}\n"+
+        "    }\n"+
+        "    if (bits) out[n++]=alphabet[(carry<<(6-bits))&63];\n"+
+        "    while (n&3) out[n++]='=';out[n]=0;\n"+
+        "}\n"+
+        "static int ws_alpha(uint8_t c) {\n"+
+        "    if (c>='A' && c<='Z') return c-'A';\n"+
+        "    if (c>='a' && c<='z') return c-'a'+26;\n"+
+        "    if (c>='0' && c<='9') return c-'0'+52;\n"+
+        "    if (c=='+') return 62;if (c=='/') return 63;return -1;\n"+
+        "}\n"+
+        "static int ws_keyvalid(const char *s) {\n"+
+        "    if (strlen(s)!=24 || s[22]!='=' || s[23]!='=') return 0;\n"+
+        "    for (uint8_t i=0;i<22;i++) if (ws_alpha(s[i])<0) return 0;\n"+
+        "    return (ws_alpha(s[21])&15)==0;\n"+
+        "}\n"+
+        "static uint8_t ws_lower(uint8_t c) {return c>='A' && c<='Z'?c+32:c;}\n"+
+        "static int ws_eq(const char *a,const char *b) {\n"+
+        "    while (*a && *b && ws_lower(*a)==ws_lower(*b)) {a++;b++;}\n"+
+        "    return !*a && !*b;\n"+
+        "}\n"+
+        "static int ws_token(const char *s,const char *want) {\n"+
+        "    while (*s) {\n"+
+        "        while (*s==' ' || *s=='\\t' || *s==',') s++;\n"+
+        "        const char *start=s;\n"+
+        "        while (*s && *s!=',') s++;\n"+
+        "        const char *end=s;\n"+
+        "        while (end>start && (end[-1]==' ' || end[-1]=='\\t')) end--;\n"+
+        "        uint16_t len=end-start;\n"+
+        "        if (len==strlen(want)) {\n"+
+        "            uint8_t same=1;\n"+
+        "            for (uint16_t i=0;i<len;i++) if (ws_lower(start[i])!=ws_lower(want[i])) same=0;\n"+
+        "            if (same) return 1;\n"+
+        "        }\n"+
+        "    }\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "static void ws_reset(void) {\n"+
+        "    ws_live=0;ws_id=-1;ws_stage=0;ws_flags=0;ws_line_n=0;ws_long=0;ws_cr=0;ws_total=0;\n"+
+        "    ws_step=0;ws_n=0;ws_size=0;ws_maskn=0;\n"+
+        "}\n"+
+        "static int ws_abort(void) {\n"+
+        "    if (ws_id>=0 && DN_linkEpoch(ws_id)==ws_epoch) DN_close(ws_id);\n"+
+        "    ws_reset();ws_drops=DN_dropped();return -1;\n"+
+        "}\n"+
+        "static int ws_line_done(void) {\n"+
+        "    if (ws_long) return 0;\n"+
+        "    ws_line[ws_line_n]=0;\n"+
+        "    if (!ws_stage) {\n"+
+        "        uint16_t n=strlen(ws_line);\n"+
+        "        if (n<14 || strncmp(ws_line,\"GET /\",5) || strcmp(ws_line+n-9,\" HTTP/1.1\")) return -1;\n"+
+        "        ws_stage=1;return 0;\n"+
+        "    }\n"+
+        "    if (!ws_line_n) return ws_flags==31?1:-1;\n"+
+        "    char *colon=strchr(ws_line,':');if (!colon || colon==ws_line) return -1;\n"+
+        "    *colon=0;char *v=colon+1;\n"+
+        "    while (*v==' ' || *v=='\\t') v++;\n"+
+        "    char *last=v+strlen(v);\n"+
+        "    while (last>v && (last[-1]==' ' || last[-1]=='\\t')) *--last=0;\n"+
+        "    if (ws_eq(ws_line,\"upgrade\")) {if (!ws_token(v,\"websocket\")) return -1;ws_flags|=1;}\n"+
+        "    else if (ws_eq(ws_line,\"connection\")) {if (ws_token(v,\"upgrade\")) ws_flags|=2;}\n"+
+        "    else if (ws_eq(ws_line,\"sec-websocket-key\")) {\n"+
+        "        if ((ws_flags&4) || !ws_keyvalid(v)) return -1;\n"+
+        "        strcpy(ws_key,v);ws_flags|=4;\n"+
+        "    } else if (ws_eq(ws_line,\"sec-websocket-version\")) {if (strcmp(v,\"13\")) return -1;ws_flags|=8;}\n"+
+        "    else if (ws_eq(ws_line,\"host\")) {if (!*v) return -1;ws_flags|=16;}\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "static int ws_frame(uint8_t op,uint8_t n) {\n"+
+        "    if (n>125 || ws_id<0) return 0;\n"+
+        "    ws_tx[0]=0x80|op;ws_tx[1]=n;return DN_send(ws_id,ws_tx,n+2);\n"+
+        "}\n"+
+        "int WS_begin(uint16_t port) {\n"+
+        "    ws_reset();ws_started=DN_server(port);ws_drops=DN_dropped();return ws_started;\n"+
+        "}\n"+
+        "static int ws_handshake(uint8_t c) {\n"+
+        "    if (++ws_total>2048) return -1;\n"+
+        "    if (ws_cr) {\n"+
+        "        if (c!='\\n') return -1;\n"+
+        "        ws_cr=0;int r=ws_line_done();ws_line_n=0;ws_long=0;\n"+
+        "        if (r!=1) return r;\n"+
+        "        char response[130],accept[29];\n"+
+        "        ws_accept(accept);\n"+
+        "        strcpy(response,\"HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: \");\n"+
+        "        strcat(response,accept);strcat(response,\"\\r\\n\\r\\n\");\n"+
+        "        if (!DN_sendText(ws_id,response)) return -1;\n"+
+        "        ws_live=1;return 2;\n"+
+        "    }\n"+
+        "    if (c=='\\r') {ws_cr=1;return 0;}\n"+
+        "    if ((c<32 && c!='\\t') || c>126) return -1;\n"+
+        "    if (ws_line_n<159) ws_line[ws_line_n++]=c;else ws_long=1;\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "static int ws_finish(void) {\n"+
+        "    ws_step=0;\n"+
+        "    if (ws_op==8) {\n"+
+        "        if (ws_size==1) return -1;\n"+
+        "        /* No echo of unvalidated close status/reason. */\n"+
+        "        ws_frame(8,0);return -1;\n"+
+        "    }\n"+
+        "    if (ws_op==9) {\n"+
+        "        for (uint8_t i=0;i<ws_size;i++) ws_tx[2+i]=ws_data[i];\n"+
+        "        return ws_frame(10,ws_size)?0:-1;\n"+
+        "    }\n"+
+        "    if (ws_op==10) return 0;\n"+
+        "    if (ws_op==1) for (uint8_t i=0;i<ws_size;i++) if (ws_data[i]>127) return -1;\n"+
+        "    return 1;\n"+
+        "}\n"+
+        "static int ws_byte(uint8_t c) {\n"+
+        "    if (!ws_step) {\n"+
+        "        ws_op=c&15;if ((c&0xf0)!=0x80 || (ws_op!=1 && ws_op!=2 && ws_op!=8 && ws_op!=9 && ws_op!=10)) return -1;\n"+
+        "        ws_step=1;return 0;\n"+
+        "    }\n"+
+        "    if (ws_step==1) {\n"+
+        "        if (!(c&128) || (c&127)>125) return -1;\n"+
+        "        ws_size=c&127;ws_n=0;ws_maskn=0;ws_step=2;return 0;\n"+
+        "    }\n"+
+        "    if (ws_step==2) {\n"+
+        "        ws_mask[ws_maskn++]=c;\n"+
+        "        if (ws_maskn==4) {ws_step=3;if (!ws_size) return ws_finish();}\n"+
+        "        return 0;\n"+
+        "    }\n"+
+        "    ws_data[ws_n]=c^ws_mask[ws_n&3];ws_n++;\n"+
+        "    if (ws_n==ws_size) return ws_finish();\n"+
+        "    return 0;\n"+
+        "}\n"+
+        "int WS_poll(void) {\n"+
+        "    if (!ws_started) return -1;\n"+
+        "    if (ws_id>=0 && !ws_live && (unsigned long)(millis()-ws_time)>5000) return ws_abort();\n"+
+        "    while (1) {\n"+
+        "        int n=DN_poll();if (n<0 || DN_dropped()!=ws_drops) return ws_abort();\n"+
+        "        if (ws_id>=0 && DN_linkEpoch(ws_id)!=ws_epoch) {ws_reset();return -1;}\n"+
+        "        if (!n) return 0;\n"+
+        "        int id=DN_client();\n"+
+        "        if (ws_id<0) {ws_id=id;ws_time=millis();ws_epoch=DN_linkEpoch(id);}\n"+
+        "        if (id!=ws_id) {while (n--) DN_read();DN_close(id);continue;}\n"+
+        "        while (n--) {\n"+
+        "            int c=DN_read();if (c<0) return ws_abort();\n"+
+        "            int r=ws_live?ws_byte(c):ws_handshake(c);\n"+
+        "            if (r<0) return ws_abort();\n"+
+        "            if (r>0) return r;\n"+
+        "        }\n"+
+        "    }\n"+
+        "}\n"+
+        "int WS_read(uint8_t i) {return i<ws_size?ws_data[i]:-1;}\n"+
+        "uint8_t WS_length(void) {return ws_size;}\n"+
+        "uint8_t WS_opcode(void) {return ws_op;}\n"+
+        "int WS_sendText(const char *text) {\n"+
+        "    uint16_t n=strlen(text);if (!ws_live || n>125) return 0;\n"+
+        "    for (uint8_t i=0;i<n;i++) {if ((uint8_t)text[i]>127) return 0;ws_tx[i+2]=text[i];}\n"+
+        "    return ws_frame(1,n);\n"+
+        "}\n"+
+        "int WS_set(uint8_t i,uint8_t v) {if (i>=125) return 0;ws_tx[i+2]=v;return 1;}\n"+
+        "int WS_sendBinary(uint8_t n) {return ws_live && ws_frame(2,n);}\n"+
+        "int WS_close(void) {if (!ws_live) return 0;int r=ws_frame(8,0);ws_abort();return r;}\n"+
+        "#endif\n"+
+        "\n"
+    m["avr/interrupt.h"]="#ifndef _AVR_INTERRUPT_H\n"+
+        "#define _AVR_INTERRUPT_H\n"+
+        "#include <avr/io.h>\n"+
+        "#define sei() __asm__ __volatile__ (\"sei\" ::: \"memory\")\n"+
+        "#define cli() __asm__ __volatile__ (\"cli\" ::: \"memory\")\n"+
+        "#define ISR(vector, ...) void vector(void); void vector(void)\n"+
+        "#define reti() __asm__ __volatile__ (\"reti\" ::: \"memory\")\n"+
+        "#define EMPTY_INTERRUPT(vector) void vector(void); void vector(void) {}\n"+
+        "#endif\n"+
+        "\n"
+    m["avr/io.h"]="#ifndef _AVR_IO_H\n"+
+        "#define _AVR_IO_H\n"+
+        "#include <stdint.h>\n"+
+        "/* ATmega328P (Arduino Uno / Nano). Addresses are data-space addresses. */\n"+
+        "#define _SFR_MEM8(a) (*(volatile uint8_t *)(a))\n"+
+        "#define _SFR_MEM16(a) (*(volatile uint16_t *)(a))\n"+
+        "#define _SFR_IO8(a) _SFR_MEM8((a) + 0x20)\n"+
+        "#define _SFR_IO16(a) _SFR_MEM16((a) + 0x20)\n"+
+        "#define _BV(bit) (1 << (bit))\n"+
+        "#define bit_is_set(sfr, bit) ((sfr) & _BV(bit))\n"+
+        "#define bit_is_clear(sfr, bit) (!((sfr) & _BV(bit)))\n"+
+        "#define loop_until_bit_is_set(sfr, bit) do { } while (bit_is_clear(sfr, bit))\n"+
+        "#define loop_until_bit_is_clear(sfr, bit) do { } while (bit_is_set(sfr, bit))\n"+
+        "#define PINB _SFR_IO8(0x03)\n"+
+        "#define DDRB _SFR_IO8(0x04)\n"+
+        "#define PORTB _SFR_IO8(0x05)\n"+
+        "#define PINC _SFR_IO8(0x06)\n"+
+        "#define DDRC _SFR_IO8(0x07)\n"+
+        "#define PORTC _SFR_IO8(0x08)\n"+
+        "#define PIND _SFR_IO8(0x09)\n"+
+        "#define DDRD _SFR_IO8(0x0A)\n"+
+        "#define PORTD _SFR_IO8(0x0B)\n"+
+        "#define TIFR0 _SFR_IO8(0x15)\n"+
+        "#define TIFR1 _SFR_IO8(0x16)\n"+
+        "#define TIFR2 _SFR_IO8(0x17)\n"+
+        "#define PCIFR _SFR_IO8(0x1B)\n"+
+        "#define EIFR _SFR_IO8(0x1C)\n"+
+        "#define EIMSK _SFR_IO8(0x1D)\n"+
+        "#define GPIOR0 _SFR_IO8(0x1E)\n"+
+        "#define EECR _SFR_IO8(0x1F)\n"+
+        "#define EEDR _SFR_IO8(0x20)\n"+
+        "#define EEAR _SFR_IO16(0x21)\n"+
+        "#define GTCCR _SFR_IO8(0x23)\n"+
+        "#define TCCR0A _SFR_IO8(0x24)\n"+
+        "#define TCCR0B _SFR_IO8(0x25)\n"+
+        "#define TCNT0 _SFR_IO8(0x26)\n"+
+        "#define OCR0A _SFR_IO8(0x27)\n"+
+        "#define OCR0B _SFR_IO8(0x28)\n"+
+        "#define GPIOR1 _SFR_IO8(0x2A)\n"+
+        "#define GPIOR2 _SFR_IO8(0x2B)\n"+
+        "#define SPCR _SFR_IO8(0x2C)\n"+
+        "#define SPSR _SFR_IO8(0x2D)\n"+
+        "#define SPDR _SFR_IO8(0x2E)\n"+
+        "#define ACSR _SFR_IO8(0x30)\n"+
+        "#define SMCR _SFR_IO8(0x33)\n"+
+        "#define MCUSR _SFR_IO8(0x34)\n"+
+        "#define MCUCR _SFR_IO8(0x35)\n"+
+        "#define SPMCSR _SFR_IO8(0x37)\n"+
+        "#define SPL _SFR_IO8(0x3D)\n"+
+        "#define SPH _SFR_IO8(0x3E)\n"+
+        "#define SREG _SFR_IO8(0x3F)\n"+
+        "#define WDTCSR _SFR_MEM8(0x60)\n"+
+        "#define CLKPR _SFR_MEM8(0x61)\n"+
+        "#define PRR _SFR_MEM8(0x64)\n"+
+        "#define OSCCAL _SFR_MEM8(0x66)\n"+
+        "#define PCICR _SFR_MEM8(0x68)\n"+
+        "#define EICRA _SFR_MEM8(0x69)\n"+
+        "#define PCMSK0 _SFR_MEM8(0x6B)\n"+
+        "#define PCMSK1 _SFR_MEM8(0x6C)\n"+
+        "#define PCMSK2 _SFR_MEM8(0x6D)\n"+
+        "#define TIMSK0 _SFR_MEM8(0x6E)\n"+
+        "#define TIMSK1 _SFR_MEM8(0x6F)\n"+
+        "#define TIMSK2 _SFR_MEM8(0x70)\n"+
+        "#define ADC _SFR_MEM16(0x78)\n"+
+        "#define ADCL _SFR_MEM8(0x78)\n"+
+        "#define ADCH _SFR_MEM8(0x79)\n"+
+        "#define ADCSRA _SFR_MEM8(0x7A)\n"+
+        "#define ADCSRB _SFR_MEM8(0x7B)\n"+
+        "#define ADMUX _SFR_MEM8(0x7C)\n"+
+        "#define DIDR0 _SFR_MEM8(0x7E)\n"+
+        "#define DIDR1 _SFR_MEM8(0x7F)\n"+
+        "#define TCCR1A _SFR_MEM8(0x80)\n"+
+        "#define TCCR1B _SFR_MEM8(0x81)\n"+
+        "#define TCCR1C _SFR_MEM8(0x82)\n"+
+        "#define TCNT1 _SFR_MEM16(0x84)\n"+
+        "#define ICR1 _SFR_MEM16(0x86)\n"+
+        "#define OCR1A _SFR_MEM16(0x88)\n"+
+        "#define OCR1B _SFR_MEM16(0x8A)\n"+
+        "#define TCCR2A _SFR_MEM8(0xB0)\n"+
+        "#define TCCR2B _SFR_MEM8(0xB1)\n"+
+        "#define TCNT2 _SFR_MEM8(0xB2)\n"+
+        "#define OCR2A _SFR_MEM8(0xB3)\n"+
+        "#define OCR2B _SFR_MEM8(0xB4)\n"+
+        "#define ASSR _SFR_MEM8(0xB6)\n"+
+        "#define TWBR _SFR_MEM8(0xB8)\n"+
+        "#define TWSR _SFR_MEM8(0xB9)\n"+
+        "#define TWAR _SFR_MEM8(0xBA)\n"+
+        "#define TWDR _SFR_MEM8(0xBB)\n"+
+        "#define TWCR _SFR_MEM8(0xBC)\n"+
+        "#define TWAMR _SFR_MEM8(0xBD)\n"+
+        "#define UCSR0A _SFR_MEM8(0xC0)\n"+
+        "#define UCSR0B _SFR_MEM8(0xC1)\n"+
+        "#define UCSR0C _SFR_MEM8(0xC2)\n"+
+        "#define UBRR0 _SFR_MEM16(0xC4)\n"+
+        "#define UBRR0L _SFR_MEM8(0xC4)\n"+
+        "#define UBRR0H _SFR_MEM8(0xC5)\n"+
+        "#define UDR0 _SFR_MEM8(0xC6)\n"+
+        "#define PB0 0\n"+
+        "#define PB1 1\n"+
+        "#define PB2 2\n"+
+        "#define PB3 3\n"+
+        "#define PB4 4\n"+
+        "#define PB5 5\n"+
+        "#define PB6 6\n"+
+        "#define PB7 7\n"+
+        "#define PC0 0\n"+
+        "#define PC1 1\n"+
+        "#define PC2 2\n"+
+        "#define PC3 3\n"+
+        "#define PC4 4\n"+
+        "#define PC5 5\n"+
+        "#define PC6 6\n"+
+        "#define PD0 0\n"+
+        "#define PD1 1\n"+
+        "#define PD2 2\n"+
+        "#define PD3 3\n"+
+        "#define PD4 4\n"+
+        "#define PD5 5\n"+
+        "#define PD6 6\n"+
+        "#define PD7 7\n"+
+        "#define DDB0 0\n"+
+        "#define DDB1 1\n"+
+        "#define DDB2 2\n"+
+        "#define DDB3 3\n"+
+        "#define DDB4 4\n"+
+        "#define DDB5 5\n"+
+        "#define DDB6 6\n"+
+        "#define DDB7 7\n"+
+        "#define DDC0 0\n"+
+        "#define DDC1 1\n"+
+        "#define DDC2 2\n"+
+        "#define DDC3 3\n"+
+        "#define DDC4 4\n"+
+        "#define DDC5 5\n"+
+        "#define DDC6 6\n"+
+        "#define DDD0 0\n"+
+        "#define DDD1 1\n"+
+        "#define DDD2 2\n"+
+        "#define DDD3 3\n"+
+        "#define DDD4 4\n"+
+        "#define DDD5 5\n"+
+        "#define DDD6 6\n"+
+        "#define DDD7 7\n"+
+        "#define PINB0 0\n"+
+        "#define PINB1 1\n"+
+        "#define PINB2 2\n"+
+        "#define PINB3 3\n"+
+        "#define PINB4 4\n"+
+        "#define PINB5 5\n"+
+        "#define PINB6 6\n"+
+        "#define PINB7 7\n"+
+        "#define PIND0 0\n"+
+        "#define PIND1 1\n"+
+        "#define PIND2 2\n"+
+        "#define PIND3 3\n"+
+        "#define PIND4 4\n"+
+        "#define PIND5 5\n"+
+        "#define PIND6 6\n"+
+        "#define PIND7 7\n"+
+        "#define RXC0 7\n"+
+        "#define TXC0 6\n"+
+        "#define UDRE0 5\n"+
+        "#define FE0 4\n"+
+        "#define DOR0 3\n"+
+        "#define UPE0 2\n"+
+        "#define U2X0 1\n"+
+        "#define MPCM0 0\n"+
+        "#define RXCIE0 7\n"+
+        "#define TXCIE0 6\n"+
+        "#define UDRIE0 5\n"+
+        "#define RXEN0 4\n"+
+        "#define TXEN0 3\n"+
+        "#define UCSZ02 2\n"+
+        "#define RXB80 1\n"+
+        "#define TXB80 0\n"+
+        "#define UMSEL01 7\n"+
+        "#define UMSEL00 6\n"+
+        "#define UPM01 5\n"+
+        "#define UPM00 4\n"+
+        "#define USBS0 3\n"+
+        "#define UCSZ01 2\n"+
+        "#define UCSZ00 1\n"+
+        "#define UCPOL0 0\n"+
+        "#define REFS1 7\n"+
+        "#define REFS0 6\n"+
+        "#define ADLAR 5\n"+
+        "#define MUX3 3\n"+
+        "#define MUX2 2\n"+
+        "#define MUX1 1\n"+
+        "#define MUX0 0\n"+
+        "#define ADEN 7\n"+
+        "#define ADSC 6\n"+
+        "#define ADATE 5\n"+
+        "#define ADIF 4\n"+
+        "#define ADIE 3\n"+
+        "#define ADPS2 2\n"+
+        "#define ADPS1 1\n"+
+        "#define ADPS0 0\n"+
+        "#define SPIE 7\n"+
+        "#define SPE 6\n"+
+        "#define DORD 5\n"+
+        "#define MSTR 4\n"+
+        "#define CPOL 3\n"+
+        "#define CPHA 2\n"+
+        "#define SPR1 1\n"+
+        "#define SPR0 0\n"+
+        "#define SPIF 7\n"+
+        "#define WCOL 6\n"+
+        "#define SPI2X 0\n"+
+        "#define TWINT 7\n"+
+        "#define TWEA 6\n"+
+        "#define TWSTA 5\n"+
+        "#define TWSTO 4\n"+
+        "#define TWWC 3\n"+
+        "#define TWEN 2\n"+
+        "#define TWIE 0\n"+
+        "#define TWS7 7\n"+
+        "#define TWS6 6\n"+
+        "#define TWS5 5\n"+
+        "#define TWS4 4\n"+
+        "#define TWS3 3\n"+
+        "#define TWPS1 1\n"+
+        "#define TWPS0 0\n"+
+        "#define COM0A1 7\n"+
+        "#define COM0A0 6\n"+
+        "#define COM0B1 5\n"+
+        "#define COM0B0 4\n"+
+        "#define WGM01 1\n"+
+        "#define WGM00 0\n"+
+        "#define FOC0A 7\n"+
+        "#define FOC0B 6\n"+
+        "#define WGM02 3\n"+
+        "#define CS02 2\n"+
+        "#define CS01 1\n"+
+        "#define CS00 0\n"+
+        "#define OCIE0B 2\n"+
+        "#define OCIE0A 1\n"+
+        "#define TOIE0 0\n"+
+        "#define OCF0B 2\n"+
+        "#define OCF0A 1\n"+
+        "#define TOV0 0\n"+
+        "#define COM1A1 7\n"+
+        "#define COM1A0 6\n"+
+        "#define COM1B1 5\n"+
+        "#define COM1B0 4\n"+
+        "#define WGM11 1\n"+
+        "#define WGM10 0\n"+
+        "#define ICNC1 7\n"+
+        "#define ICES1 6\n"+
+        "#define WGM13 4\n"+
+        "#define WGM12 3\n"+
+        "#define CS12 2\n"+
+        "#define CS11 1\n"+
+        "#define CS10 0\n"+
+        "#define ICIE1 5\n"+
+        "#define OCIE1B 2\n"+
+        "#define OCIE1A 1\n"+
+        "#define TOIE1 0\n"+
+        "#define ICF1 5\n"+
+        "#define OCF1B 2\n"+
+        "#define OCF1A 1\n"+
+        "#define TOV1 0\n"+
+        "#define COM2A1 7\n"+
+        "#define COM2A0 6\n"+
+        "#define COM2B1 5\n"+
+        "#define COM2B0 4\n"+
+        "#define WGM21 1\n"+
+        "#define WGM20 0\n"+
+        "#define WGM22 3\n"+
+        "#define CS22 2\n"+
+        "#define CS21 1\n"+
+        "#define CS20 0\n"+
+        "#define OCIE2B 2\n"+
+        "#define OCIE2A 1\n"+
+        "#define OCF2A 1\n"+
+        "#define OCF2B 2\n"+
+        "#define TOV2 0\n"+
+        "#define TOIE2 0\n"+
+        "#define INT1 1\n"+
+        "#define INT0 0\n"+
+        "#define ISC11 3\n"+
+        "#define ISC10 2\n"+
+        "#define ISC01 1\n"+
+        "#define ISC00 0\n"+
+        "#define PCIE2 2\n"+
+        "#define PCIE1 1\n"+
+        "#define PCIE0 0\n"+
+        "#define WDE 3\n"+
+        "#define WDIE 6\n"+
+        "#define WDP3 5\n"+
+        "#define WDCE 4\n"+
+        "#define WDP2 2\n"+
+        "#define WDP1 1\n"+
+        "#define WDP0 0\n"+
+        "#define SE 0\n"+
+        "#define EERE 0\n"+
+        "#define EEPE 1\n"+
+        "#define EEMPE 2\n"+
+        "#define EERIE 3\n"+
+        "#define _VECTOR(N) __vector_ ## N\n"+
+        "#define INT0_vect _VECTOR(1)\n"+
+        "#define INT1_vect _VECTOR(2)\n"+
+        "#define PCINT0_vect _VECTOR(3)\n"+
+        "#define PCINT1_vect _VECTOR(4)\n"+
+        "#define PCINT2_vect _VECTOR(5)\n"+
+        "#define WDT_vect _VECTOR(6)\n"+
+        "#define TIMER2_COMPA_vect _VECTOR(7)\n"+
+        "#define TIMER2_COMPB_vect _VECTOR(8)\n"+
+        "#define TIMER2_OVF_vect _VECTOR(9)\n"+
+        "#define TIMER1_CAPT_vect _VECTOR(10)\n"+
+        "#define TIMER1_COMPA_vect _VECTOR(11)\n"+
+        "#define TIMER1_COMPB_vect _VECTOR(12)\n"+
+        "#define TIMER1_OVF_vect _VECTOR(13)\n"+
+        "#define TIMER0_COMPA_vect _VECTOR(14)\n"+
+        "#define TIMER0_COMPB_vect _VECTOR(15)\n"+
+        "#define TIMER0_OVF_vect _VECTOR(16)\n"+
+        "#define SPI_STC_vect _VECTOR(17)\n"+
+        "#define USART_RX_vect _VECTOR(18)\n"+
+        "#define USART_UDRE_vect _VECTOR(19)\n"+
+        "#define USART_TX_vect _VECTOR(20)\n"+
+        "#define ADC_vect _VECTOR(21)\n"+
+        "#define EE_READY_vect _VECTOR(22)\n"+
+        "#define ANALOG_COMP_vect _VECTOR(23)\n"+
+        "#define TWI_vect _VECTOR(24)\n"+
+        "#define SPM_READY_vect _VECTOR(25)\n"+
+        "#define RAMEND 0x08FF\n"+
+        "#define SRAM_START 0x0100\n"+
+        "#define FLASHEND 0x7FFF\n"+
+        "#endif\n"+
+        "\n"
+    m["avr/pgmspace.h"]="#ifndef _AVR_PGMSPACE_H\n"+
+        "#define _AVR_PGMSPACE_H\n"+
+        "#include <stdint.h>\n"+
+        "/* This compiler copies initialised data and strings into SRAM at reset, so \"program memory\" reads are plain loads. */\n"+
+        "#define PROGMEM\n"+
+        "#define PSTR(s) (s)\n"+
+        "#define pgm_read_byte(a) (*(const uint8_t *)(a))\n"+
+        "#define pgm_read_word(a) (*(const uint16_t *)(a))\n"+
+        "#define pgm_read_dword(a) (*(const uint32_t *)(a))\n"+
+        "#define pgm_read_ptr(a) (*(const void * const *)(a))\n"+
+        "#define pgm_read_byte_near(a) pgm_read_byte(a)\n"+
+        "#define pgm_read_word_near(a) pgm_read_word(a)\n"+
+        "#define memcpy_P memcpy\n"+
+        "#define strlen_P strlen\n"+
+        "#define strcpy_P strcpy\n"+
+        "#define strcmp_P strcmp\n"+
+        "#endif\n"+
+        "\n"
+    m["avr/sleep.h"]="#ifndef _AVR_SLEEP_H\n"+
+        "#define _AVR_SLEEP_H\n"+
+        "#include <avr/io.h>\n"+
+        "#define sleep_cpu() __asm__ __volatile__ (\"sleep\" ::: \"memory\")\n"+
+        "#define sleep_enable() (SMCR |= 1)\n"+
+        "#define sleep_disable() (SMCR &= (unsigned char)~1)\n"+
+        "#define set_sleep_mode(m) (SMCR = (SMCR & 0xF1) | (m))\n"+
+        "#define SLEEP_MODE_IDLE (0<<1)\n"+
+        "#define SLEEP_MODE_ADC (1<<1)\n"+
+        "#define SLEEP_MODE_PWR_DOWN (2<<1)\n"+
+        "#define SLEEP_MODE_PWR_SAVE (3<<1)\n"+
+        "#define SLEEP_MODE_STANDBY (6<<1)\n"+
+        "#endif\n"+
+        "\n"
+    m["avr/wdt.h"]="#ifndef _AVR_WDT_H\n"+
+        "#define _AVR_WDT_H\n"+
+        "#include <avr/io.h>\n"+
+        "#define wdt_reset() __asm__ __volatile__ (\"wdr\")\n"+
+        "#endif\n"+
+        "\n"
+    m["util/delay.h"]="#ifndef _UTIL_DELAY_H\n"+
+        "#define _UTIL_DELAY_H\n"+
+        "#ifndef F_CPU\n"+
+        "#define F_CPU 16000000UL\n"+
+        "#endif\n"+
+        "void __delay_cycles(unsigned long n);\n"+
+        "/* Integer arguments only (no floating point in this compiler). */\n"+
+        "#define _delay_ms(ms) __delay_cycles((unsigned long)(F_CPU / 1000UL) * (unsigned long)(ms))\n"+
+        "#define _delay_us(us) __delay_cycles((unsigned long)(F_CPU / 1000000UL) * (unsigned long)(us))\n"+
+        "#endif\n"+
+        "\n"
+    return m
+}

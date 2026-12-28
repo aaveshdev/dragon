@@ -1,0 +1,142 @@
+// Scrolling text on four cascaded MAX7219 8x8 modules (32x8), written in Dragon for the AVR target.
+// Wiring (SimulIDE Max72xx_matrix or a real module): CS -> 10, DIN -> 11, SCK -> 13.
+//   dragon -c max7219_scroll.dgn --target avr-uno -o max7219_scroll.hex
+//
+// Edit `text` (letters A-Z and spaces) and `speed`.
+// FLIP says which end of the chain the first byte sent reaches: FLIP=1 shows text left to right when the
+// first module sent to is the leftmost (what SimulIDE's Max72xx_matrix did in testing); FLIP=0 is the usual
+// wiring of real MAX7219 boards, where the first byte shifts through to the far (right-hand) module.
+// If the text runs backwards, change FLIP.
+const text = "      DRAGON      "
+const speed = 60         // milliseconds per scrolled column
+const FLIP = 1
+
+// 5x7 letters A..Z, five column bytes each, bit 0 = top row
+const font = [
+    126, 9, 9, 9, 126, 127, 73, 73, 73, 54,
+    62, 65, 65, 65, 34, 127, 65, 65, 65, 62,
+    127, 73, 73, 73, 65, 127, 9, 9, 9, 1,
+    62, 65, 73, 73, 122, 127, 8, 8, 8, 127,
+    0, 65, 127, 65, 0, 32, 64, 64, 64, 63,
+    127, 8, 20, 34, 65, 127, 64, 64, 64, 64,
+    127, 2, 12, 2, 127, 127, 2, 12, 16, 127,
+    62, 65, 65, 65, 62, 127, 9, 9, 9, 6,
+    62, 65, 81, 33, 94, 127, 9, 25, 41, 70,
+    70, 73, 73, 73, 49, 1, 1, 127, 1, 1,
+    63, 64, 64, 64, 63, 31, 32, 64, 32, 31,
+    127, 32, 24, 32, 127, 99, 20, 8, 20, 99,
+    3, 4, 120, 4, 3, 97, 81, 73, 69, 67
+]
+
+import "arduino"
+pin_mode(10,OUTPUT)
+pin_mode(11,OUTPUT)
+pin_mode(13,OUTPUT)
+digital_write(10,HIGH)
+digital_write(13,LOW)
+
+// chip setup: test off, scan limit 7, no decode, intensity 4, wake up
+cmd=0
+while cmd<5 {
+    if cmd==0 { reg=15 val=0 }
+    elif cmd==1 { reg=11 val=7 }
+    elif cmd==2 { reg=9 val=0 }
+    elif cmd==3 { reg=10 val=4 }
+    else { reg=12 val=1 }
+    digital_write(10,LOW)
+    mm=0
+    while mm<4 {
+        w=0
+        while w<2 {
+            if w==0 { t=reg } else { t=val }
+            k=0
+            while k<8 {
+                digital_write(11,t&128)
+                digital_write(13,HIGH)
+                digital_write(13,LOW)
+                t=t+t
+                k++
+            }
+            w++
+        }
+        mm++
+    }
+    digital_write(10,HIGH)
+    cmd++
+}
+
+pci=0        // text position of the column the scan starts at
+pcc=0        // column inside that character (0..4 glyph, 5 gap)
+while True {
+    row=1
+    mask=1
+    while row<9 {
+        digital_write(10,LOW)
+        ci=pci
+        cc=pcc
+        mm=0
+        while mm<4 {
+            v=0
+            m2=1
+            k=0
+            while k<8 {
+                // column byte of the character under the pointer
+                ch=text[ci]
+                b=0
+                if ch>64 {
+                    if cc<5 {
+                        t=ch-65
+                        idx=t+t
+                        idx=idx+idx
+                        idx=idx+t
+                        idx=idx+cc
+                        b=font[idx]
+                    }
+                }
+                if FLIP==0 {
+                    // first module sent is the rightmost: walk the window right to left
+                    if b&mask { v=v|m2 }
+                    m2=m2+m2
+                    if cc==0 {
+                        cc=5
+                        if ci==0 { ci=len(text)-1 } else { ci-- }
+                    } else { cc-- }
+                } else {
+                    v=v+v
+                    if b&mask { v=v|1 }
+                    cc++
+                    if cc==6 {
+                        cc=0
+                        ci++
+                        if ci==len(text) { ci=0 }
+                    }
+                }
+                k++
+            }
+            w=0
+            while w<2 {
+                if w==0 { t=row } else { t=v }
+                k=0
+                while k<8 {
+                    digital_write(11,t&128)
+                    digital_write(13,HIGH)
+                    digital_write(13,LOW)
+                    t=t+t
+                    k++
+                }
+                w++
+            }
+            mm++
+        }
+        digital_write(10,HIGH)
+        mask=mask+mask
+        row++
+    }
+    delay_ms(speed)
+    pcc++
+    if pcc==6 {
+        pcc=0
+        pci++
+        if pci==len(text) { pci=0 }
+    }
+}

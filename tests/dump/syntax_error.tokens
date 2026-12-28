@@ -1,0 +1,14 @@
+Keyword	var	1	1	-
+Name	s	1	5	-
+Op	=	1	7	-
+String	tab\there\n	1	9	-
+Keyword	var	2	1	-
+Name	r	2	5	-
+Op	=	2	7	-
+String	\x01raw	2	9	-
+Keyword	var	3	1	-
+Name	x	3	5	-
+Op	=	3	7	-
+Number	1	3	9	1
+Op	+	3	11	-
+Eof		4	0	-

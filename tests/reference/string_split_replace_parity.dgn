@@ -1,0 +1,21 @@
+showln(len("".split(",")))
+showln(len("".split("")))
+showln(len("abc".split("")))
+showln("é中🙂".split(""))
+showln(len("é中🙂".split("")))
+showln("a,b,,c".split(","))
+showln(len("a,".split(",")))
+showln("aXXb".split("XX"))
+showln("aaa".replace("a", "bb"))
+showln("aaa".replace("", "x"))
+showln("é中".replace("", "-"))
+showln("".replace("", "z"))
+showln("é中é".replace("é", "e"))
+showln("aaa".replace("a", ""))
+showln("abab".replace("ab", "ababab"))
+var big = "x".replace("x", "y")
+var i = 0
+var acc = ""
+while i < 70000 { acc = acc + "ab" i += 1 }
+showln(len(acc.replace("a", "XYZ")))
+showln(len(acc.replace("b", "")))

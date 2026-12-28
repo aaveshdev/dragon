@@ -1,0 +1,1029 @@
+// Ogg Vorbis for the targets without libsndfile, written from the Vorbis I
+// specification. Floor type 1 and residue types 0 to 2 (floor 0 predates libvorbis 1.0
+// and is not supported). Samples are doubles held in machine words.
+
+// Numbers
+func pxHex64(t,i) {
+    var v=0 var k=0
+    while k<16 {v=(v<<4) | pxNib(octet(t+16*i+k)) k=k+1}
+    return v
+}
+// cos and sin of pi / 2^k, the only angles the transform needs.
+func pxCosPi(k) {return pxHex64("bff000000000000000000000000000003fe6a09e667f3bcd3fed906bcf328d463fef6297cff75cb03fefd88da3d125263feff621e3796d7e3feffd886084cd0d3fefff62169b92db3fefffd8858e8a923feffff621621d023feffffd88586ee63fefffff62161a343fefffffd88586753feffffff621619c3feffffffd8858673fefffffff62161a",k)}
+func pxSinPi(k) {return pxHex64("00000000000000003ff00000000000003fe6a09e667f3bcc3fd87de2a6aea9633fc8f8b83c69a60a3fb917a6bc29b42c3fa91f65f10dd8143f992155f7a3667e3f8921d1fcdec7843f7921f0fe6700713f6921f8becca4ba3f5921faaee6472d3f4921fb2aecb3603f3921fb49ee4ea63f2921fb51aeb57b3f1921fb539ecf313f0921fb541ad59e",k)}
+func pxSine(x) {
+    var x2=dmul(x,x) var term=x var sum=x var n=1
+    while n<12 {
+        term=dmul(term,ddiv(dsub(0.0,x2),i2d(2*n*(2*n+1))))
+        sum=dadd(sum,term)
+        n=n+1
+    }
+    return sum
+}
+func pxLog2(n) {var k=0 while (1<<k)<n {k=k+1} return k}
+func pxIlog(v) {var k=0 while v>0 {k=k+1 v=v>>1} return k}
+// Fills out with count points exp(-i(base + j*step)), as pairs of doubles.
+func pxRotations(out,count,baseLog,stepLog) {
+    var c=pxCosPi(baseLog) var s=dsub(0.0,pxSinPi(baseLog))
+    if baseLog<0 {c=1.0 s=0.0}
+    var sc=pxCosPi(stepLog) var ss=dsub(0.0,pxSinPi(stepLog))
+    var j=0
+    while j<count {
+        store(out+16*j,c) store(out+16*j+8,s)
+        var next=dsub(dmul(c,sc),dmul(s,ss))
+        s=dadd(dmul(c,ss),dmul(s,sc))
+        c=next
+        j=j+1
+    }
+    return 0
+}
+
+// Inverse MDCT
+// t: 0 half size M, 8 pre-rotation, 16 post-rotation, 24 FFT rotations, 32 work, 40 output
+func pxMdctPlan(n) {
+    var m=n>>1 var half=m>>1 var k=pxLog2(m)
+    var t=C_calloc(6,8)
+    store(t,m)
+    store(t+8,C_calloc(half,16))
+    store(t+16,C_calloc(half,16))
+    store(t+24,C_calloc(half,16))
+    store(t+32,C_calloc(half,16))
+    store(t+40,C_calloc(m,8))
+    pxRotations(load(t+8),half,k+2,k)
+    pxRotations(load(t+16),half,-1,k)
+    // exp(-2 pi i j / half), for j below half/2
+    pxRotations(load(t+24),half>>1,-1,k-2)
+    return t
+}
+func pxMdctFree(t) {
+    var i=1
+    while i<6 {C_free(load(t+8*i)) i=i+1}
+    C_free(t)
+    return 0
+}
+func pxFft(a,n,rot) {
+    var i=1 var j=0
+    while i<n {
+        var bit=n>>1
+        while j & bit {j=j ^ bit bit=bit>>1}
+        j=j | bit
+        if i<j {
+            var r=load(a+16*i) var q=load(a+16*i+8)
+            store(a+16*i,load(a+16*j)) store(a+16*i+8,load(a+16*j+8))
+            store(a+16*j,r) store(a+16*j+8,q)
+        }
+        i=i+1
+    }
+    var len0=2
+    while len0<=n {
+        var half=len0>>1 var stride=n/len0
+        var at=0
+        while at<n {
+            var k=0
+            while k<half {
+                var c=load(rot+16*k*stride) var s=load(rot+16*k*stride+8)
+                var p=a+16*(at+k) var q2=p+16*half
+                var br=dsub(dmul(load(q2),c),dmul(load(q2+8),s))
+                var bi=dadd(dmul(load(q2),s),dmul(load(q2+8),c))
+                store(q2,dsub(load(p),br)) store(q2+8,dsub(load(p+8),bi))
+                store(p,dadd(load(p),br)) store(p+8,dadd(load(p+8),bi))
+                k=k+1
+            }
+            at=at+len0
+        }
+        len0=len0*2
+    }
+    return 0
+}
+// x holds M coefficients; out receives 2M samples. A DCT-IV by way of an M/2
+// point complex FFT, unfolded by its symmetries.
+func pxImdctAll(t,x,out) {
+    var m=load(t) var half=m>>1
+    var pre=load(t+8) var post=load(t+16) var z=load(t+32) var u=load(t+40)
+    var k=0
+    while k<half {
+        var re=load(x+16*k) var im=load(x+8*(m-1-2*k))
+        var c=load(pre+16*k) var s=load(pre+16*k+8)
+        store(z+16*k,dsub(dmul(re,c),dmul(im,s)))
+        store(z+16*k+8,dadd(dmul(re,s),dmul(im,c)))
+        k=k+1
+    }
+    pxFft(z,half,load(t+24))
+    k=0
+    while k<half {
+        var zr=load(z+16*k) var zi=load(z+16*k+8)
+        var c2=load(post+16*k) var s2=load(post+16*k+8)
+        store(u+16*k,dsub(dmul(zr,c2),dmul(zi,s2)))
+        store(u+8*(m-1-2*k),dsub(0.0,dadd(dmul(zr,s2),dmul(zi,c2))))
+        k=k+1
+    }
+    var n=0
+    while n<2*m {
+        var j=n+half
+        var v=0.0
+        if j<m {v=load(u+8*j)}
+        elif j<2*m {v=dsub(0.0,load(u+8*(2*m-1-j)))}
+        else {v=dsub(0.0,load(u+8*(j-2*m)))}
+        store(out+8*n,v)
+        n=n+1
+    }
+    return 0
+}
+// The rising half of the Vorbis window over len0 samples.
+func pxSlope(len0) {
+    var out=C_calloc(len0,8) var rot=C_calloc(len0,16)
+    var k=pxLog2(len0)
+    pxRotations(rot,len0,k+2,k+1)
+    var i=0
+    while i<len0 {
+        var s=dsub(0.0,load(rot+16*i+8))
+        store(out+8*i,pxSine(dmul(1.5707963267948966,dmul(s,s))))
+        i=i+1
+    }
+    C_free(rot)
+    return out
+}
+
+// Codebooks
+// 0 dimensions, 8 entries, 16 tree (two children per node), 24 the only entry or -1,
+// 32 its length, 40 vectors (entries * dimensions doubles) or 0
+func pxFloat32(x) {
+    var mantissa=x & 2097151
+    var exponent=((x & 2145386496)>>21)-788
+    var v=i2d(mantissa)
+    if x & 2147483648 {v=dsub(0.0,v)}
+    while exponent>0 {v=dmul(v,2.0) exponent=exponent-1}
+    while exponent<0 {v=dmul(v,0.5) exponent=exponent+1}
+    return v
+}
+func pxFloor32(v) {
+    var i=d2i(v)
+    if dlt(v,i2d(i)) {i=i-1}
+    return i
+}
+// The largest r with r^dims <= entries.
+func pxLookupCount(entries,dims) {
+    var r=0
+    while 1 {
+        var p=1 var i=0 var next=r+1
+        while i<dims and p<=entries {p=p*next i=i+1}
+        if p>entries {return r}
+        r=next
+    }
+    return r
+}
+// Vorbis gives each entry, in order, the lowest free codeword of its length.
+func pxCodeTree(book,lengths,entries) {
+    var used=0 var total=0 var i=0 var last=-1
+    while i<entries {
+        var l=octet(lengths+i)
+        if l {used=used+1 total=total+l last=i}
+        i=i+1
+    }
+    store(book+24,-1)
+    if used==0 {return 1}
+    if used==1 {store(book+24,last) store(book+32,octet(lengths+last)) return 1}
+    var cap=total+2
+    var tree=C_calloc(cap,16) var nodes=1
+    store(book+16,tree)
+    var free0=C_calloc(33,8)
+    var first=1 var ok=1
+    i=0
+    while ok and i<entries {
+        var len0=octet(lengths+i)
+        if len0 {
+            var code=0
+            if first {
+                var y=1
+                while y<=len0 {store(free0+8*y,1<<(32-y)) y=y+1}
+                first=0
+            } else {
+                var z=len0
+                while z>0 and load(free0+8*z)==0 {z=z-1}
+                if z==0 {ok=0}
+                else {
+                    code=load(free0+8*z)
+                    store(free0+8*z,0)
+                    var y2=len0
+                    while y2>z {store(free0+8*y2,code+(1<<(32-y2))) y2=y2-1}
+                }
+            }
+            var node=0 var d=0
+            while ok and d<len0 {
+                var slot=tree+16*node+8*((code>>(31-d)) & 1)
+                if d==len0-1 {store(slot,0-(i+1))}
+                else {
+                    if load(slot)==0 {
+                        if nodes>=cap {ok=0}
+                        else {store(slot,nodes) nodes=nodes+1}
+                    }
+                    node=load(slot)
+                    if node<0 {ok=0 node=0}
+                }
+                d=d+1
+            }
+        }
+        i=i+1
+    }
+    C_free(free0)
+    return ok
+}
+// The next entry of a codebook, or -1 at the end of the packet.
+func pxEntry(s,book) {
+    var only=load(book+24)
+    if only>=0 {
+        pxBits(s,load(book+32))
+        if load(s+64) {return -1}
+        return only
+    }
+    var tree=load(book+16)
+    if tree==0 {return -1}
+    var node=0 var steps=0
+    while steps<33 {
+        var next=load(tree+16*node+8*pxBits(s,1))
+        if load(s+64) or next==0 {store(s+64,1) return -1}
+        if next<0 {return 0-next-1}
+        node=next steps=steps+1
+    }
+    store(s+64,1)
+    return -1
+}
+func pxReadBook(s,book) {
+    if pxBits(s,24)!=5653314 {return 0}
+    var dims=pxBits(s,16) var entries=pxBits(s,24)
+    if load(s+64) or dims<1 or entries<1 or entries>65536 {return 0}
+    store(book,dims) store(book+8,entries)
+    var lengths=C_calloc(entries,1)
+    var ok=1 var i=0
+    if pxBits(s,1) {
+        var len0=pxBits(s,5)+1
+        while ok and i<entries {
+            var n=pxBits(s,pxIlog(entries-i))
+            if i+n>entries or len0>32 or load(s+64) {ok=0}
+            else {
+                C_memset(lengths+i,len0,n)
+                i=i+n len0=len0+1
+            }
+        }
+    } else {
+        var sparse=pxBits(s,1)
+        while i<entries {
+            var present=1
+            if sparse {present=pxBits(s,1)}
+            if present {poke(lengths+i,pxBits(s,5)+1)}
+            i=i+1
+        }
+    }
+    if ok and load(s+64)==0 {ok=pxCodeTree(book,lengths,entries)}
+    C_free(lengths)
+    var type0=pxBits(s,4)
+    if type0>2 {return 0}
+    if ok and type0 {
+        var least=pxFloat32(pxBits(s,32)) var delta=pxFloat32(pxBits(s,32))
+        var width=pxBits(s,4)+1 var chain=pxBits(s,1)
+        var count=entries*dims
+        if type0==1 {count=pxLookupCount(entries,dims)}
+        if load(s+64) or count<1 or count>4000000 or entries*dims>4000000 {return 0}
+        var mult=C_calloc(count,8)
+        i=0
+        while i<count {store(mult+8*i,pxBits(s,width)) i=i+1}
+        var vectors=C_calloc(entries*dims,8)
+        store(book+40,vectors)
+        var e=0
+        while e<entries {
+            var last=0.0 var divisor=1
+            i=0
+            while i<dims {
+                var off=e*dims+i
+                if type0==1 {
+                    off=(e/divisor) % count
+                    if divisor<=4294967296 {divisor=divisor*count}
+                }
+                var v=dadd(dadd(dmul(i2d(load(mult+8*off)),delta),least),last)
+                if chain {last=v}
+                store(vectors+8*(e*dims+i),v)
+                i=i+1
+            }
+            e=e+1
+        }
+        C_free(mult)
+    }
+    return ok and load(s+64)==0
+}
+
+// Setup
+// v: 0 channels, 8 rate, 16 short size, 24 long size, 32 book count, 40 books,
+// 48 floor count, 56 floors, 64 residue count, 72 residues, 80 mapping count,
+// 88 mappings, 96 mode count, 104 modes
+// floor: 0 partitions, 8 multiplier, 16 points, 24 partition classes[32],
+// 280 class dims[16], 408 subclass bits[16], 536 master books[16], 664 books[16][8],
+// 1688 x[256], 3736 order[256], 5784 low neighbour[256], 7832 high neighbour[256]
+func pxReadFloor(s,f,books) {
+    if pxBits(s,16)!=1 {return 0}
+    var parts=pxBits(s,5)
+    store(f,parts)
+    var top=-1 var i=0
+    while i<parts {
+        var c=pxBits(s,4)
+        store(f+24+8*i,c)
+        if c>top {top=c}
+        i=i+1
+    }
+    var c2=0
+    while c2<=top {
+        store(f+280+8*c2,pxBits(s,3)+1)
+        var subbits=pxBits(s,2)
+        store(f+408+8*c2,subbits)
+        store(f+536+8*c2,-1)
+        if subbits {
+            var master=pxBits(s,8)
+            if master>=books {return 0}
+            store(f+536+8*c2,master)
+        }
+        var j=0
+        while j<(1<<subbits) {
+            var book=pxBits(s,8)-1
+            if book>=books {return 0}
+            store(f+664+64*c2+8*j,book)
+            j=j+1
+        }
+        c2=c2+1
+    }
+    store(f+8,pxBits(s,2)+1)
+    var bits=pxBits(s,4)
+    var x=f+1688
+    store(x,0) store(x+8,1<<bits)
+    var n=2
+    i=0
+    while i<parts {
+        var klass=load(f+24+8*i)
+        var k=0
+        while k<load(f+280+8*klass) {
+            if n>=250 {return 0}
+            store(x+8*n,pxBits(s,bits))
+            n=n+1 k=k+1
+        }
+        i=i+1
+    }
+    store(f+16,n)
+    var order=f+3736
+    i=0
+    while i<n {
+        var at=i
+        while at>0 and load(x+8*load(order+8*(at-1)))>load(x+8*i) {
+            store(order+8*at,load(order+8*(at-1)))
+            at=at-1
+        }
+        store(order+8*at,i)
+        i=i+1
+    }
+    i=2
+    while i<n {
+        var lo=0 var hi=1 var mine=load(x+8*i)
+        var j2=0
+        while j2<i {
+            var other=load(x+8*j2)
+            if other<mine and other>load(x+8*lo) {lo=j2}
+            if other>mine and other<load(x+8*hi) {hi=j2}
+            j2=j2+1
+        }
+        store(f+5784+8*i,lo) store(f+7832+8*i,hi)
+        i=i+1
+    }
+    return load(s+64)==0
+}
+// residue: 0 type, 8 begin, 16 end, 24 partition size, 32 classifications,
+// 40 class book, 48 books[64][8]
+func pxReadResidue(s,r,books) {
+    var type0=pxBits(s,16)
+    if type0>2 {return 0}
+    store(r,type0)
+    store(r+8,pxBits(s,24)) store(r+16,pxBits(s,24))
+    store(r+24,pxBits(s,24)+1)
+    var classes=pxBits(s,6)+1
+    store(r+32,classes)
+    store(r+40,pxBits(s,8))
+    if load(r+40)>=books {return 0}
+    var cascade=C_calloc(64,8) var i=0
+    while i<classes {
+        var low=pxBits(s,3)
+        var high=0
+        if pxBits(s,1) {high=pxBits(s,5)}
+        store(cascade+8*i,high*8+low)
+        i=i+1
+    }
+    var ok=1
+    i=0
+    while i<classes {
+        var j=0
+        while j<8 {
+            var book=-1
+            if load(cascade+8*i) & (1<<j) {book=pxBits(s,8) if book>=books {ok=0}}
+            store(r+48+64*i+8*j,book)
+            j=j+1
+        }
+        i=i+1
+    }
+    C_free(cascade)
+    return ok and load(s+64)==0
+}
+// mapping: 0 submaps, 8 coupling steps, 16 magnitude[256], 2064 angle[256],
+// 4112 channel submap[16], 4240 submap floor[16], 4368 submap residue[16]
+func pxReadMapping(s,m,v) {
+    var channels=load(v)
+    if pxBits(s,16)!=0 {return 0}
+    var submaps=1
+    if pxBits(s,1) {submaps=pxBits(s,4)+1}
+    store(m,submaps)
+    var steps=0
+    if pxBits(s,1) {
+        steps=pxBits(s,8)+1
+        var bits=pxIlog(channels-1) var i=0
+        while i<steps {
+            var mag=pxBits(s,bits) var ang=pxBits(s,bits)
+            if mag==ang or mag>=channels or ang>=channels {return 0}
+            store(m+16+8*i,mag) store(m+2064+8*i,ang)
+            i=i+1
+        }
+    }
+    store(m+8,steps)
+    if pxBits(s,2)!=0 {return 0}
+    if submaps>1 {
+        var c=0
+        while c<channels {
+            var which=pxBits(s,4)
+            if which>=submaps {return 0}
+            store(m+4112+8*c,which)
+            c=c+1
+        }
+    }
+    var k=0
+    while k<submaps {
+        pxBits(s,8)
+        var fl=pxBits(s,8) var res=pxBits(s,8)
+        if fl>=load(v+48) or res>=load(v+64) {return 0}
+        store(m+4240+8*k,fl) store(m+4368+8*k,res)
+        k=k+1
+    }
+    return load(s+64)==0
+}
+func pxReadSetup(s,v) {
+    var n=pxBits(s,8)+1
+    store(v+32,n) store(v+40,C_calloc(n,48))
+    var i=0
+    while i<n {
+        if not pxReadBook(s,load(v+40)+48*i) {return 0}
+        i=i+1
+    }
+    n=pxBits(s,6)+1
+    i=0
+    while i<n {if pxBits(s,16)!=0 {return 0} i=i+1}
+    n=pxBits(s,6)+1
+    store(v+48,n) store(v+56,C_calloc(n,9880))
+    i=0
+    while i<n {
+        if not pxReadFloor(s,load(v+56)+9880*i,load(v+32)) {return 0}
+        i=i+1
+    }
+    n=pxBits(s,6)+1
+    store(v+64,n) store(v+72,C_calloc(n,4144))
+    i=0
+    while i<n {
+        if not pxReadResidue(s,load(v+72)+4144*i,load(v+32)) {return 0}
+        i=i+1
+    }
+    n=pxBits(s,6)+1
+    store(v+80,n) store(v+88,C_calloc(n,4496))
+    i=0
+    while i<n {
+        if not pxReadMapping(s,load(v+88)+4496*i,v) {return 0}
+        i=i+1
+    }
+    n=pxBits(s,6)+1
+    store(v+96,n) store(v+104,C_calloc(n,16))
+    i=0
+    while i<n {
+        var long0=pxBits(s,1)
+        if pxBits(s,16)!=0 or pxBits(s,16)!=0 {return 0}
+        var map0=pxBits(s,8)
+        if map0>=load(v+80) {return 0}
+        store(load(v+104)+16*i,long0) store(load(v+104)+16*i+8,map0)
+        i=i+1
+    }
+    return pxBits(s,1)==1 and load(s+64)==0
+}
+func pxVorbisFree(v) {
+    var i=0
+    while load(v+40)!=0 and i<load(v+32) {
+        C_free(load(load(v+40)+48*i+16)) C_free(load(load(v+40)+48*i+40))
+        i=i+1
+    }
+    C_free(load(v+40)) C_free(load(v+56)) C_free(load(v+72)) C_free(load(v+88)) C_free(load(v+104))
+    C_free(v)
+    return 0
+}
+
+// Audio packets
+func pxRenderPoint(x0,y0,x1,y1,x) {
+    var dy=y1-y0
+    var off=pxAbs(dy)*(x-x0)/(x1-x0)
+    if dy<0 {return y0-off}
+    return y0+off
+}
+// Decodes one floor curve's points into y; returns 0 if the channel is silent.
+func pxFloorPoints(s,f,books,y) {
+    if not pxBits(s,1) {return 0}
+    var mult=load(f+8)
+    var range0=256
+    if mult==2 {range0=128} elif mult==3 {range0=86} elif mult==4 {range0=64}
+    var bits=pxIlog(range0-1)
+    store(y,pxBits(s,bits)) store(y+8,pxBits(s,bits))
+    var at=2 var i=0
+    while i<load(f) {
+        var c=load(f+24+8*i)
+        var dims=load(f+280+8*c) var subbits=load(f+408+8*c)
+        var value=0
+        if subbits {value=pxEntry(s,books+48*load(f+536+8*c))}
+        if value<0 {return 0}
+        var j=0
+        while j<dims {
+            var book=load(f+664+64*c+8*(value & ((1<<subbits)-1)))
+            value=value>>subbits
+            var got=0
+            if book>=0 {got=pxEntry(s,books+48*book)}
+            if got<0 {return 0}
+            store(y+8*at,got)
+            at=at+1 j=j+1
+        }
+        i=i+1
+    }
+    return load(s+64)==0
+}
+// Multiplies the spectrum in out (n2 values) by the floor curve through the points.
+func pxFloorCurve(f,y,out,n2,inverse) {
+    var mult=load(f+8) var points=load(f+16)
+    var range0=256
+    if mult==2 {range0=128} elif mult==3 {range0=86} elif mult==4 {range0=64}
+    var x=f+1688
+    var used=C_calloc(256,1)
+    poke(used,1) poke(used+1,1)
+    var i=2
+    while i<points {
+        var lo=load(f+5784+8*i) var hi=load(f+7832+8*i)
+        var guess=pxRenderPoint(load(x+8*lo),load(y+8*lo),load(x+8*hi),load(y+8*hi),load(x+8*i))
+        var val=load(y+8*i)
+        var above=range0-guess
+        var room=2*guess
+        if above<guess {room=2*above}
+        var out0=guess
+        if val {
+            poke(used+lo,1) poke(used+hi,1) poke(used+i,1)
+            if val>=room {
+                if above>guess {out0=val}
+                else {out0=guess-val+above-1}
+            } elif val & 1 {out0=guess-((val+1)>>1)}
+            else {out0=guess+(val>>1)}
+        }
+        store(y+8*i,pxClip(out0,0,range0-1))
+        i=i+1
+    }
+    var lx=0 var ly=load(y)*mult
+    var hx=0 var hy=ly
+    i=1
+    while i<points {
+        var j=load(f+3736+8*i)
+        if octet(used+j) {
+            hx=load(x+8*j) hy=load(y+8*j)*mult
+            pxFloorLine(out,n2,inverse,lx | (ly<<32),hx | (hy<<32))
+            lx=hx ly=hy
+        }
+        i=i+1
+    }
+    if lx<n2 {pxFloorLine(out,n2,inverse,lx | (ly<<32),n2 | (ly<<32))}
+    C_free(used)
+    return 0
+}
+func pxFloorLine(out,n2,inverse,from,to) {
+    var x0=from & 4294967295 var y=from>>32
+    var x1=to & 4294967295 var y1=to>>32
+    var adx=x1-x0
+    if adx<=0 {return 0}
+    var dy=y1-y
+    var base=dy/adx
+    var step=base+1
+    if dy<0 {step=base-1}
+    var ady=pxAbs(dy)-pxAbs(base)*adx
+    var err=0 var x=x0
+    while x<x1 and x<n2 {
+        store(out+8*x,dmul(load(out+8*x),load(inverse+8*pxClip(y,0,255))))
+        x=x+1
+        err=err+ady
+        if err>=adx {err=err-adx y=y+step} else {y=y+base}
+    }
+    return 0
+}
+// Adds the vectors of one partition. z: 0 book, 8 target, 16 size, 24 residue type
+func pxPartition(s,z) {
+    var book=load(z) var out=load(z+8) var size=load(z+16)
+    var dims=load(book) var vectors=load(book+40)
+    if vectors==0 {return 0}
+    var i=0
+    if load(z+24)==0 {
+        var step=size/dims
+        while i<step {
+            var e=pxEntry(s,book)
+            if e<0 {return 0}
+            var d=0
+            while d<dims {
+                var q=out+8*(i+d*step)
+                store(q,dadd(load(q),load(vectors+8*(e*dims+d))))
+                d=d+1
+            }
+            i=i+1
+        }
+    } else {
+        while i<size {
+            var e2=pxEntry(s,book)
+            if e2<0 {return 0}
+            var k=0
+            while k<dims and i<size {
+                store(out+8*i,dadd(load(out+8*i),load(vectors+8*(e2*dims+k))))
+                k=k+1 i=i+1
+            }
+        }
+    }
+    return 1
+}
+// z: 0 residue, 8 books, 16 vector pointers, 24 vector count, 32 vector length,
+// 40 skip flags
+func pxResidue(s,z) {
+    var r=load(z) var books=load(z+8) var vecs=load(z+16) var count=load(z+24) var size=load(z+32)
+    var begin=load(r+8) var end=load(r+16) var psize=load(r+24)
+    if begin>size {begin=size}
+    if end>size {end=size}
+    var parts=(end-begin)/psize
+    if parts<1 {return 0}
+    var classes=load(r+32)
+    var cbook=books+48*load(r+40)
+    var words=load(cbook)
+    var table=C_calloc(count*(parts+words),8)
+    var span=parts+words
+    var job=C_calloc(4,8)
+    store(job+16,psize) store(job+24,load(r))
+    var pass=0 var live=1
+    while live and pass<8 {
+        var p=0
+        while live and p<parts {
+            if pass==0 {
+                var j=0
+                while live and j<count {
+                    if not load(load(z+40)+8*j) {
+                        var t=pxEntry(s,cbook)
+                        if t<0 {live=0}
+                        var w=words-1
+                        while live and w>=0 {
+                            store(table+8*(j*span+p+w),t % classes)
+                            t=t/classes w=w-1
+                        }
+                    }
+                    j=j+1
+                }
+            }
+            var i=0
+            while live and i<words and p<parts {
+                var j2=0
+                while live and j2<count {
+                    if not load(load(z+40)+8*j2) {
+                        var book=load(r+48+64*load(table+8*(j2*span+p))+8*pass)
+                        if book>=0 {
+                            store(job,books+48*book)
+                            store(job+8,load(vecs+8*j2)+8*(begin+p*psize))
+                            if not pxPartition(s,job) {live=0}
+                        }
+                    }
+                    j2=j2+1
+                }
+                i=i+1 p=p+1
+            }
+        }
+        pass=pass+1
+    }
+    C_free(job) C_free(table)
+    return 0
+}
+// d: 0 setup, 8 spectra[channels], 16 floor points[channels], 24 floor used[channels],
+// 32 inverse dB table, 40 short plan, 48 long plan, 56 short slope, 64 long slope,
+// 72 previous blocks[channels], 80 previous size, 88 samples of the current block,
+// 96 interleaved scratch
+func pxSubmaps(s,d,map0,n2) {
+    var v=load(d) var channels=load(v)
+    var vecs=C_calloc(channels,8) var skip=C_calloc(channels,8) var z=C_calloc(6,8)
+    var k=0
+    while k<load(map0) {
+        var count=0 var c=0
+        while c<channels {
+            if load(map0+4112+8*c)==k {
+                store(vecs+8*count,load(load(d+8)+8*c))
+                store(skip+8*count,not load(load(d+24)+8*c))
+                count=count+1
+            }
+            c=c+1
+        }
+        var r=load(v+72)+4144*load(map0+4368+8*k)
+        store(z,r) store(z+8,load(v+40)) store(z+40,skip)
+        if load(r)==2 and count>0 {
+            var any=0 var j=0
+            while j<count {if not load(skip+8*j) {any=1} j=j+1}
+            if any {
+                var whole=load(d+96)
+                C_memset(whole,0,8*n2*count)
+                var one=C_calloc(1,8) var none=C_calloc(1,8)
+                store(one,whole)
+                store(z+16,one) store(z+24,1) store(z+32,n2*count) store(z+40,none)
+                pxResidue(s,z)
+                var i=0
+                while i<n2 {
+                    j=0
+                    while j<count {
+                        store(load(vecs+8*j)+8*i,load(whole+8*(i*count+j)))
+                        j=j+1
+                    }
+                    i=i+1
+                }
+                C_free(one) C_free(none)
+            }
+        } elif count>0 {
+            store(z+16,vecs) store(z+24,count) store(z+32,n2)
+            pxResidue(s,z)
+        }
+        k=k+1
+    }
+    C_free(vecs) C_free(skip) C_free(z)
+    return 0
+}
+func pxUncouple(d,map0,n2) {
+    var step=load(map0+8)-1
+    while step>=0 {
+        var mags=load(load(d+8)+8*load(map0+16+8*step))
+        var angs=load(load(d+8)+8*load(map0+2064+8*step))
+        var i=0
+        while i<n2 {
+            var m=load(mags+8*i) var a=load(angs+8*i)
+            var nm=m var na=a
+            if dlt(0.0,m) {
+                if dlt(0.0,a) {na=dsub(m,a)}
+                else {na=m nm=dadd(m,a)}
+            } else {
+                if dlt(0.0,a) {na=dadd(m,a)}
+                else {na=m nm=dsub(m,a)}
+            }
+            store(mags+8*i,nm) store(angs+8*i,na)
+            i=i+1
+        }
+        step=step-1
+    }
+    return 0
+}
+// Windows the samples of a block of size n. edges: 1 the previous block is short,
+// 2 the next one is.
+func pxWindow(d,x,n,edges) {
+    var v=load(d) var small=load(v+16)
+    var left=n>>1 var ls=0
+    if edges & 1 {left=small>>1 ls=(n>>2)-(small>>2)}
+    var right=n>>1 var rs=n>>1
+    if edges & 2 {right=small>>1 rs=(n>>1)+(n>>2)-(small>>2)}
+    var up=load(d+64) var down=load(d+64)
+    if left==(small>>1) {up=load(d+56)}
+    if right==(small>>1) {down=load(d+56)}
+    var i=0
+    while i<ls {store(x+8*i,0.0) i=i+1}
+    i=0
+    while i<left {store(x+8*(ls+i),dmul(load(x+8*(ls+i)),load(up+8*i))) i=i+1}
+    i=0
+    while i<right {store(x+8*(rs+i),dmul(load(x+8*(rs+i)),load(down+8*(right-1-i)))) i=i+1}
+    i=rs+right
+    while i<n {store(x+8*i,0.0) i=i+1}
+    return 0
+}
+// Decodes one packet. Returns the number of new frames written to out as
+// interleaved 16-bit samples.
+func pxVorbisPacket(d,s,out) {
+    var v=load(d) var channels=load(v)
+    if pxBits(s,1)!=0 {return 0}
+    var mode=pxBits(s,pxIlog(load(v+96)-1))
+    if mode>=load(v+96) or load(s+64) {return 0}
+    var long0=load(load(v+104)+16*mode)
+    var map0=load(v+88)+4496*load(load(v+104)+16*mode+8)
+    var n=load(v+16) var edges=0
+    if long0 {
+        n=load(v+24)
+        if not pxBits(s,1) {edges=1}
+        if not pxBits(s,1) {edges=edges | 2}
+    }
+    var n2=n>>1
+    var c=0
+    while c<channels {
+        var f=load(v+56)+9880*load(map0+4240+8*load(map0+4112+8*c))
+        store(load(d+24)+8*c,pxFloorPoints(s,f,load(v+40),load(load(d+16)+8*c)))
+        C_memset(load(load(d+8)+8*c),0,8*n2)
+        c=c+1
+    }
+    // A coupled pair is decoded if either of its channels carries sound.
+    var heard=C_calloc(channels,8)
+    C_memcpy(heard,load(d+24),8*channels)
+    var step=0
+    while step<load(map0+8) {
+        var a=load(d+24)+8*load(map0+16+8*step) var b=load(d+24)+8*load(map0+2064+8*step)
+        if load(a) or load(b) {store(a,1) store(b,1)}
+        step=step+1
+    }
+    pxSubmaps(s,d,map0,n2)
+    C_memcpy(load(d+24),heard,8*channels)
+    C_free(heard)
+    pxUncouple(d,map0,n2)
+    var plan=load(d+40)
+    if long0 {plan=load(d+48)}
+    var prevn=load(d+80) var made=0
+    if prevn {made=(prevn>>2)+(n>>2)}
+    var block=load(d+88)
+    c=0
+    while c<channels {
+        var spectrum=load(load(d+8)+8*c)
+        if load(load(d+24)+8*c) {
+            var f2=load(v+56)+9880*load(map0+4240+8*load(map0+4112+8*c))
+            pxFloorCurve(f2,load(load(d+16)+8*c),spectrum,n2,load(d+32))
+        } else {C_memset(spectrum,0,8*n2)}
+        pxImdctAll(plan,spectrum,block)
+        pxWindow(d,block,n,edges)
+        var prev=load(load(d+72)+8*c)
+        var shift0=(prevn>>2)-(n>>2)
+        var i=0
+        while i<made {
+            var sample=0.0
+            if i<(prevn>>1) {sample=load(prev+8*i)}
+            var at=i-shift0
+            if at>=0 and at<n {sample=dadd(sample,load(block+8*at))}
+            var q=pxFloor32(dadd(dmul(sample,32768.0),0.5))
+            pxSetSample(out,i*channels+c,q)
+            i=i+1
+        }
+        C_memcpy(prev,block+8*n2,8*n2)
+        c=c+1
+    }
+    store(d+80,n)
+    return made
+}
+
+// Ogg
+// o: 0 data, 8 size, 16 next page, 24 segment, 32 segments, 40 lacing values,
+// 48 body position, 56 stream serial, 64 packet, 72 packet size, 80 capacity,
+// 88 last granule position, 96 finished
+func pxOggPage(o) {
+    var p=load(o) var size=load(o+8) var at=load(o+16)
+    while at+27<=size {
+        if pxTag(p,size,at,"OggS") and pxByte(p,size,at+4)==0 {
+            var count=pxByte(p,size,at+26)
+            if at+27+count<=size {
+                var total=0 var i=0
+                while i<count {total=total+pxByte(p,size,at+27+i) i=i+1}
+                var serial=pxLe32(p,size,at+14)
+                var body=at+27+count
+                if load(o+56)<0 {store(o+56,serial)}
+                if serial==load(o+56) {
+                    store(o+24,0) store(o+32,count) store(o+40,at+27) store(o+48,body)
+                    store(o+16,body+total)
+                    var granule=pxLe32(p,size,at+6) | (pxLe32(p,size,at+10)<<32)
+                    if granule>=0 {store(o+88,granule)}
+                    return 1
+                }
+                at=body+total
+            } else {at=size}
+        } else {at=at+1}
+    }
+    store(o+16,size)
+    return 0
+}
+// Collects the next packet of the stream; returns 0 at the end.
+func pxOggPacket(o) {
+    var p=load(o) var size=load(o+8)
+    store(o+72,0)
+    while 1 {
+        if load(o+24)>=load(o+32) {
+            if not pxOggPage(o) {return 0}
+        } else {
+            var n=pxByte(p,size,load(o+40)+load(o+24))
+            store(o+24,load(o+24)+1)
+            var from=load(o+48)
+            if from+n>size {return 0}
+            store(o+48,from+n)
+            var have=load(o+72)
+            if have+n>load(o+80) {
+                if have+n>16777216 {return 0}
+                var cap=2*(have+n)+4096
+                store(o+64,C_realloc(load(o+64),cap)) store(o+80,cap)
+            }
+            C_memcpy(load(o+64)+have,p+from,n)
+            store(o+72,have+n)
+            if n<255 {return 1}
+        }
+    }
+    return 0
+}
+func pxPacketBits(o) {
+    var s=C_calloc(9,8)
+    store(s,load(o+64)) store(s+8,load(o+72))
+    return s
+}
+func pxHeaderPacket(o,type0) {
+    if not pxOggPacket(o) or load(o+72)<7 {return 0}
+    var p=load(o+64)
+    return octet(p)==type0 and C_memcmp(p+1,"vorbis",6)==0
+}
+// Reads the three headers into a new setup, or returns 0.
+func pxVorbisHeaders(o) {
+    if not pxHeaderPacket(o,1) or load(o+72)<30 {return 0}
+    var p=load(o+64) var size=load(o+72)
+    var channels=pxByte(p,size,11) var rate=pxLe32(p,size,12)
+    var short0=1<<(pxByte(p,size,28) & 15) var long0=1<<(pxByte(p,size,28)>>4)
+    if pxLe32(p,size,7)!=0 or channels<1 or channels>8 or rate<1 or short0<64 or long0>8192 or long0<short0 {return 0}
+    if not pxHeaderPacket(o,3) or not pxHeaderPacket(o,5) {return 0}
+    var v=C_calloc(14,8)
+    store(v,channels) store(v+8,rate) store(v+16,short0) store(v+24,long0)
+    var s=C_calloc(9,8)
+    store(s,load(o+64)+7) store(s+8,load(o+72)-7)
+    var ok=pxReadSetup(s,v)
+    C_free(s)
+    if not ok {pxVorbisFree(v) return 0}
+    return v
+}
+func pxVorbisOpen(v) {
+    var channels=load(v) var long0=load(v+24)
+    var d=C_calloc(13,8)
+    store(d,v)
+    var i=1
+    while i<=3 {store(d+8*i,C_calloc(channels,8)) i=i+1}
+    store(d+72,C_calloc(channels,8))
+    var c=0
+    while c<channels {
+        store(load(d+8)+8*c,C_calloc(long0>>1,8))
+        store(load(d+16)+8*c,C_calloc(256,8))
+        store(load(d+72)+8*c,C_calloc(long0>>1,8))
+        c=c+1
+    }
+    var table="3e7c9687b6622afb3e7e72211ef8f8a93e8036516543d7e73e81440778a2f2673e8263446f17cce63e83952c0cd58eca3e84daf4d264c67d3e8635e964ed21d73e87a76a0d03c2113e8930edf1ebbd1c3e8ad4046b5b3a8d3e8c9256f0e0d1253e8e6daa98b1dac93e9033f10387e90a3e91417f81cda0e33e9260926ca816013e93924d2e3801af3e94d7e6308156d23e9632a7eba28c353e97a3f26fe53e3e3e992d3c8a7a14c63e9ad0159317375f3e9c8e26b27b1c763e9e6934bb4d4b5c3ea03190f63d41653ea13ef7f04d0b3c3ea25de0c9ebf4173ea38f6eba9057543ea4d4d7ff34f0c93ea62f66e89027153ea7a07b435dc40c3ea9298bc0a8ad1e3eaacc275e149bc23eac89f71cf7f6393eae64bf7b88fc9c3eb02f31430507db3eb13c70b33dbcce3eb25b2f814240483eb38c90a69c41f53eb4d1ca333d469d3eb62c265614cb963eb79d0492afa13e3eb925db8394117f3ebac839bb6ff3103ebc85c814319c063ebe604ae4a73c4f3ec02cd1e16d82193ec139e9e9960b723ec2587ea92f961a3ec389b30e8183fa3ec4cebcf131d50a3ec628e647e481cf3ec7998e7a00983e3ec9222bbf8839d43ecac44cab293d493ecc8199c260b1793ece5bd6f9789de33ed02a72e52ab8353ed13763745fa14e3ed255ce33a114593ed386d5d8eaee6d3ed4cbb018b3fc7e3ed625a6aa4b41a83ed79618d1e898de3ed91e7c88392e323edac0602ea8c4253edc7d6bf643225b3ede5763b0231d503ee028143d5935893ee134dd61ad5f983ee2531e2096bb063ee383f913eb62803ee4c8a3b0cd2d933ee6226792655cf13ee792a3b68d65883ee91acdebb9cfce3eeabc7437dba6713eec793ee11b02e23eee52f11dc30c623ef025b5e9f8fa173ef13257b17f464f3ef2506e70108a1f3ef3811cb16fff013ef4c597b273f7af3ef61f28e40d11413ef78f2f165764ba3ef9171fc6daeba53efab888e9f1172e3efc75124a9cce3f3efe4e7f0d919e973f002357f21376773f012fd2507b5fcb3f024dbf2c9caa8c3f037e40c3105d6f3f04c28c364964ee3f061beab9a5c4da3f078bbaf14696753f0913723784a0463f0ab49e318f20b63f0c70e65b3ecbe83f0e4a0dbee3c9593f1020fa5689d8be3f112d4d5905124e3f124b104584b0e03f137b6539d86e853f14bf81281251943f1618ad0a63aafb3f178847548cadd83f190fc52c1f54303f1ab0b3fd1e29863f1c6cbb1bccc89c3f1e459d0e8a59a53f201e9d175c20eb3f212ac8b51eddf73f224861c39469da3f23788a15c832413f24bc76909a8a623f26156fdaacaa053f2784d44029aae53f290c18a4ab07633f2aacca670197e13f2c6890531a11783f2e412d09b7029d3f301c402525a8ad3f312844815f1c373f3245b3af97a23c3f3375af6cdd28863f34b96c5c1782a73f36123318e928763f378161a285f41a3f39086cbb8b20203f3aa8e154d605853f3c64663a5359603f3e3cbda9d0eab03f4019e390648fed3f4125c0a015fa053f424305f9103a1b3f4372d52c663e393f44b662a086ba433f460ef6d017e63f3f477def88d33c973f4904c14b5d78363f4aa4f8dc98f2533f4c603cc0fa806a3f4e384ef45771d63f501787539976b33f51233d16c2d7593f524058b07c51633f536ffb5463735c3f54b359636791303f560bbb0038e3603f577a7de29364753f5901166a1f8f853f5aa11103c9be433f5c5c13e190269f3f5e33e0e94a98103f60152b71840cfc3f6120ba0661f4053f623dabbfde68303f636d21e21517f13f64b0507b7eb7a73f66087faecb7fd23f67770cd3825b803f68fd6c125206153f6a9d29a12d19903f6c57eba4535bf33f6e2f73782c3d743f7012cfe4a4f2ce3f711e373ab940513f723aff2f758e773f736a48ddba3bee3f74ad481d063d5f3f760544d9100b983f77739c470279d63f78f9c243f4dbe63f7a9942e37db3f83f7c53c3f766287e3f7e2b06abfb21f33f801074b48b4c1f3f811bb4d994700a3f8238530d0034263f8367704073a75b3f84aa401ec2d2923f86020a714816c53f87702c2f554f8a3f88f618ff0810f93f8a955caf3eada13f8c4f9cf6456c1b3f8e269a84b7458d3f900e19da57e0f93f911932ce55db4b3f9235a74e2f854b3f9364980db0f6353f94a738ad5f63013f95fed099cfb92a3f976cbc96c9b08e3f98f2704a6add443f9a91771c7d4a6a3f9c4b767e950ef93f9e222f101f182f3fa00bbf597a4d573fa116b12d9b29f93fa232fbef93e5ea3fa361c04a9992743fa4a4319a7934ed3fa5fb97296ba3003fa7694d904576c63fa8eec80e0ffce73faa8d92132c46743fac4750aa1a22f43fae1dc4362555fb3fb0096532ce78373fb1142fde7b31353fb23050fc5810f43fb35ee8f72d7c183fb4a12afb89d7373fb5f85e3149e02f3fb765defdb80d5e3fb8eb20680804ba3fba89ad934ba1bf3fbc432b78d4a80d3fbe195a192616c03fc0070b6208dea13fc111aee98cf6f43fc22da66be500753fc35c120f2130263fc49e24d9284fd53fc5f525b16a70b73fc76270e36cf74f3fc8e7794b706bce3fca85c9ae0968343fcc3f06d0ff8c683fce14f07d0030d23fd004b1eb75038d3fd10f2e666fcb953fd22afc37c96ff63fd3593b859225b23fd49b1f154409f03fd5f1edae18d7923fd75f035b2946753fd8e3d2ad8c6ab23fda81e669d6de493fdc3ae2d4f6e7d33fde1087a22050d83fe00258cac764023fe10cae33da78063fe228526f0da9e23fe356656762e5a83fe49819ccdab99f3fe5eeb6264234023fe75b964e608b303fe8e02ca5fb51c53fea7e03a67dadab3fec36bf69e2c7b63fee0c1f5d93590e3ff0000000000000"
+    var db=C_calloc(256,8)
+    i=0
+    while i<256 {store(db+8*i,pxHex64(table,i)) i=i+1}
+    store(d+32,db)
+    store(d+40,pxMdctPlan(load(v+16))) store(d+48,pxMdctPlan(long0))
+    store(d+56,pxSlope(load(v+16)>>1)) store(d+64,pxSlope(long0>>1))
+    store(d+88,C_calloc(long0,8))
+    store(d+96,C_calloc((long0>>1)*channels,8))
+    return d
+}
+func pxVorbisClose(d) {
+    var channels=load(load(d))
+    var c=0
+    while c<channels {
+        C_free(load(load(d+8)+8*c)) C_free(load(load(d+16)+8*c)) C_free(load(load(d+72)+8*c))
+        c=c+1
+    }
+    C_free(load(d+8)) C_free(load(d+16)) C_free(load(d+24)) C_free(load(d+72))
+    C_free(load(d+32))
+    pxMdctFree(load(d+40)) pxMdctFree(load(d+48))
+    C_free(load(d+56)) C_free(load(d+64)) C_free(load(d+88)) C_free(load(d+96))
+    C_free(d)
+    return 0
+}
+func pxVorbis(p,size) {
+    var o=C_calloc(13,8)
+    store(o,p) store(o+8,size) store(o+56,-1)
+    var v=pxVorbisHeaders(o)
+    var sound=0
+    if v!=0 {
+        var channels=load(v) var long0=load(v+24)
+        var d=pxVorbisOpen(v)
+        var cap=65536 var used=0
+        var out=C_malloc(cap*channels*2)
+        while pxOggPacket(o) {
+            if used+long0>cap {
+                if cap>=20000000 {break}
+                cap=cap*2+long0
+                out=C_realloc(out,cap*channels*2)
+            }
+            var s=pxPacketBits(o)
+            used=used+pxVorbisPacket(d,s,out+used*channels*2)
+            C_free(s)
+        }
+        // The last page says where the stream really ends.
+        var end=load(o+88)
+        if end>0 and end<used {used=end}
+        sound=pxSound(used,channels,load(v+8))
+        if sound!=0 {C_memcpy(load(sound),out,used*channels*2)}
+        C_free(out)
+        pxVorbisClose(d)
+        pxVorbisFree(v)
+    }
+    C_free(load(o+64)) C_free(o)
+    return sound
+}

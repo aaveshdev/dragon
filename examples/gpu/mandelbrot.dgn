@@ -1,0 +1,35 @@
+// Draws the Mandelbrot set. Every pixel is one item of work.
+//   dragon -c mandelbrot.dgn -o mandelbrot          on the processor
+//   dragon -c mandelbrot.dgn -o mandelbrot --gpu    on the graphics card, when there is one
+import "gpu"
+import "time"
+
+func steps(i: int, width: int, height: int, most: int) -> int {
+    var cx: float = (i % width) * 3.5 / width - 2.5
+    var cy: float = floor_int(i / width) * 2.0 / height - 1.0
+    var x: float = 0
+    var y: float = 0
+    var n: int = 0
+    while n < most and x * x + y * y < 4.0 {
+        var next: float = x * x - y * y + cx
+        y = 2.0 * x * y + cy
+        x = next
+        n++
+    }
+    return n
+}
+
+var from = time.now()
+var picture = gpu.map(steps, 1920 * 1080, 1920, 1080, 1000)
+var took = time.now() - from
+var y = 0
+while y < 1080 {
+    var line = ""
+    for (var x = 0; x < 1920; x = x + 24) {
+        var n = picture[y * 1920 + x]
+        line = line + (n == 1000 ? "#" : (n > 20 ? "+" : (n > 8 ? "." : " ")))
+    }
+    showln(line)
+    y = y + 45
+}
+showln("card:", gpu.name() ?? "none", " seconds:", took)

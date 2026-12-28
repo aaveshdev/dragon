@@ -1,0 +1,28 @@
+var m = {}
+m[5] = 1
+showln(m["5"], m[5])
+m["7"] = 2
+showln(m[7])
+m[1.5] = 3
+showln(m["1.5"], m[1.5])
+m[True] = 4
+showln(m["True"], m[True], m)
+m[[1]] = 5
+showln(m[null])
+showln(m[-3] ?? "none")
+m[-3] = 8
+showln(m["-3"], len(m))
+var big = 3 * 2654435761 % 4294967296
+m[big] = 4
+showln(m[big], m["3668339987"], len(m))
+m[9223372036854775807] = 1
+m[-9223372036854775807 - 1] = 2
+showln(m[9223372036854775807], m[-9223372036854775807 - 1])
+var k = 0
+while k < 50 { m[k * 31] = k k += 1 }
+var s = 0
+k = 0
+while k < 50 { s += m[k * 31] k += 1 }
+showln(s, len(m))
+m[5] += 10
+showln(m[5], m)

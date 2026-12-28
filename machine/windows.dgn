@@ -1,0 +1,193 @@
+func winboot() {
+    var ac=0 var av=0 var env=0 var info=0
+    C___getmainargs(address(ac),address(av),address(env),0,address(info))
+    boot(ac,av,frame()+16)
+}
+func winMillis(a,n) {
+    var t=0 C_GetSystemTimeAsFileTime(address(t))
+    return integer((t-116444736000000000)/10000)
+}
+func winIsDir(a,n) {
+    var v=C_GetFileAttributesA(cstr(param(a,n,0)))
+    return tf((v & 4294967295)!=4294967295 and (v & 16)!=0)
+}
+func winListDir(a,n) {
+    var dir=param(a,n,0)
+    var l=list(0) var p=alloc(336)
+    var h=C_FindFirstFileA(cstr(add(dir,string("/*"))),p)
+    if h==-1 {return l}
+    while 1 {
+        var name=p+44
+        if C_strcmp(name,".")!=0 and C_strcmp(name,"..")!=0 {push(l,fromC(name))}
+        if C_FindNextFileA(h,p)==0 {break}
+    }
+    C_FindClose(h) return l
+}
+func winSleep(us) {if us>0 {C_Sleep((us+999)/1000)} return 0}
+func winSlash(p) {
+    var q=p+8
+    while octet(q)!=0 {
+        if octet(q)==92 {poke(q,47)}
+        q=q+1
+    }
+    return p
+}
+func winExe(a,n) {
+    var p=strbuf(32768)
+    var size=C_GetModuleFileNameA(0,p+8,32768)
+    if size==0 or size>=32768 {return 0}
+    return winSlash(p)
+}
+func winRandom(ptr0,size,flags) {
+    if C_SystemFunction036(ptr0,size) & 255 {return size}
+    return -1
+}
+func winResolve(a,n) {
+    if kind(param(a,n,0))!=4 {return 0}
+    var path=strbuf(32767)
+    if C__fullpath(path+8,cstr(load(a)),32768)==0 {return 0}
+    return winSlash(path)
+}
+func winSetEnv(a,n) {
+    if n<2 or kind(load(a))!=4 or kind(load(a+8))!=4 {return 2}
+    var name=load(a)
+    if not truth(name) or C_strchr(name+8,61)!=0 {return 2}
+    return tf(C__putenv(cstr(cat(cat(name,string("=")),load(a+8))))==0)
+}
+func winLocalTime(clock,dest) {
+    var t=C__localtime64(clock)
+    if t==0 {return 0}
+    C_memcpy(dest,t,36)
+    return dest
+}
+func winCreate(tid,attr,worker,arg) {
+    var h=C_CreateThread(0,0,worker,arg,0,0)
+    if h==0 {return 1}
+    store(tid,h) return 0
+}
+func winWait(cv,lock) {
+    if C_SleepConditionVariableSRW(cv,lock,4294967295,0)==0 {fail("condition wait failed")}
+    return 0
+}
+func winAligned(slot,align,size) {
+    var p=C__aligned_malloc(size,align)
+    store(slot,p)
+    if p==0 {return 1}
+    return 0
+}
+func winSockInit() {
+    if W_wsaReady==0 {
+        var data=alloc(512)
+        if C_WSAStartup(514,data)!=0 {return 0}
+        W_wsaReady=1
+    }
+    return 1
+}
+func winSockCopy(fd) {
+    var meta=alloc(1024)
+    if C_WSADuplicateSocketW(fd,C_GetCurrentProcessId(),meta)!=0 {return -1}
+    return C_WSASocketW(-1,-1,-1,meta,0,1)
+}
+func winSockClose(fd) {return C_closesocket(fd)}
+func winSockPoll(fd,event,t) {
+    var p=raw(16) store(p,fd)
+    if event==4 {store32(p+8,16)} else {store32(p+8,256)}
+    var ready=C_WSAPoll(p,1,t)==1 C_free(p) return ready
+}
+
+func winDigits(v) {
+    var s=string("") var d=string("")
+    if v==0 {return string("0")}
+    while v>0 {s=cat(utf(48+v%10),s) v=v/10}
+    return s
+}
+func winPublish(a,n) {
+    var path=param(a,n,0) var v=param(a,n,1)
+    if kind(path)!=4 {return 2}
+    if not truth(path) {return 2}
+    var data=0 var size=0
+    if kind(v)==5 {
+        size=length(v) data=alloc(size) var i=0
+        while i<size {poke(data+i,un(load(load(v+24)+i*8))) i=i+1}
+    } else {data=cstr(v) size=C_strlen(data)}
+    var tmp=cat(cat(path,string(".tmp")),winDigits(C__getpid()))
+    var f=C_fopen(cstr(tmp),"wb")
+    if f==0 {return 2}
+    var ok=1
+    if size>0 {
+        var wrote=C_fwrite(data,1,size,f)
+        if wrote!=size {ok=0}
+    }
+    if C_fclose(f)!=0 {ok=0}
+    if ok {
+        var moved=C_MoveFileExA(cstr(tmp),cstr(path),1) & 4294967295
+        if moved!=0 {return 6}
+    }
+    C_unlink(cstr(tmp)) return 2
+}
+func winPrivateDir(a,n) {
+    var base=C_getenv("TEMP")
+    if base==0 {base=C_getenv("TMP")}
+    var dir=string(".")
+    if base!=0 {dir=fromC(base)}
+    var k=0
+    while k<200 {
+        var name=cat(cat(cat(dir,string("/dragon.")),winDigits(C__getpid())),cat(string("."),winDigits(k)))
+        if C_mkdir(cstr(name))==0 {return name}
+        k=k+1
+    }
+    fail("Cannot create private build directory")
+}
+// Arguments arrive already quoted by the front end (ca_win_quote). Only the
+// program path needs quoting here, because a Windows path can contain spaces
+// but never a double quote.
+func winQuotePath(s) {
+    var p=s+8 var k=0 var bad=0
+    while octet(p+k)!=0 {
+        if octet(p+k)==32 {bad=1}
+        k=k+1
+    }
+    if bad==0 {return s}
+    return cat(cat(utf(34),s),utf(34))
+}
+func winRunImage(a,n) {
+    var path=cstr(param(a,n,0)) var args=param(a,n,1)
+    if kind(args)!=5 {fail("Expected argument list")}
+    var av=alloc((length(args)+2)*8)
+    store(av,cstr(winQuotePath(param(a,n,0)))) var i=0
+    while i<length(args) {store(av+(i+1)*8,cstr(iter(args,i))) i=i+1}
+    C_fflush(0)
+    var rc=C__spawnv(0,path,av)
+    if rc==-1 {fail("Cannot start program")}
+    return integer(rc)
+}
+
+func winRunCapture(a,n) {
+    var path=cstr(param(a,n,0)) var args=param(a,n,1) var outp=cstr(param(a,n,2))
+    var inp=0
+    if kind(param(a,n,3))==4 {inp=cstr(param(a,n,3))}
+    var errp=cstr(cat(param(a,n,2),string(".err")))
+    if kind(args)!=5 {fail("Expected argument list")}
+    var av=alloc((length(args)+2)*8)
+    store(av,cstr(winQuotePath(param(a,n,0)))) var i=0
+    while i<length(args) {store(av+(i+1)*8,cstr(iter(args,i))) i=i+1}
+    C_fflush(0)
+    var save1=C__dup(1) var save2=C__dup(2) var save0=-1
+    var fd=C__open(outp,33537,384)
+    if fd<0 {fail("Cannot create output file")}
+    var fe=C__open(errp,33537,384)
+    if fe<0 {fail("Cannot create output file")}
+    C__dup2(fd,1) C__dup2(fe,2) C__close(fd) C__close(fe)
+    if inp!=0 {
+        var fi=C__open(inp,32768,0)
+        if fi>=0 {
+            save0=C__dup(0)
+            C__dup2(fi,0) C__close(fi)
+        }
+    }
+    var rc=C__spawnv(0,path,av)
+    C__dup2(save1,1) C__dup2(save2,2) C__close(save1) C__close(save2)
+    if save0>=0 {C__dup2(save0,0) C__close(save0)}
+    if rc==-1 {fail("Cannot start program")}
+    return integer(rc)
+}

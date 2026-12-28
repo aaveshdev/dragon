@@ -1,0 +1,64 @@
+import "ffi"
+import "struct"
+struct.def("IP", [["int","a"],["int","b"]])
+struct.def("IF", [["int","a"],["float","b"]])
+struct.def("D2", [["double","x"],["double","y"]])
+var lib = ffi.loadlib("./libstructlib.so")
+struct.def("Color", [["float","r"],["float","g"],["float","b"],["float","a"]])
+struct.def("V2", [["float","x"],["float","y"]])
+struct.def("V3", [["float","x"],["float","y"],["float","z"]])
+struct.def("V5", [["float","a"],["float","b"],["float","c"],["float","d"],["float","e"]])
+ffi.def(lib, "t_color", "double", ["Color"])
+ffi.def(lib, "t_v2", "double", ["V2"])
+ffi.def(lib, "t_v3", "double", ["V3"])
+ffi.def(lib, "t_v5", "double", ["V5"])
+ffi.def(lib, "t_text", "double", ["pointer","Color","float","float","int","string"])
+ffi.def(lib, "t_many", "double", ["double","double","double","double","double","double","double","Color","int"])
+ffi.def(lib, "t_two", "double", ["Color","Color","float"])
+ffi.def(lib, "t_four", "double", ["Color","Color","Color","Color","float"])
+ffi.def(lib, "t_mix", "double", ["int","V2","double","Color","V3","int"])
+ffi.def(lib, "t_ip", "double", ["IP"])
+ffi.def(lib, "t_if", "double", ["IF"])
+ffi.def(lib, "t_d2", "double", ["D2"])
+ffi.def(lib, "t_regs", "double", ["long","long","long","long","long","IP","long"])
+ffi.def(lib, "sinkget", "double", ["int"])
+func color(r,g,b,a) { var c = struct.create("Color"); struct.set(c,"r",r); struct.set(c,"g",g); struct.set(c,"b",b); struct.set(c,"a",a); return c }
+func v2(x,y) { var c = struct.create("V2"); struct.set(c,"x",x); struct.set(c,"y",y); return c }
+func v3(x,y,z) { var c = struct.create("V3"); struct.set(c,"x",x); struct.set(c,"y",y); struct.set(c,"z",z); return c }
+func sink(i) { return ffi.call(lib, "sinkget", i) }
+showln("color ", ffi.call(lib, "t_color", color(1,2,3,4)))
+showln("v2 ", ffi.call(lib, "t_v2", v2(1.5,2.5)))
+showln("v3 ", ffi.call(lib, "t_v3", v3(1,2,3)))
+var v5 = struct.create("V5")
+struct.set(v5,"a",1) struct.set(v5,"b",2) struct.set(v5,"c",3) struct.set(v5,"d",4) struct.set(v5,"e",5)
+showln("v5 ", ffi.call(lib, "t_v5", v5))
+ffi.call(lib, "t_text", 4096, color(0.25,0.5,0.75,1.0), 10.5, 20.25, 7, "hello")
+var out = []
+var qi = 0
+while (qi < 9) { out.push(sink(qi)) qi = qi + 1 }
+showln("text ", out.join(","))
+ffi.call(lib, "t_many", 1, 2, 3, 4, 5, 6, 7, color(1,2,3,4), 99)
+showln("many ", sink(10), " ", sink(11), " ", sink(12))
+showln("two ", ffi.call(lib, "t_two", color(1,2,3,4), color(4,3,2,1), 5))
+ffi.call(lib, "t_four", color(1,1,1,1), color(2,2,2,2), color(3,3,3,3), color(4,4,4,4), 5.5)
+showln("four ", sink(20), " ", sink(21), " ", sink(22), " ", sink(23), " ", sink(24))
+showln("mix ", ffi.call(lib, "t_mix", 3, v2(1,2), 4.5, color(1,2,3,4), v3(1,2,3), 7))
+
+var ip = struct.create("IP")
+var ib = ip["__bytes__"]
+ib[0] = 5
+ib[4] = 2
+showln("ip ", ffi.call(lib, "t_ip", ip))
+var jf = struct.create("IF")
+var jb = jf["__bytes__"]
+jb[0] = 3
+jb[7] = 63
+showln("if ", ffi.call(lib, "t_if", jf))
+var d2 = struct.create("D2")
+var db = d2["__bytes__"]
+db[6] = 248
+db[7] = 63
+db[15] = 64
+showln("d2 ", ffi.call(lib, "t_d2", d2))
+ffi.call(lib, "t_regs", 1, 2, 3, 4, 5, ip, 77)
+showln("regs ", sink(30), " ", sink(31), " ", sink(32))

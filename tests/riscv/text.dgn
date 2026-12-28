@@ -1,0 +1,5 @@
+show("a")
+show("b", 1)
+showln()
+showln("tab\tnew", 42)
+showln("unicode é 🙂", 1, 2, 3)

@@ -1,0 +1,242 @@
+// Integer C preprocessor subset for native embedded targets. No host compiler.
+var CH_MAC={}
+var CH_FUNCS={}
+var CH_PARAMS={}
+var CH_FILES={}
+var CH_PATHS=[]
+var CH_ACTIVE={}
+func ch_reset() {CH_MAC={} CH_FUNCS={} CH_PARAMS={} CH_FILES={} CH_ACTIVE={}}
+func ch_name(c) {return c=="_" or c>="a" and c<="z" or c>="A" and c<="Z"}
+func ch_digit(c) {return c>="0" and c<="9"}
+func ch_tokens(s) {
+    var ts=[] var i=0
+    while i<len(s) {
+        var c=s[i]
+        if c==" " or c=="\t" or c=="\r" or c=="\n" {i=i+1 continue}
+        var j=i+1
+        if ch_name(c) or ch_digit(c) {
+            while j<len(s) and (ch_name(s[j]) or ch_digit(s[j])) {j=j+1}
+        } elif j<len(s) and ["<<",">>","&&","||","==","!=","<=",">="].contains(c+s[j]) {j=j+1}
+        ts.push(s.substring(i,j)) i=j
+    }
+    return ts
+}
+func ch_number(s) {
+    while s.ends_with("U") or s.ends_with("u") or s.ends_with("L") or s.ends_with("l") {s=s.substring(0,len(s)-1)}
+    var base=10 var i=0
+    if s.starts_with("0x") or s.starts_with("0X") {base=16 i=2}
+    elif len(s)>1 and s.starts_with("0") {base=8 i=1}
+    if i>=len(s) {raise "invalid C integer"}
+    var v=0
+    while i<len(s) {
+        var d="0123456789abcdef".index_of(s[i].lower())
+        if d<0 or d>=base {raise "invalid C integer "+s}
+        var cutoff=922337203685477580 var rem=7
+        if base==16 {cutoff=576460752303423487 rem=15}
+        elif base==8 {cutoff=1152921504606846975 rem=7}
+        if v>cutoff or v==cutoff and d>rem {raise "C integer overflow"}
+        v=v*base+d i=i+1
+        if v<0 {raise "C integer overflow"}
+    }
+    return v
+}
+func ch_prec(op) {
+    return {"||":1,"&&":2,"|":3,"^":4,"&":5,"==":6,"!=":6,"<":7,">":7,"<=":7,">=":7,"<<":8,">>":8,"+":9,"-":9,"*":10,"/":10,"%":10}.get(op,0)
+}
+func ch_op(op,a,b) {
+    if op=="+" {return a+b} if op=="-" {return a-b} if op=="*" {return a*b}
+    if op=="/" or op=="%" {if b==0 {raise "zero divisor in C constant"} if op=="%" {return a%b} return int(a/b)}
+    if op=="<<" or op==">>" {if b<0 or b>63 {raise "invalid C shift"} if op=="<<" {return a<<b} return a>>b}
+    if op=="|" {return a|b} if op=="&" {return a&b} if op=="^" {return a^b}
+    var v=False
+    if op=="==" {v=a==b} elif op=="!=" {v=a!=b} elif op=="<" {v=a<b} elif op==">" {v=a>b} elif op=="<=" {v=a<=b} elif op==">=" {v=a>=b}
+    elif op=="&&" {v=a!=0 and b!=0} elif op=="||" {v=a!=0 or b!=0}
+    if v {return 1} return 0
+}
+func ch_eval(s,locals,cond,depth) {
+    if depth>48 {raise "recursive C macro"}
+    var ts=ch_tokens(s)
+    var r=ch_expr(ts,0,1,locals,cond,depth)
+    if r[1]!=len(ts) {raise "unsupported C constant expression: "+s}
+    return r[0]
+}
+func ch_primary(ts,i,locals,cond,depth) {
+    if i>=len(ts) {raise "missing C macro operand"}
+    var t=ts[i] i=i+1
+    if t=="(" {
+        var r=ch_expr(ts,i,1,locals,cond,depth)
+        if r[1]>=len(ts) or ts[r[1]]!=")" {raise "missing C closing parenthesis"}
+        return [r[0],r[1]+1]
+    }
+    if ["+","-","~","!"].contains(t) {
+        var v=ch_primary(ts,i,locals,cond,depth)
+        if t=="-" {v[0]= -v[0]} elif t=="~" {v[0]=v[0]^ -1} elif t=="!" {if v[0]==0 {v[0]=1} else {v[0]=0}}
+        return v
+    }
+    if t=="defined" and cond {
+        var par=i<len(ts) and ts[i]=="("
+        if par {i=i+1}
+        if i>=len(ts) {raise "missing defined name"}
+        var yes=CH_MAC[ts[i]]!=null i=i+1
+        if par {if i>=len(ts) or ts[i]!=")" {raise "missing defined )"} i=i+1}
+        if yes {return [1,i]} return [0,i]
+    }
+    if ch_digit(t[0]) {return [ch_number(t),i]}
+    if locals[t]!=null {return [locals[t],i]}
+    if i<len(ts) and ts[i]=="(" {
+        i=i+1 var vals=[]
+        if i<len(ts) and ts[i]!=")" {
+            while True {
+                var a=ch_expr(ts,i,1,locals,cond,depth) vals.push(a[0]) i=a[1]
+                if i<len(ts) and ts[i]=="," {i=i+1} else {break}
+            }
+        }
+        if i>=len(ts) or ts[i]!=")" {raise "missing macro )"}
+        i=i+1
+        if CH_PARAMS[t]!=null {
+            var ps=CH_PARAMS[t]
+            if len(ps)!=len(vals) {raise "C macro arity "+t}
+            var scope={} var k=0
+            while k<len(ps) {scope[ps[k]]=vals[k] k=k+1}
+            return [ch_eval(CH_MAC[t],scope,cond,depth+1),i]
+        }
+        if len(vals)==1 {
+            if t=="_BV" or t=="BIT" {if vals[0]<0 or vals[0]>63 {raise "invalid bit"} return [1<<vals[0],i]}
+            if t=="_SFR_IO8" or t=="_SFR_IO16" {return [vals[0]+32,i]}
+            if t=="_SFR_MEM8" or t=="_SFR_MEM16" {return [vals[0],i]}
+        }
+        raise "unsupported function-like C macro "+t
+    }
+    if CH_MAC[t]!=null and CH_PARAMS[t]==null {
+        if CH_MAC[t]=="" and cond {raise "empty macro in #if: "+t}
+        return [ch_eval(CH_MAC[t],{},cond,depth+1),i]
+    }
+    if cond and ch_name(t[0]) {return [0,i]}
+    raise "unknown C constant "+t
+}
+func ch_expr(ts,i,minp,locals,cond,depth) {
+    var r=ch_primary(ts,i,locals,cond,depth) var a=r[0] i=r[1]
+    while i<len(ts) {
+        var op=ts[i] var p=ch_prec(op)
+        if p<minp {break}
+        var b=ch_expr(ts,i+1,p+1,locals,cond,depth)
+        a=ch_op(op,a,b[0]) i=b[1]
+    }
+    return [a,i]
+}
+func ch_find(name,base) {
+    var dirs=[base]
+    for p in CH_PATHS {dirs.push(p)}
+    for p in dirs {var f=ca_join(p,name) if ca_is_file(f) {return ca_norm(f)}}
+    return null
+}
+func ch_strip(src) {
+    // Preserve line boundaries; discard C comments, and splice escaped newlines.
+    src=src.replace("\\\r\n","").replace("\\\n","")
+    var out=[] var i=0 var block=False var quote=""
+    while i<len(src) {
+        var c=src[i] var n=""
+        if i+1<len(src) {n=src[i+1]}
+        if block {if c=="*" and n=="/" {block=False i=i+2 continue} if c=="\n" {out.push(c)} i=i+1 continue}
+        if quote!="" {out.push(c) if c=="\\" and i+1<len(src) {out.push(n) i=i+2 continue} if c==quote {quote=""} i=i+1 continue}
+        if c=="\"" or c=="'" {quote=c}
+        elif c=="/" and n=="*" {out.push(" ") block=True i=i+2 continue}
+        elif c=="/" and n=="/" {while i<len(src) and src[i]!="\n" {i=i+1} continue}
+        out.push(c) i=i+1
+    }
+    if block or quote!="" {raise "unterminated C header comment or quote"}
+    return out.join("")
+}
+// Strict scalar C ABI declarations (single line, no C++ overloads or pointers).
+func ch_proto(line) {
+    if not line.ends_with(";") {return False}
+    var ts=ch_tokens(line)
+    if len(ts)<5 {return False}
+    if ts[0]=="extern" {ts=ts.slice(1,len(ts))}
+    var types=["void","int","unsigned","int32_t","uint32_t"]
+    if not types.contains(ts[0]) or ts[2]!="(" or ts[len(ts)-2]!=")" {return False}
+    var name=ts[1] var arity=0 var i=3
+    if ts[i]=="void" {i=i+1}
+    else {
+        while i<len(ts)-2 {
+            if not types.contains(ts[i]) or ts[i]=="void" {return False}
+            i=i+1
+            if i<len(ts)-2 and ch_name(ts[i][0]) {i=i+1}
+            arity=arity+1
+            if i>=len(ts)-2 {break}
+            if ts[i]!="," {return False}
+            i=i+1
+            if i>=len(ts)-2 {return False}
+        }
+    }
+    if i!=len(ts)-2 or arity>8 {return False}
+    if CH_FUNCS[name]!=null and CH_FUNCS[name]!=arity {raise "conflicting C prototype "+name}
+    CH_FUNCS[name]=arity return True
+}
+func ch_load(path) {
+    if CH_FILES[path]!=null {return null}
+    if CH_ACTIVE[path]!=null {raise "recursive C header include "+path}
+    CH_ACTIVE[path]=1
+    var src=file.read_all(path)
+    if src==null {raise "cannot read C header "+path}
+    var stack=[] var active=True var row=0
+    for raw in ch_strip(src).split("\n") {
+        row=row+1 var line=raw.trim()
+        if line=="" {continue}
+        if not line.starts_with("#") {if active and not ch_proto(line) {raise "unsupported C declaration at "+path+":"+str(row)} continue}
+        line=line.substring(1,len(line)).trim()
+        var k=0
+        while k<len(line) and ch_name(line[k]) {k=k+1}
+        var op=line.substring(0,k) var arg=line.substring(k,len(line)).trim()
+        if op=="ifdef" or op=="ifndef" or op=="if" {
+            var yes=False
+            if active {
+                if op=="ifdef" {yes=CH_MAC[arg]!=null} elif op=="ifndef" {yes=CH_MAC[arg]==null} else {yes=ch_eval(arg,{},True,0)!=0}
+            }
+            stack.push([active,yes,False]) active=active and yes
+        } elif op=="elif" or op=="else" {
+            if len(stack)==0 {raise "unmatched #"+op}
+            var top=stack[len(stack)-1]
+            if top[2] {raise "directive after #else"}
+            var yes=False
+            if top[0] and not top[1] {if op=="else" {yes=True} else {yes=ch_eval(arg,{},True,0)!=0}}
+            active=top[0] and yes top[1]=top[1] or yes
+            if op=="else" {top[2]=True}
+        } elif op=="endif" {
+            if len(stack)==0 {raise "unmatched #endif"}
+            active=stack.pop()[0]
+        } elif active {
+            if op=="pragma" and arg=="once" {continue}
+            if op=="include" {
+                if len(arg)<3 or not (arg.starts_with("\"") and arg.ends_with("\"") or arg.starts_with("<") and arg.ends_with(">")) {raise "unsupported #include "+arg}
+                var inc=ch_find(arg.substring(1,len(arg)-1),ca_parent(path))
+                if inc==null {raise "header not found "+arg}
+                ch_load(inc)
+            } elif op=="define" {
+                var end=0
+                while end<len(arg) and (ch_name(arg[end]) or end>0 and ch_digit(arg[end])) {end=end+1}
+                if end==0 {raise "invalid macro "+arg}
+                var key=arg.substring(0,end) var params=null
+                if end<len(arg) and arg[end]=="(" {
+                    var close=arg.index_of(")")
+                    if close<end {raise "invalid macro parameters"}
+                    params=[]
+                    var pl=arg.substring(end+1,close).trim()
+                    if pl!="" {for p in pl.split(",") {params.push(p.trim())}}
+                    end=close+1
+                }
+                var val=arg.substring(end,len(arg)).trim()
+                if CH_MAC[key]!=null and (CH_MAC[key]!=val or str(CH_PARAMS[key])!=str(params)) {raise "conflicting C macro "+key}
+                CH_MAC[key]=val CH_PARAMS[key]=params
+            } elif op=="undef" {CH_MAC[arg]=null CH_PARAMS[arg]=null}
+            else {raise "unsupported C directive #"+op+" at "+path+":"+str(row)}
+        }
+    }
+    if len(stack)!=0 {raise "unclosed C conditional in "+path}
+    CH_ACTIVE[path]=null CH_FILES[path]=1
+}
+func ch_import(name,base) {
+    var p=ch_find(name,base)
+    if p==null {raise "C header not found "+name}
+    ch_load(p)
+}

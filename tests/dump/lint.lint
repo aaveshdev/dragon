@@ -1,0 +1,4 @@
+W: Unused function 'f'
+W: Unused variable 'a'
+E: Undefined function 'unknown' at line 2
+E: Undefined variable 'b' at line 1

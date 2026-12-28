@@ -1,0 +1,1362 @@
+// Dragon's own C front end: parser and type checker producing a typed AST for the native back ends.
+// Dialect: C99 freestanding (no floating point, no bit-fields, no variadic definitions, no VLAs, no struct by value
+// arguments), GNU __attribute__ accepted and mostly ignored. Sizes come from CC_SZ (set by the target):
+// char 1, short 2, int 2, long 4, long long 8 (rejected by the code generator), pointer 2.
+var CC_CPP=False
+var CC_CLASS=null
+var CC_TOK=[]
+var CC_POS=0
+var CC_SCOPES=[]
+var CC_TAGS=[]
+var CC_FUNCS={}
+var CC_ORDER=[]
+var CC_GLOBALS={}
+var CC_GORDER=[]
+var CC_STRS=[]
+var CC_STRMAP={}
+var CC_FRAME=0
+var CC_FRAMEMAX=0
+var CC_CUR=null
+var CC_LABELS={}
+var CC_UID=0
+var CC_SWITCH=[]
+var CC_LOOPS=[]
+var CC_STATIC_N=0
+var CC_PTR=2
+var CC_INT=2
+var CC_LONG=4
+var CC_KEYWORDS=["void","char","short","int","long","signed","unsigned","float","double","_Bool","struct","union","enum","typedef","extern","static","register","auto","inline","const","volatile","restrict","__inline","__inline__","__attribute__","__extension__","__restrict","__volatile__","__const","_Noreturn","if","else","while","do","for","return","break","continue","switch","case","default","goto","sizeof","__asm__","asm","__asm"]
+
+func cc_reset(ptrSize,intSize,longSize) {
+    CC_TOK=[] CC_POS=0 CC_SCOPES=[{}] CC_TAGS=[{}] CC_FUNCS={} CC_ORDER=[] CC_GLOBALS={} CC_GORDER=[] CC_STRS=[] CC_STRMAP={}
+    CC_FRAME=0 CC_FRAMEMAX=0 CC_CUR=null CC_LABELS={} CC_UID=0 CC_SWITCH=[] CC_LOOPS=[] CC_STATIC_N=0
+    CC_PTR=ptrSize CC_INT=intSize CC_LONG=longSize CC_CPP=False CC_CLASS=null
+}
+func cc_uid() {CC_UID=CC_UID+1 return CC_UID}
+
+// Types
+func cc_tint(sz,uns) {return {"k":"int","sz":sz,"u":uns}}
+func cc_tvoid() {return {"k":"void","sz":1}}
+func cc_tptr(to) {return {"k":"ptr","to":to,"sz":CC_PTR,"u":True}}
+func cc_tarr(elem,n) {return {"k":"arr","of":elem,"n":n,"sz":n<0?0:n*cc_sizeof(elem)}}
+func cc_sizeof(ty) {
+    if ty["k"]=="arr" {return ty["n"]<0?0:ty["n"]*cc_sizeof(ty["of"])}
+    if ty["k"]=="struct" {if not ty["done"] {raise "incomplete type struct "+str(ty["tag"])} return ty["sz"]}
+    if ty["k"]=="func" {raise "sizeof applied to a function"}
+    if ty["k"]=="void" {return 1}
+    return ty["sz"]
+}
+func cc_align(ty) {
+    if ty["k"]=="arr" {return cc_align(ty["of"])}
+    if CC_PTR==4 {
+        if ty["k"]=="struct" {return ty.get("align",1)}
+        if ty["k"]=="int" or ty["k"]=="ptr" {return min(4,ty["sz"])}
+    }
+    return 1
+}
+func cc_isint(ty) {return ty["k"]=="int"}
+func cc_isptr(ty) {return ty["k"]=="ptr"}
+func cc_isscalar(ty) {return ty["k"]=="int" or ty["k"]=="ptr"}
+func cc_same(a,b) {
+    if a["k"]!=b["k"] {return False}
+    if a["k"]=="int" {return a["sz"]==b["sz"] and a["u"]==b["u"]}
+    if a["k"]=="ptr" {return True}
+    return a==b
+}
+func cc_promote(ty) {
+    if ty["k"]=="ptr" {return cc_tint(CC_PTR,True)}
+    if ty["k"]!="int" {return ty}
+    if ty["sz"]<CC_INT {return cc_tint(CC_INT,False)}
+    return ty
+}
+func cc_common(a,b) {
+    var pa=cc_promote(a) var pb=cc_promote(b)
+    if pa["sz"]>8 or pb["sz"]>8 {raise "unsupported integer width"}
+    if pa["sz"]>pb["sz"] {return pa}
+    if pb["sz"]>pa["sz"] {return pb}
+    return cc_tint(pa["sz"],pa["u"] or pb["u"])
+}
+
+// Scopes
+func cc_push() {CC_SCOPES.push({}) CC_TAGS.push({})}
+func cc_pop() {CC_SCOPES.pop() CC_TAGS.pop()}
+func cc_lookup(name) {
+    var i=len(CC_SCOPES)-1
+    while i>=0 {var hit=CC_SCOPES[i][name] if hit!=null {return hit} i=i-1}
+    return null
+}
+func cc_lookup_tag(name) {
+    var i=len(CC_TAGS)-1
+    while i>=0 {var hit=CC_TAGS[i][name] if hit!=null {return hit} i=i-1}
+    return null
+}
+func cc_define(name,sym) {CC_SCOPES[len(CC_SCOPES)-1][name]=sym}
+
+// Tokens
+func cc_here() {if CC_POS<len(CC_TOK) {return CC_TOK[CC_POS]} return null}
+func cc_fail(msg) {
+    var tk=cc_here()
+    if tk==null and len(CC_TOK)>0 {tk=CC_TOK[len(CC_TOK)-1]}
+    if tk==null {raise msg}
+    raise tk["f"]+":"+str(tk["ln"])+": "+msg+" (near \""+tk["v"]+"\")"
+}
+func cc_is(text) {var tk=cc_here() return tk!=null and (tk["t"]=="p" or tk["t"]=="id") and tk["v"]==text and tk["t"]!="str"}
+func cc_isat(off,text) {
+    var idx=CC_POS+off
+    if idx>=len(CC_TOK) {return False}
+    var tk=CC_TOK[idx]
+    return (tk["t"]=="p" or tk["t"]=="id") and tk["v"]==text
+}
+func cc_accept(text) {if cc_is(text) {CC_POS=CC_POS+1 return True} return False}
+func cc_expect(text) {if not cc_accept(text) {cc_fail("expected \""+text+"\"")}}
+func cc_ident() {
+    var tk=cc_here()
+    if tk==null or tk["t"]!="id" or CC_KEYWORDS.contains(tk["v"]) {cc_fail("identifier expected")}
+    CC_POS=CC_POS+1 return tk["v"]
+}
+
+func cc_skip_attr() {
+    // __attribute__((...)) / __asm__("name") : skip, remembering a few attributes
+    var found=[]
+    while cc_is("__attribute__") or cc_is("__extension__") {
+        if cc_accept("__extension__") {continue}
+        CC_POS=CC_POS+1
+        cc_expect("(") cc_expect("(")
+        var depth=2
+        while depth>0 {
+            var tk=cc_here()
+            if tk==null {cc_fail("unterminated attribute")}
+            if tk["t"]=="p" and tk["v"]=="(" {depth=depth+1}
+            elif tk["t"]=="p" and tk["v"]==")" {depth=depth-1}
+            elif tk["t"]=="id" {found.push(tk["v"])}
+            CC_POS=CC_POS+1
+        }
+    }
+    return found
+}
+
+func cc_typestart() {
+    var tk=cc_here()
+    if tk==null or tk["t"]!="id" {return False}
+    var v=tk["v"]
+    if CC_CPP and ["class","bool"].contains(v) {return True}
+    if ["void","char","short","int","long","signed","unsigned","float","double","_Bool","struct","union","enum","const","volatile","static","extern","typedef","register","auto","inline","__inline","__inline__","restrict","__attribute__","_Noreturn","__extension__"].contains(v) {return True}
+    var sym=cc_lookup(v)
+    return sym!=null and sym["k"]=="typedef"
+}
+
+// String literals
+func cc_unescape(body) {
+    var out=[] var i=0
+    var simple={"n":10,"t":9,"r":13,"a":7,"b":8,"f":12,"v":11,"\\":92,"'":39,"\"":34,"?":63,"e":27}
+    while i<len(body) {
+        var ch=body[i]
+        if ch!="\\" {out.push(ord(ch)&255) i=i+1 continue}
+        i=i+1
+        var c=body[i]
+        if c=="x" {
+            var v=0 i=i+1
+            while i<len(body) and "0123456789abcdefABCDEF".index_of(body[i])>=0 {v=v*16+"0123456789abcdef".index_of(body[i].lower()) i=i+1}
+            out.push(v&255)
+        } elif c>="0" and c<="7" {
+            var o=0 var cnt=0
+            while i<len(body) and cnt<3 and body[i]>="0" and body[i]<="7" {o=o*8+ord(body[i])-48 i=i+1 cnt=cnt+1}
+            out.push(o&255)
+        } elif simple[c]!=null {out.push(simple[c]) i=i+1}
+        else {out.push(ord(c)) i=i+1}
+    }
+    return out
+}
+func cc_string() {
+    var bytes=[]
+    while cc_here()!=null and cc_here()["t"]=="str" {
+        var text=cc_here()["v"]
+        for b in cc_unescape(text.substring(1,len(text)-1)) {bytes.push(b)}
+        CC_POS=CC_POS+1
+    }
+    return bytes
+}
+func cc_strsym(bytes) {
+    var key=bytes.join(",")
+    var hit=CC_STRMAP[key]
+    if hit!=null {return hit}
+    var data=bytes.slice(0,len(bytes)) data.push(0)
+    var sym={"k":"var","g":True,"name":"__str"+str(len(CC_STRS)),"ty":cc_tarr(cc_tint(1,False),len(data)),"data":data,"label":"__str"+str(len(CC_STRS)),"str":True,"init":True}
+    CC_STRS.push(sym) CC_STRMAP[key]=sym
+    return sym
+}
+
+// Declarations
+// returns {"ty":..., "storage":"typedef"|"extern"|"static"|null, "attrs":[...], "inline":bool}
+func cc_declspec() {
+    var storage=null var attrs=[] var sign=null var sizeKw=null var base=null var longs=0 var inl=False var seen=False
+    while True {
+        for a in cc_skip_attr() {attrs.push(a)}
+        var tk=cc_here()
+        if tk==null or tk["t"]!="id" {break}
+        var v=tk["v"]
+        if v=="typedef" or v=="extern" or v=="static" {storage=v CC_POS=CC_POS+1 seen=True continue}
+        if v=="register" or v=="auto" or v=="const" or v=="volatile" or v=="restrict" or v=="__restrict" or v=="__const" or v=="__volatile__" or v=="_Noreturn" {CC_POS=CC_POS+1 seen=True continue}
+        if v=="inline" or v=="__inline" or v=="__inline__" {inl=True CC_POS=CC_POS+1 seen=True continue}
+        if v=="unsigned" or v=="signed" {sign=v CC_POS=CC_POS+1 seen=True continue}
+        if v=="short" {sizeKw="short" CC_POS=CC_POS+1 seen=True continue}
+        if v=="long" {longs=longs+1 CC_POS=CC_POS+1 seen=True continue}
+        if v=="int" {if base==null {base="int"} CC_POS=CC_POS+1 seen=True continue}
+        if v=="char" or v=="void" or v=="_Bool" {base=v CC_POS=CC_POS+1 seen=True continue}
+        if v=="float" or v=="double" {cc_fail("floating point is not supported by this target")}
+        if CC_CPP and v=="bool" {base="_Bool" CC_POS=CC_POS+1 seen=True continue}
+        if v=="struct" or v=="union" or CC_CPP and v=="class" {base=cc_struct() seen=True continue}
+        if v=="enum" {base=cc_enum() seen=True continue}
+        if base==null and sign==null and sizeKw==null and longs==0 {
+            var sym=cc_lookup(v)
+            if sym!=null and sym["k"]=="typedef" {base=sym["ty"] CC_POS=CC_POS+1 seen=True continue}
+        }
+        break
+    }
+    if not seen {cc_fail("type expected")}
+    var ty=null
+    if typeof(base)=="map" {ty=base}
+    elif base=="void" {ty=cc_tvoid()}
+    elif base=="_Bool" {ty={"k":"int","sz":1,"u":True,"bool":True}}
+    elif base=="char" {ty=cc_tint(1,sign=="unsigned"?True:False)}
+    elif sizeKw=="short" {ty=cc_tint(2,sign=="unsigned")}
+    elif longs>=2 {ty=cc_tint(8,sign=="unsigned")}
+    elif longs==1 {ty=cc_tint(CC_LONG,sign=="unsigned")}
+    else {ty=cc_tint(CC_INT,sign=="unsigned")}
+    return {"ty":ty,"storage":storage,"attrs":attrs,"inline":inl}
+}
+
+func cc_qualifiers() {
+    while cc_is("const") or cc_is("volatile") or cc_is("restrict") or cc_is("__restrict") or cc_is("__const") or cc_is("__volatile__") {CC_POS=CC_POS+1}
+}
+
+func cc_struct() {
+    var isClass=cc_here()["v"]=="class"
+    var isUnion=cc_here()["v"]=="union"
+    CC_POS=CC_POS+1
+    cc_skip_attr()
+    var tag=null
+    var tk=cc_here()
+    if tk["t"]=="id" and not (tk["v"]=="{") and not CC_KEYWORDS.contains(tk["v"]) {tag=tk["v"] CC_POS=CC_POS+1}
+    var ty=null
+    if tag!=null {
+        var top=CC_TAGS[len(CC_TAGS)-1][tag]
+        if top!=null {ty=top}
+        elif not cc_is("{") and not cc_is(";") {ty=cc_lookup_tag(tag)}
+    }
+    if ty==null {
+        ty={"k":"struct","tag":tag,"union":isUnion,"fields":[],"sz":0,"done":False}
+        if tag!=null {CC_TAGS[len(CC_TAGS)-1][tag]=ty}
+    }
+    if CC_CPP and tag!=null and not isUnion and cc_lookup(tag)==null {
+        cc_define(tag,{"k":"typedef","ty":ty})
+    }
+    if cc_accept("{") {
+        if ty["done"] {cc_fail("redefinition of struct "+str(tag))}
+        var off=0 var size=0 var structalign=1 var methods=False var public=not isClass
+        while not cc_is("}") {
+            if CC_CPP and (cc_is("public") or cc_is("private") or cc_is("protected")) and cc_isat(1,":") {
+                public=cc_is("public") CC_POS=CC_POS+2
+                if not public {cc_fail("this C++ subset requires public members")}
+                continue
+            }
+            if CC_CPP and not public {cc_fail("class members must be explicitly public in this subset")}
+            var spec=cc_declspec()
+            if cc_is(";") {
+                // anonymous struct/union member: flatten
+                var inner=spec["ty"]
+                if inner["k"]=="struct" {
+                    var al=cc_align(inner) structalign=max(structalign,al)
+                    off=(off+al-1)&(-al)
+                    var base=isUnion?0:off
+                    for f in inner["fields"] {ty["fields"].push({"name":f["name"],"ty":f["ty"],"off":base+f["off"]})}
+                    if isUnion {if inner["sz"]>size {size=inner["sz"]}} else {off=off+inner["sz"] size=off}
+                }
+                CC_POS=CC_POS+1 continue
+            }
+            while True {
+                var d=cc_declarator(spec["ty"])
+                if cc_is(":") {cc_fail("bit-fields are not supported")}
+                if d["name"]==null {cc_fail("member name expected")}
+                if CC_CPP and d["ty"]["k"]=="func" {
+                    if tag==null or isUnion or CC_CUR!=null or spec["storage"]!=null {cc_fail("only top-level nonstatic inline class methods supported")}
+                    if not cc_is("{") {cc_fail("method must have inline body; overloads/qualifiers unsupported")}
+                    if ty["methods"]==null {ty["methods"]={}}
+                    if ty["methods"][d["name"]]!=null {cc_fail("method overload unsupported")}
+                    methods=True ty["sz"]=max(1,(size+structalign-1)&(-structalign)) ty["align"]=structalign ty["done"]=True
+                    var ft=d["ty"] var ps=[cc_tptr(ty)] var names=["this"]
+                    for pt in ft["params"] {ps.push(pt)}
+                    for pn in ft["names"] {names.push(pn)}
+                    ft["params"]=ps ft["names"]=names ft["proto"]=True
+                    var original=d["name"] var mangled="__dgn_cpp_"+tag+"_"+original
+                    if cc_lookup(mangled)!=null {cc_fail("C++ internal symbol collision")}
+                    d["name"]=mangled
+                    ty["methods"][original]=mangled
+                    CC_CLASS=ty cc_function_def(spec,d) CC_CLASS=null
+                    break
+                }
+                if methods {cc_fail("data members must precede method definitions")}
+                var fsz=cc_sizeof(d["ty"])
+                var al=cc_align(d["ty"]) structalign=max(structalign,al)
+                off=(off+al-1)&(-al)
+                var foff=isUnion?0:off
+                ty["fields"].push({"name":d["name"],"ty":d["ty"],"off":foff})
+                if isUnion {if fsz>size {size=fsz}} else {off=off+fsz size=off}
+                if not cc_accept(",") {break}
+            }
+            if methods and CC_CPP {cc_accept(";")} else {cc_expect(";")}
+        }
+        cc_expect("}")
+        cc_skip_attr()
+        ty["sz"]=CC_CPP and size==0?1:(size+structalign-1)&(-structalign) ty["align"]=structalign ty["done"]=True
+    }
+    return ty
+}
+
+func cc_enum() {
+    CC_POS=CC_POS+1
+    cc_skip_attr()
+    var tk=cc_here()
+    if tk["t"]=="id" and not CC_KEYWORDS.contains(tk["v"]) {CC_POS=CC_POS+1}
+    if cc_accept("{") {
+        var val=0
+        while not cc_is("}") {
+            var name=cc_ident()
+            if cc_accept("=") {val=cc_constexpr()}
+            cc_define(name,{"k":"enum","val":val,"ty":cc_tint(CC_INT,False)})
+            val=val+1
+            if not cc_accept(",") {break}
+        }
+        cc_expect("}")
+    }
+    return cc_tint(CC_INT,False)
+}
+
+func cc_params() {
+    // after "(" ; returns {"ps":[{name,ty}],"var":bool}
+    var ps=[] var variadic=False
+    if cc_accept(")") {return {"ps":ps,"var":False,"proto":CC_CPP}}
+    if cc_is("void") and cc_isat(1,")") {CC_POS=CC_POS+2 return {"ps":ps,"var":False,"proto":True}}
+    while True {
+        if cc_accept("...") {variadic=True break}
+        var spec=cc_declspec()
+        var d=cc_declarator(spec["ty"])
+        var pty=d["ty"]
+        if pty["k"]=="arr" {pty=cc_tptr(pty["of"])}
+        elif pty["k"]=="func" {pty=cc_tptr(pty)}
+        ps.push({"name":d["name"],"ty":pty})
+        if not cc_accept(",") {break}
+    }
+    cc_expect(")")
+    return {"ps":ps,"var":variadic,"proto":True}
+}
+
+// declarator: returns {"name":...,"ty":...}
+func cc_declarator(base) {
+    var ty=base
+    while cc_accept("*") {ty=cc_tptr(ty) cc_qualifiers() cc_skip_attr()}
+    var name=null var inner=null var holder=null
+    cc_skip_attr()
+    if cc_is("(") and not cc_typestart_after_paren() {
+        CC_POS=CC_POS+1
+        holder={"k":"ph"}
+        inner=cc_declarator(holder)
+        cc_expect(")")
+        name=inner["name"]
+    } else {
+        var tk=cc_here()
+        if tk!=null and tk["t"]=="id" and not CC_KEYWORDS.contains(tk["v"]) {name=tk["v"] CC_POS=CC_POS+1}
+    }
+    var sufs=[]
+    while True {
+        if cc_accept("[") {
+            var n=-1
+            if not cc_is("]") {n=cc_constexpr()}
+            cc_expect("]")
+            sufs.push({"a":n})
+        } elif cc_is("(") {
+            CC_POS=CC_POS+1
+            sufs.push({"f":cc_params()})
+        } else {break}
+    }
+    cc_skip_attr()
+    var i=len(sufs)-1
+    while i>=0 {
+        var s=sufs[i]
+        if s["a"]!=null {ty=cc_tarr(ty,s["a"])}
+        else {
+            var ptypes=[] var pnames=[]
+            for p in s["f"]["ps"] {ptypes.push(p["ty"]) pnames.push(p["name"])}
+            ty={"k":"func","ret":ty,"params":ptypes,"names":pnames,"var":s["f"]["var"],"proto":s["f"]["proto"],"sz":1}
+        }
+        i=i-1
+    }
+    if holder!=null {
+        for key in ty.keys() {holder[key]=ty[key]}
+        return {"name":name,"ty":inner["ty"]}
+    }
+    return {"name":name,"ty":ty}
+}
+func cc_typestart_after_paren() {
+    // "(" followed by a type or ")" is a parameter list (abstract function declarator), not a nested declarator
+    var tk=CC_POS+1<len(CC_TOK)?CC_TOK[CC_POS+1]:null
+    if tk==null {return False}
+    if tk["t"]=="p" and tk["v"]==")" {return True}
+    if tk["t"]=="p" and tk["v"]=="..." {return True}
+    if tk["t"]=="id" {
+        var save=CC_POS
+        CC_POS=CC_POS+1
+        var r=cc_typestart()
+        CC_POS=save
+        return r
+    }
+    return False
+}
+
+func cc_typename() {
+    var spec=cc_declspec()
+    var d=cc_declarator(spec["ty"])
+    return d["ty"]
+}
+
+// Expressions
+func cc_num(val,ty) {return {"op":"num","val":val,"ty":ty}}
+func cc_decay(e) {
+    if e["ty"]["k"]=="arr" {return {"op":"decay","e":e,"ty":cc_tptr(e["ty"]["of"])}}
+    if e["ty"]["k"]=="func" {return {"op":"decay","e":e,"ty":cc_tptr(e["ty"])}}
+    return e
+}
+func cc_wrapint(val,ty) {
+    var bits=ty["sz"]*8
+    if bits>=64 {return val}
+    var m=(1<<bits)-1
+    var v=val&m
+    if not ty["u"] and v>=(1<<(bits-1)) {v=v-(1<<bits)}
+    return v
+}
+func cc_cast(e,ty) {
+    if ty["k"]=="void" {return {"op":"cast","e":e,"ty":ty}}
+    if e["ty"]["k"]=="arr" or e["ty"]["k"]=="func" {e=cc_decay(e)}
+    if not cc_isscalar(ty) {cc_fail("cannot convert to this type")}
+    if not cc_isscalar(e["ty"]) {cc_fail("cannot convert this value to a scalar type")}
+    if ty["bool"]==True and e["op"]!="num" {return {"op":"tobool","e":e,"ty":ty}}
+    if cc_same(e["ty"],ty) {return e}
+    if e["op"]=="num" {
+        var v=cc_wrapint(e["val"],ty)
+        if ty["bool"]==True {v=e["val"]!=0?1:0}
+        return cc_num(v,ty)
+    }
+    if ty["sz"]==e["ty"]["sz"] and e["ty"]["k"]!="int" {return {"op":"cast","e":e,"ty":ty}}
+    return {"op":"cast","e":e,"ty":ty}
+}
+func cc_rv(e) {return cc_decay(e)}
+
+func cc_temp(size) {
+    if CC_CUR==null {cc_fail("compound assignment outside a function")}
+    if CC_PTR==4 {CC_FRAME=(CC_FRAME+3)&(-4)}
+    var off=CC_FRAME
+    CC_FRAME=CC_FRAME+size
+    if CC_FRAME>CC_FRAMEMAX {CC_FRAMEMAX=CC_FRAME}
+    return off
+}
+func cc_islvalue(e) {return e["op"]=="var" or e["op"]=="deref" or e["op"]=="member" or e["op"]=="str"}
+
+func cc_primary() {
+    var tk=cc_here()
+    if tk==null {cc_fail("expression expected")}
+    if tk["t"]=="num" {
+        CC_POS=CC_POS+1
+        var text=tk["v"]
+        var lower=text.lower()
+        if (lower.index_of(".")>=0 or (lower.index_of("e")>=0 and not lower.starts_with("0x")) or lower.ends_with("f") and not lower.starts_with("0x")) and not lower.starts_with("0x") {cc_fail("floating point constants are not supported")}
+        var uns=False var lcount=0
+        while len(text)>0 and (text.ends_with("u") or text.ends_with("U") or text.ends_with("l") or text.ends_with("L")) {
+            if text.ends_with("u") or text.ends_with("U") {uns=True} else {lcount=lcount+1}
+            text=text.substring(0,len(text)-1)
+        }
+        var v=cpp_cint(text)
+        var decimal=not (text.starts_with("0") and len(text)>1)
+        var ty=null
+        var imax=(1<<(CC_INT*8-1))-1 var umax=(1<<(CC_INT*8))-1 var lmax=(1<<(CC_LONG*8-1))-1 var ulmax=(1<<(CC_LONG*8))-1
+        if lcount==0 and not uns and v<=imax {ty=cc_tint(CC_INT,False)}
+        elif lcount==0 and (uns or not decimal) and v<=umax {ty=cc_tint(CC_INT,True)}
+        elif not uns and v<=lmax {ty=cc_tint(CC_LONG,False)}
+        elif v<=ulmax {ty=cc_tint(CC_LONG,True)}
+        else {ty=cc_tint(8,uns)}
+        return cc_num(v,ty)
+    }
+    if tk["t"]=="chr" {
+        CC_POS=CC_POS+1
+        var bytes=cc_unescape(tk["v"].substring(1,len(tk["v"])-1))
+        var cv=bytes[0]
+        if cv>=128 {cv=cv-256}
+        return cc_num(cv,cc_tint(CC_INT,False))
+    }
+    if tk["t"]=="str" {
+        var sym=cc_strsym(cc_string())
+        return {"op":"var","sym":sym,"ty":sym["ty"]}
+    }
+    if tk["t"]=="p" and tk["v"]=="(" {
+        CC_POS=CC_POS+1
+        var e=cc_expr()
+        cc_expect(")")
+        return e
+    }
+    if tk["t"]=="id" and not CC_KEYWORDS.contains(tk["v"]) {
+        CC_POS=CC_POS+1
+        var name=tk["v"]
+        var sym=cc_lookup(name)
+        if sym==null {
+            if CC_CPP and CC_CLASS!=null {
+                var tsym=cc_lookup("this")
+                var base={"op":"deref","e":{"op":"var","sym":tsym,"ty":tsym["ty"]},"ty":CC_CLASS}
+                for field in CC_CLASS["fields"] {if field["name"]==name {return cc_member(base,name)}}
+                if CC_CLASS["methods"]!=null and CC_CLASS["methods"][name]!=null {return cc_method(base,name)}
+            }
+            if CC_CPP and name=="true" {return cc_num(1,cc_tint(1,True))}
+            if CC_CPP and name=="false" {return cc_num(0,cc_tint(1,True))}
+            if cc_is("(") {
+                // implicit declaration: int name()
+                sym={"k":"func","name":name,"ty":{"k":"func","ret":cc_tint(CC_INT,False),"params":[],"names":[],"var":True,"proto":False,"sz":1},"label":name,"implicit":True}
+                CC_SCOPES[0][name]=sym
+            } else {cc_fail("undeclared identifier "+name)}
+        }
+        if sym["k"]=="enum" {return cc_num(sym["val"],sym["ty"])}
+        if sym["k"]=="func" {return {"op":"var","sym":sym,"ty":sym["ty"]}}
+        if sym["k"]=="var" {return {"op":"var","sym":sym,"ty":sym["ty"]}}
+        cc_fail(name+" is not a value")
+    }
+    cc_fail("expression expected")
+}
+
+func cc_member(base,name) {
+    if base["ty"]["k"]!="struct" {cc_fail("member access on a non-struct")}
+    var st=base["ty"]
+    if not st["done"] {cc_fail("incomplete struct")}
+    for f in st["fields"] {
+        if f["name"]==name {return {"op":"member","e":base,"off":f["off"],"ty":f["ty"]}}
+    }
+    cc_fail("no member named "+name)
+}
+
+func cc_addptr(p,i,sign) {
+    // pointer +/- integer
+    var elem=p["ty"]["to"]
+    var size=cc_sizeof(elem)
+    var idx=cc_cast(i,cc_tint(CC_INT,False))
+    if i["ty"]["sz"]>CC_INT {idx=cc_cast(i,cc_tint(CC_INT,False))}
+    var scaled=idx
+    if size!=1 {scaled=cc_arith("*",idx,cc_num(size,cc_tint(CC_INT,False)))}
+    return {"op":"bin","bop":sign,"l":p,"r":scaled,"ty":p["ty"]}
+}
+
+func cc_const_fold(op,a,b,ty) {
+    var xv=a["val"] var yv=b["val"] var r=null
+    if op=="+" {r=xv+yv} elif op=="-" {r=xv-yv} elif op=="*" {r=xv*yv}
+    elif op=="/" {if yv==0 {return null} r=(xv-xv%yv)/yv}
+    elif op=="%" {if yv==0 {return null} r=xv-((xv-xv%yv)/yv)*yv}
+    elif op=="&" {r=xv&yv} elif op=="|" {r=xv|yv} elif op=="^" {r=xv^yv}
+    elif op=="<<" {r=xv<<yv} elif op==">>" {r=xv>>yv}
+    elif op=="==" {r=xv==yv?1:0} elif op=="!=" {r=xv!=yv?1:0}
+    elif op=="<" {r=xv<yv?1:0} elif op==">" {r=xv>yv?1:0} elif op=="<=" {r=xv<=yv?1:0} elif op==">=" {r=xv>=yv?1:0}
+    else {return null}
+    return cc_num(cc_wrapint(r,ty),ty)
+}
+
+func cc_arith(op,l,r) {
+    l=cc_rv(l) r=cc_rv(r)
+    if not cc_isint(l["ty"]) or not cc_isint(r["ty"]) {
+        if cc_isptr(l["ty"]) or cc_isptr(r["ty"]) {cc_fail("invalid operands to binary "+op)}
+        cc_fail("invalid operands to binary "+op)
+    }
+    var ty=cc_common(l["ty"],r["ty"])
+    if op=="<<" or op==">>" {
+        ty=cc_promote(l["ty"])
+        var cnt=cc_cast(r,cc_tint(1,True))
+        if r["op"]=="num" {cnt=cc_num(r["val"]&255,cc_tint(CC_INT,False))} else {cnt=cc_cast(cc_cast(r,cc_tint(1,True)),cc_tint(CC_INT,True))}
+        var lc=cc_cast(l,ty)
+        if lc["op"]=="num" and cnt["op"]=="num" {var f=cc_const_fold(op,lc,cnt,ty) if f!=null {return f}}
+        return {"op":"bin","bop":op,"l":lc,"r":cnt,"ty":ty}
+    }
+    var lc2=cc_cast(l,ty) var rc2=cc_cast(r,ty)
+    if lc2["op"]=="num" and rc2["op"]=="num" {var f2=cc_const_fold(op,lc2,rc2,ty) if f2!=null {return f2}}
+    return {"op":"bin","bop":op,"l":lc2,"r":rc2,"ty":ty}
+}
+
+func cc_binary(op,l,r) {
+    l=cc_rv(l) r=cc_rv(r)
+    if op=="+" {
+        if cc_isptr(l["ty"]) and cc_isint(r["ty"]) {return cc_addptr(l,r,"+")}
+        if cc_isint(l["ty"]) and cc_isptr(r["ty"]) {return cc_addptr(r,l,"+")}
+        return cc_arith(op,l,r)
+    }
+    if op=="-" {
+        if cc_isptr(l["ty"]) and cc_isint(r["ty"]) {return cc_addptr(l,r,"-")}
+        if cc_isptr(l["ty"]) and cc_isptr(r["ty"]) {
+            var size=cc_sizeof(l["ty"]["to"])
+            var diff={"op":"bin","bop":"-","l":cc_cast(l,cc_tint(CC_INT,False)),"r":cc_cast(r,cc_tint(CC_INT,False)),"ty":cc_tint(CC_INT,False)}
+            if size==1 {return diff}
+            return cc_arith("/",diff,cc_num(size,cc_tint(CC_INT,False)))
+        }
+        return cc_arith(op,l,r)
+    }
+    if op=="==" or op=="!=" or op=="<" or op==">" or op=="<=" or op==">=" {
+        var ty=null
+        if cc_isptr(l["ty"]) or cc_isptr(r["ty"]) {ty=cc_tint(CC_PTR,True)}
+        else {ty=cc_common(l["ty"],r["ty"])}
+        var lc=cc_cast(l,ty) var rc=cc_cast(r,ty)
+        if lc["op"]=="num" and rc["op"]=="num" {var f=cc_const_fold(op,lc,rc,cc_tint(CC_INT,False)) if f!=null {return f}}
+        return {"op":"cmp","bop":op,"l":lc,"r":rc,"ty":cc_tint(CC_INT,False),"cty":ty}
+    }
+    return cc_arith(op,l,r)
+}
+
+func cc_truth(e) {
+    e=cc_rv(e)
+    if not cc_isscalar(e["ty"]) {cc_fail("scalar value expected")}
+    return e
+}
+
+func cc_assign(l,r,op) {
+    if not cc_islvalue(l) or l["ty"]["k"]=="arr" {cc_fail("assignment to a non-lvalue")}
+    if l["ty"]["k"]=="struct" {
+        if op!=null {cc_fail("compound assignment on a struct")}
+        if r["ty"]["k"]!="struct" {cc_fail("incompatible types in struct assignment")}
+        return {"op":"assign","l":l,"r":r,"ty":l["ty"]}
+    }
+    if op==null {
+        var rv=cc_rv(r)
+        return {"op":"assign","l":l,"r":cc_cast(rv,l["ty"]),"ty":l["ty"]}
+    }
+    // compound: compute in the common type, store converted; the code generator evaluates the address once
+    var tmp=cc_temp(CC_PTR)
+    var probe=cc_binary(op,{"op":"placeholder","ty":l["ty"],"tmp":tmp},r)
+    return {"op":"opassign","bop":op,"l":l,"r":r,"ty":l["ty"],"calc":cc_cast(probe,l["ty"]),"tmp":tmp}
+}
+
+func cc_incdec(e,delta,post) {
+    if not cc_islvalue(e) {cc_fail("++/-- needs an lvalue")}
+    var step=1
+    if cc_isptr(e["ty"]) {step=cc_sizeof(e["ty"]["to"])}
+    elif not cc_isint(e["ty"]) {cc_fail("++/-- needs an integer or pointer")}
+    return {"op":"incdec","e":e,"delta":delta*step,"post":post,"ty":e["ty"]}
+}
+
+func cc_call(fe,initial=[]) {
+    var f=cc_rv(fe)
+    var fty=null
+    if f["ty"]["k"]=="ptr" and f["ty"]["to"]["k"]=="func" {fty=f["ty"]["to"]}
+    else {cc_fail("called object is not a function")}
+    var args=initial
+    if not cc_is(")") {
+        while True {
+            args.push(cc_rv(cc_assignexpr()))
+            if not cc_accept(",") {break}
+        }
+    }
+    cc_expect(")")
+    if fty["proto"] and (len(args)<len(fty["params"]) or (len(args)>len(fty["params"]) and not fty["var"])) {cc_fail("wrong number of arguments in call")}
+    var conv=[] var i=0
+    while i<len(args) {
+        var a=args[i]
+        if a["ty"]["k"]=="struct" {cc_fail("passing a struct by value is not supported")}
+        if i<len(fty["params"]) and fty["proto"] {conv.push(cc_cast(a,fty["params"][i]))}
+        elif a["ty"]["k"]=="int" and a["ty"]["sz"]<CC_INT {conv.push(cc_cast(a,cc_tint(CC_INT,False)))}
+        else {conv.push(a)}
+        i=i+1
+    }
+    var rty=fty["ret"]
+    return {"op":"call","f":f,"args":conv,"ty":rty}
+}
+
+func cc_method(base,name) {
+    var ty=base["ty"]
+    if not CC_CPP or ty["k"]!="struct" or ty["methods"]==null or ty["methods"][name]==null {return cc_member(base,name)}
+    if not cc_islvalue(base) {cc_fail("method requires addressable receiver")}
+    var sym=cc_lookup(ty["methods"][name])
+    if sym==null {cc_fail("method not declared")}
+    if base["op"]=="var" {base["sym"]["addrTaken"]=True}
+    cc_expect("(")
+    return cc_call({"op":"var","sym":sym,"ty":sym["ty"]},[{"op":"addr","e":base,"ty":cc_tptr(ty)}])
+}
+
+func cc_postfix() {
+    var e=cc_primary()
+    while True {
+        if cc_accept("[") {
+            var idx=cc_expr() cc_expect("]")
+            var p=cc_binary("+",e,idx)
+            if p["ty"]["k"]!="ptr" {cc_fail("subscripted value is not an array or pointer")}
+            e={"op":"deref","e":p,"ty":p["ty"]["to"]}
+        } elif cc_is("(") {
+            CC_POS=CC_POS+1
+            e=cc_call(e)
+        } elif cc_accept(".") {
+            e=cc_method(e,cc_ident())
+        } elif cc_accept("->") {
+            var pr=cc_rv(e)
+            if pr["ty"]["k"]!="ptr" {cc_fail("-> applied to a non-pointer")}
+            e=cc_method({"op":"deref","e":pr,"ty":pr["ty"]["to"]},cc_ident())
+        } elif cc_accept("++") {e=cc_incdec(e,1,True)}
+        elif cc_accept("--") {e=cc_incdec(e,-1,True)}
+        else {break}
+    }
+    return e
+}
+
+func cc_unary() {
+    if cc_accept("+") {return cc_promote_e(cc_cast_expr())}
+    if cc_accept("-") {
+        var e=cc_promote_e(cc_cast_expr())
+        if e["op"]=="num" {return cc_num(cc_wrapint(-e["val"],e["ty"]),e["ty"])}
+        return {"op":"neg","e":e,"ty":e["ty"]}
+    }
+    if cc_accept("~") {
+        var e2=cc_promote_e(cc_cast_expr())
+        if e2["op"]=="num" {return cc_num(cc_wrapint(-1-e2["val"],e2["ty"]),e2["ty"])}
+        return {"op":"com","e":e2,"ty":e2["ty"]}
+    }
+    if cc_accept("!") {
+        var e3=cc_truth(cc_cast_expr())
+        if e3["op"]=="num" {return cc_num(e3["val"]==0?1:0,cc_tint(CC_INT,False))}
+        return {"op":"not","e":e3,"ty":cc_tint(CC_INT,False)}
+    }
+    if cc_accept("*") {
+        var p=cc_rv(cc_cast_expr())
+        if p["ty"]["k"]!="ptr" {cc_fail("dereference of a non-pointer")}
+        if p["ty"]["to"]["k"]=="func" {return p}
+        return {"op":"deref","e":p,"ty":p["ty"]["to"]}
+    }
+    if cc_accept("&") {
+        var e4=cc_cast_expr()
+        if e4["op"]=="decay" {return e4}
+        if e4["ty"]["k"]=="func" {return cc_decay(e4)}
+        if not cc_islvalue(e4) {cc_fail("& needs an lvalue")}
+        if e4["op"]=="var" and e4["sym"]["k"]=="var" {e4["sym"]["addrTaken"]=True}
+        return {"op":"addr","e":e4,"ty":cc_tptr(e4["ty"])}
+    }
+    if cc_accept("++") {return cc_incdec(cc_cast_expr(),1,False)}
+    if cc_accept("--") {return cc_incdec(cc_cast_expr(),-1,False)}
+    if cc_is("sizeof") {
+        CC_POS=CC_POS+1
+        var ty=null
+        if cc_is("(") {
+            var save=CC_POS
+            CC_POS=CC_POS+1
+            if cc_typestart() {ty=cc_typename() cc_expect(")")} else {CC_POS=save}
+        }
+        if ty==null {ty=cc_unary()["ty"]}
+        return cc_num(cc_sizeof(ty),cc_tint(CC_INT,True))
+    }
+    return cc_postfix()
+}
+func cc_promote_e(e) {
+    e=cc_rv(e)
+    if not cc_isint(e["ty"]) {cc_fail("integer operand expected")}
+    return cc_cast(e,cc_promote(e["ty"]))
+}
+
+func cc_cast_expr() {
+    if cc_is("(") {
+        var save=CC_POS
+        CC_POS=CC_POS+1
+        if cc_typestart() {
+            var ty=cc_typename()
+            cc_expect(")")
+            if cc_is("{") {cc_fail("compound literals are not supported")}
+            var e=cc_cast_expr()
+            if ty["k"]=="void" {return {"op":"cast","e":e,"ty":ty}}
+            return cc_cast(cc_rv(e),ty)
+        }
+        CC_POS=save
+    }
+    return cc_unary()
+}
+
+var CC_BINPREC={"*":11,"/":11,"%":11,"+":10,"-":10,"<<":9,">>":9,"<":8,">":8,"<=":8,">=":8,"==":7,"!=":7,"&":6,"^":5,"|":4,"&&":3,"||":2}
+func cc_binexpr(minp) {
+    var l=cc_cast_expr()
+    while True {
+        var tk=cc_here()
+        if tk==null or tk["t"]!="p" {break}
+        var op=tk["v"] var pr=CC_BINPREC[op]
+        if pr==null or pr<minp {break}
+        CC_POS=CC_POS+1
+        var r=cc_binexpr(pr+1)
+        if op=="&&" or op=="||" {
+            l=cc_truth(l) r=cc_truth(r)
+            if l["op"]=="num" and r["op"]=="num" {
+                l=cc_num(op=="&&"?((l["val"]!=0 and r["val"]!=0)?1:0):((l["val"]!=0 or r["val"]!=0)?1:0),cc_tint(CC_INT,False))
+            } else {l={"op":op=="&&"?"andand":"oror","l":l,"r":r,"ty":cc_tint(CC_INT,False)}}
+        } else {l=cc_binary(op,l,r)}
+    }
+    return l
+}
+
+func cc_condexpr() {
+    var c=cc_binexpr(2)
+    if cc_accept("?") {
+        var a=cc_rv(cc_expr()) cc_expect(":")
+        var b=cc_rv(cc_condexpr())
+        var ty=null
+        if cc_isptr(a["ty"]) {ty=a["ty"]} elif cc_isptr(b["ty"]) {ty=b["ty"]}
+        elif cc_isint(a["ty"]) and cc_isint(b["ty"]) {ty=cc_common(a["ty"],b["ty"])}
+        elif a["ty"]["k"]=="void" and b["ty"]["k"]=="void" {ty=a["ty"]}
+        else {cc_fail("incompatible operands to ?:")}
+        c=cc_truth(c)
+        if c["op"]=="num" {return c["val"]!=0?cc_cast(a,ty):cc_cast(b,ty)}
+        if ty["k"]=="void" {return {"op":"cond","c":c,"a":a,"b":b,"ty":ty}}
+        return {"op":"cond","c":c,"a":cc_cast(a,ty),"b":cc_cast(b,ty),"ty":ty}
+    }
+    return c
+}
+
+func cc_assignexpr() {
+    var l=cc_condexpr()
+    var tk=cc_here()
+    if tk!=null and tk["t"]=="p" {
+        var v=tk["v"]
+        if v=="=" {CC_POS=CC_POS+1 return cc_assign(l,cc_assignexpr(),null)}
+        if ["+=","-=","*=","/=","%=","&=","|=","^=","<<=",">>="].contains(v) {
+            CC_POS=CC_POS+1
+            return cc_assign(l,cc_assignexpr(),v.substring(0,len(v)-1))
+        }
+    }
+    return l
+}
+
+func cc_expr() {
+    var e=cc_assignexpr()
+    while cc_accept(",") {
+        var r=cc_assignexpr()
+        e={"op":"comma","l":e,"r":cc_rv(r),"ty":cc_rv(r)["ty"]}
+    }
+    return e
+}
+
+// Constant evaluation
+// Returns an integer, or {"sym":symbol,"off":n} for an address constant.
+func cc_eval(e) {
+    var op=e["op"]
+    if op=="num" {return e["val"]}
+    if op=="cast" {
+        var v=cc_eval(e["e"])
+        if typeof(v)=="int" and e["ty"]["k"]=="int" {return cc_wrapint(v,e["ty"])}
+        return v
+    }
+    if op=="tobool" {var v2=cc_eval(e["e"]) if typeof(v2)=="int" {return v2!=0?1:0} return 1}
+    if op=="decay" {
+        var inner=e["e"]
+        if inner["op"]=="var" {return {"sym":inner["sym"],"off":0}}
+        if inner["op"]=="member" or inner["op"]=="deref" {var a=cc_eval_addr(inner) if a!=null {return a}}
+        raise "initializer element is not constant"
+    }
+    if op=="addr" {var a2=cc_eval_addr(e["e"]) if a2!=null {return a2} raise "initializer element is not constant"}
+    if op=="bin" {
+        var l=cc_eval(e["l"]) var r=cc_eval(e["r"])
+        if typeof(l)=="int" and typeof(r)=="int" {
+            var f=cc_const_fold(e["bop"],cc_num(l,e["ty"]),cc_num(r,e["ty"]),e["ty"])
+            if f!=null {return f["val"]}
+        }
+        if typeof(l)=="map" and typeof(r)=="int" and (e["bop"]=="+" or e["bop"]=="-") {
+            return {"sym":l["sym"],"off":e["bop"]=="+"?l["off"]+r:l["off"]-r}
+        }
+        raise "initializer element is not constant"
+    }
+    if op=="cmp" {
+        var l2=cc_eval(e["l"]) var r2=cc_eval(e["r"])
+        if typeof(l2)=="int" and typeof(r2)=="int" {return cc_const_fold(e["bop"],cc_num(l2,e["cty"]),cc_num(r2,e["cty"]),cc_tint(CC_INT,False))["val"]}
+        raise "initializer element is not constant"
+    }
+    if op=="cond" {var cv=cc_eval(e["c"]) if typeof(cv)=="int" {return cv!=0?cc_eval(e["a"]):cc_eval(e["b"])}}
+    if op=="neg" {var nv=cc_eval(e["e"]) if typeof(nv)=="int" {return cc_wrapint(-nv,e["ty"])}}
+    if op=="com" {var cvv=cc_eval(e["e"]) if typeof(cvv)=="int" {return cc_wrapint(-1-cvv,e["ty"])}}
+    if op=="not" {var tv=cc_eval(e["e"]) if typeof(tv)=="int" {return tv==0?1:0}}
+    if op=="andand" or op=="oror" {
+        var al=cc_eval(e["l"]) var ar=cc_eval(e["r"])
+        if typeof(al)=="int" and typeof(ar)=="int" {return op=="andand"?((al!=0 and ar!=0)?1:0):((al!=0 or ar!=0)?1:0)}
+    }
+    raise "initializer element is not constant"
+}
+func cc_eval_addr(e) {
+    if e["op"]=="var" and e["sym"]["k"]=="var" and e["sym"]["g"]==True {return {"sym":e["sym"],"off":0}}
+    if e["op"]=="var" and e["sym"]["k"]=="func" {return {"sym":e["sym"],"off":0}}
+    if e["op"]=="member" {
+        var b=cc_eval_addr(e["e"])
+        if b!=null {return {"sym":b["sym"],"off":b["off"]+e["off"]}}
+    }
+    if e["op"]=="deref" {
+        var inner=e["e"]
+        var v=cc_eval(inner)
+        if typeof(v)=="map" {return v}
+    }
+    return null
+}
+func cc_constexpr() {
+    var e=cc_condexpr()
+    var v=cc_eval(e)
+    if typeof(v)!="int" {cc_fail("integer constant expression expected")}
+    return v
+}
+
+// Initializers
+// Builds a list of data items [offset,size,value] for a global/static object; value is an int or {"sym","off"}.
+func cc_init_data(ty,out,base) {
+    if cc_is("{") {
+        CC_POS=CC_POS+1
+        if ty["k"]=="arr" {
+            var idx=0 var esz=cc_sizeof(ty["of"])
+            while not cc_is("}") {
+                if cc_is("[") {CC_POS=CC_POS+1 idx=cc_constexpr() cc_expect("]") cc_expect("=")}
+                cc_init_data(ty["of"],out,base+idx*esz)
+                idx=idx+1
+                if not cc_accept(",") {break}
+            }
+            cc_expect("}")
+            if ty["n"]<0 {ty["n"]=idx ty["sz"]=idx*esz}
+            return null
+        }
+        if ty["k"]=="struct" {
+            var fi=0
+            while not cc_is("}") {
+                var field=null
+                if cc_is(".") {
+                    CC_POS=CC_POS+1
+                    var nm=cc_ident() cc_expect("=")
+                    var k=0
+                    while k<len(ty["fields"]) {if ty["fields"][k]["name"]==nm {fi=k} k=k+1}
+                }
+                if fi>=len(ty["fields"]) {cc_fail("excess elements in struct initializer")}
+                field=ty["fields"][fi]
+                cc_init_data(field["ty"],out,base+field["off"])
+                fi=fi+1
+                if ty["union"] {break}
+                if not cc_accept(",") {break}
+            }
+            cc_accept(",")
+            cc_expect("}")
+            return null
+        }
+        // scalar in braces
+        cc_init_data(ty,out,base)
+        cc_accept(",")
+        cc_expect("}")
+        return null
+    }
+    if ty["k"]=="arr" and ty["of"]["k"]=="int" and ty["of"]["sz"]==1 and cc_here()!=null and cc_here()["t"]=="str" {
+        var bytes=cc_string()
+        var n=len(bytes)
+        if ty["n"]<0 {ty["n"]=n+1 ty["sz"]=n+1}
+        var i=0
+        while i<ty["n"] {out.push([base+i,1,i<n?bytes[i]:0]) i=i+1}
+        return null
+    }
+    if ty["k"]=="arr" {
+        // flat initialization of a nested array without braces
+        var j=0 var esz2=cc_sizeof(ty["of"])
+        while j<(ty["n"]<0?1:ty["n"]) {
+            cc_init_data(ty["of"],out,base+j*esz2) j=j+1
+            if j<ty["n"] and cc_is(",") and not cc_isat(1,"}") {CC_POS=CC_POS+1} else {break}
+        }
+        return null
+    }
+    if ty["k"]=="struct" {
+        var e=cc_assignexpr()
+        cc_fail("struct initialization needs braces")
+    }
+    var e2=cc_rv(cc_assignexpr())
+    var conv=cc_cast(e2,ty)
+    var v=cc_eval(conv)
+    out.push([base,ty["sz"],v])
+    return null
+}
+
+// Local initializer -> list of statements (assignments).
+func cc_init_local(sym,ty,target,out) {
+    // target: lvalue expression node
+    if cc_is("{") {
+        CC_POS=CC_POS+1
+        if ty["k"]=="arr" {
+            var idx=0 var esz=cc_sizeof(ty["of"])
+            var count=0
+            while not cc_is("}") {
+                if cc_is("[") {CC_POS=CC_POS+1 idx=cc_constexpr() cc_expect("]") cc_expect("=")}
+                var elem={"op":"deref","e":cc_addptr(cc_decay(target),cc_num(idx,cc_tint(CC_INT,False)),"+"),"ty":ty["of"]}
+                cc_init_local(sym,ty["of"],elem,out)
+                idx=idx+1 if idx>count {count=idx}
+                if not cc_accept(",") {break}
+            }
+            cc_expect("}")
+            if ty["n"]<0 {ty["n"]=idx ty["sz"]=idx*esz target["ty"]=ty}
+            if idx<ty["n"] {out.push({"s":"zero","e":{"op":"member","e":{"op":"deref","e":cc_addptr(cc_decay(target),cc_num(idx,cc_tint(CC_INT,False)),"+"),"ty":ty["of"]},"off":0,"ty":ty["of"]},"size":(ty["n"]-idx)*esz})}
+            return null
+        }
+        if ty["k"]=="struct" {
+            out.push({"s":"zero","e":target,"size":cc_sizeof(ty)})
+            var fi=0
+            while not cc_is("}") {
+                if cc_is(".") {
+                    CC_POS=CC_POS+1
+                    var nm=cc_ident() cc_expect("=")
+                    var k=0
+                    while k<len(ty["fields"]) {if ty["fields"][k]["name"]==nm {fi=k} k=k+1}
+                }
+                if fi>=len(ty["fields"]) {cc_fail("excess elements in struct initializer")}
+                var f=ty["fields"][fi]
+                cc_init_local(sym,f["ty"],{"op":"member","e":target,"off":f["off"],"ty":f["ty"]},out)
+                fi=fi+1
+                if ty["union"] {break}
+                if not cc_accept(",") {break}
+            }
+            cc_accept(",")
+            cc_expect("}")
+            return null
+        }
+        cc_init_local(sym,ty,target,out)
+        cc_accept(",")
+        cc_expect("}")
+        return null
+    }
+    if ty["k"]=="arr" and ty["of"]["k"]=="int" and ty["of"]["sz"]==1 and cc_here()!=null and cc_here()["t"]=="str" {
+        var bytes=cc_string() var n=len(bytes)
+        if ty["n"]<0 {ty["n"]=n+1 ty["sz"]=n+1 target["ty"]=ty}
+        var i=0
+        while i<ty["n"] {
+            var el={"op":"deref","e":cc_addptr(cc_decay(target),cc_num(i,cc_tint(CC_INT,False)),"+"),"ty":ty["of"]}
+            out.push({"s":"expr","e":cc_assign(el,cc_num(i<n?bytes[i]:0,cc_tint(1,False)),null)})
+            i=i+1
+        }
+        return null
+    }
+    var e=cc_assignexpr()
+    if ty["k"]=="struct" {out.push({"s":"expr","e":cc_assign(target,e,null)}) return null}
+    out.push({"s":"expr","e":cc_assign(target,e,null)})
+    return null
+}
+
+// Statements
+func cc_alloc_local(sym) {
+    var sz=cc_sizeof(sym["ty"])
+    var aa=cc_align(sym["ty"])
+    CC_FRAME=(CC_FRAME+aa-1)&(-aa)
+    sym["off"]=CC_FRAME
+    CC_FRAME=CC_FRAME+sz
+    if CC_FRAME>CC_FRAMEMAX {CC_FRAMEMAX=CC_FRAME}
+}
+
+func cc_global_sym(name,ty,storage,attrs) {
+    var existing=CC_GLOBALS[name]
+    if existing!=null {
+        if existing["ty"]["k"]=="arr" and ty["k"]=="arr" and existing["ty"]["n"]<0 {existing["ty"]=ty}
+        return existing
+    }
+    var sym={"k":"var","g":True,"name":name,"ty":ty,"label":name,"extern":storage=="extern","init":False}
+    CC_GLOBALS[name]=sym CC_GORDER.push(sym)
+    return sym
+}
+
+func cc_decl_stmt(out) {
+    // a local declaration
+    var spec=cc_declspec()
+    if cc_accept(";") {return null}
+    while True {
+        var d=cc_declarator(spec["ty"])
+        if d["name"]==null {cc_fail("declaration needs a name")}
+        if spec["storage"]=="typedef" {
+            cc_define(d["name"],{"k":"typedef","ty":d["ty"]})
+        } elif d["ty"]["k"]=="func" {
+            var f=cc_lookup(d["name"])
+            if f==null or f["k"]!="func" {
+                var fsym={"k":"func","name":d["name"],"ty":d["ty"],"label":d["name"]}
+                CC_SCOPES[0][d["name"]]=fsym cc_define(d["name"],fsym)
+            }
+        } elif spec["storage"]=="extern" {
+            var g=cc_global_sym(d["name"],d["ty"],"extern",spec["attrs"])
+            cc_define(d["name"],g)
+        } elif spec["storage"]=="static" {
+            CC_STATIC_N=CC_STATIC_N+1
+            var sname=CC_CUR["name"]+"."+d["name"]+"."+str(CC_STATIC_N)
+            var ss={"k":"var","g":True,"name":sname,"ty":d["ty"],"label":sname,"extern":False,"init":False}
+            CC_GLOBALS[sname]=ss CC_GORDER.push(ss)
+            cc_define(d["name"],ss)
+            if cc_accept("=") {
+                var items=[]
+                cc_init_data(ss["ty"],items,0)
+                ss["items"]=items ss["init"]=True
+            }
+        } else {
+            var sym={"k":"var","g":False,"name":d["name"],"ty":d["ty"]}
+            if d["ty"]["k"]=="void" {cc_fail("variable of type void")}
+            if d["ty"]["k"]=="arr" and d["ty"]["n"]<0 and not cc_is("=") {cc_fail("array size missing")}
+            var hasInit=cc_is("=")
+            if hasInit and d["ty"]["k"]=="arr" and d["ty"]["n"]<0 {
+                // size comes from the initializer: parse it first into a scratch list to learn the size
+                var save=CC_POS
+                CC_POS=CC_POS+1
+                var scratch=[]
+                cc_init_data(d["ty"],scratch,0)
+                CC_POS=save
+            }
+            cc_define(d["name"],sym)
+            cc_alloc_local(sym)
+            if cc_accept("=") {
+                var target={"op":"var","sym":sym,"ty":sym["ty"]}
+                var stmts=[]
+                cc_init_local(sym,sym["ty"],target,stmts)
+                for s in stmts {out.push(s)}
+            }
+        }
+        if not cc_accept(",") {break}
+    }
+    cc_expect(";")
+    return null
+}
+
+func cc_stmt() {
+    var tk=cc_here()
+    if tk==null {cc_fail("statement expected")}
+    if tk["t"]=="p" and tk["v"]=="{" {CC_POS=CC_POS+1 return cc_block()}
+    if tk["t"]=="p" and tk["v"]==";" {CC_POS=CC_POS+1 return {"s":"empty"}}
+    if tk["t"]=="id" {
+        var v=tk["v"]
+        if v=="if" {
+            CC_POS=CC_POS+1 cc_expect("(")
+            var c=cc_truth(cc_expr()) cc_expect(")")
+            var a=cc_stmt() var b=null
+            if cc_accept("else") {b=cc_stmt()}
+            return {"s":"if","c":c,"a":a,"b":b}
+        }
+        if v=="while" {
+            CC_POS=CC_POS+1 cc_expect("(")
+            var c2=cc_truth(cc_expr()) cc_expect(")")
+            var lp={"brk":cc_uid(),"cont":cc_uid()}
+            CC_LOOPS.push(lp)
+            var body=cc_stmt()
+            CC_LOOPS.pop()
+            return {"s":"while","c":c2,"body":body,"brk":lp["brk"],"cont":lp["cont"]}
+        }
+        if v=="do" {
+            CC_POS=CC_POS+1
+            var lp2={"brk":cc_uid(),"cont":cc_uid()}
+            CC_LOOPS.push(lp2)
+            var body2=cc_stmt()
+            CC_LOOPS.pop()
+            cc_expect("while") cc_expect("(")
+            var c3=cc_truth(cc_expr()) cc_expect(")") cc_expect(";")
+            return {"s":"do","c":c3,"body":body2,"brk":lp2["brk"],"cont":lp2["cont"]}
+        }
+        if v=="for" {
+            CC_POS=CC_POS+1 cc_expect("(")
+            cc_push()
+            var saveFrame=CC_FRAME
+            var init=[]
+            if cc_typestart() {cc_decl_stmt(init)}
+            elif cc_accept(";") {}
+            else {init.push({"s":"expr","e":cc_expr()}) cc_expect(";")}
+            var cond=null var step=null
+            if not cc_is(";") {cond=cc_truth(cc_expr())}
+            cc_expect(";")
+            if not cc_is(")") {step=cc_expr()}
+            cc_expect(")")
+            var lp3={"brk":cc_uid(),"cont":cc_uid()}
+            CC_LOOPS.push(lp3)
+            var body3=cc_stmt()
+            CC_LOOPS.pop()
+            cc_pop()
+            CC_FRAME=saveFrame
+            return {"s":"for","init":init,"c":cond,"step":step,"body":body3,"brk":lp3["brk"],"cont":lp3["cont"]}
+        }
+        if v=="return" {
+            CC_POS=CC_POS+1
+            var e=null
+            if not cc_is(";") {
+                e=cc_rv(cc_expr())
+                var rty=CC_CUR["ty"]["ret"]
+                if rty["k"]=="void" {e={"op":"cast","e":e,"ty":rty}} else {e=cc_cast(e,rty)}
+            }
+            cc_expect(";")
+            return {"s":"return","e":e}
+        }
+        if v=="break" {
+            CC_POS=CC_POS+1 cc_expect(";")
+            if len(CC_LOOPS)==0 and len(CC_SWITCH)==0 {cc_fail("break outside a loop or switch")}
+            var target=null
+            if len(CC_SWITCH)>0 and (len(CC_LOOPS)==0 or CC_SWITCH[len(CC_SWITCH)-1]["depth"]>=len(CC_LOOPS)) {target=CC_SWITCH[len(CC_SWITCH)-1]["brk"]}
+            else {target=CC_LOOPS[len(CC_LOOPS)-1]["brk"]}
+            return {"s":"jump","label":target}
+        }
+        if v=="continue" {
+            CC_POS=CC_POS+1 cc_expect(";")
+            if len(CC_LOOPS)==0 {cc_fail("continue outside a loop")}
+            return {"s":"jump","label":CC_LOOPS[len(CC_LOOPS)-1]["cont"]}
+        }
+        if v=="switch" {
+            CC_POS=CC_POS+1 cc_expect("(")
+            var sv=cc_promote_e(cc_expr()) cc_expect(")")
+            var sw={"brk":cc_uid(),"cases":[],"default":null,"depth":len(CC_LOOPS)}
+            CC_SWITCH.push(sw)
+            var body4=cc_stmt()
+            CC_SWITCH.pop()
+            return {"s":"switch","e":sv,"cases":sw["cases"],"default":sw["default"],"brk":sw["brk"],"body":body4}
+        }
+        if v=="case" {
+            CC_POS=CC_POS+1
+            var cv=cc_constexpr()
+            cc_expect(":")
+            if len(CC_SWITCH)==0 {cc_fail("case outside a switch")}
+            var lab=cc_uid()
+            CC_SWITCH[len(CC_SWITCH)-1]["cases"].push([cv,lab])
+            return {"s":"label","id":lab,"then":cc_stmt()}
+        }
+        if v=="default" {
+            CC_POS=CC_POS+1 cc_expect(":")
+            if len(CC_SWITCH)==0 {cc_fail("default outside a switch")}
+            var dl=cc_uid()
+            CC_SWITCH[len(CC_SWITCH)-1]["default"]=dl
+            return {"s":"label","id":dl,"then":cc_stmt()}
+        }
+        if v=="goto" {
+            CC_POS=CC_POS+1
+            var gname=cc_ident() cc_expect(";")
+            return {"s":"jump","label":cc_goto_label(gname)}
+        }
+        if v=="__asm__" or v=="asm" or v=="__asm" {
+            CC_POS=CC_POS+1
+            while cc_is("volatile") or cc_is("__volatile__") {CC_POS=CC_POS+1}
+            cc_expect("(")
+            var text=cc_string()
+            var depth=1
+            while depth>0 {
+                var t2=cc_here()
+                if t2==null {cc_fail("unterminated asm")}
+                if t2["t"]=="p" and t2["v"]=="(" {depth=depth+1}
+                if t2["t"]=="p" and t2["v"]==")" {depth=depth-1}
+                CC_POS=CC_POS+1
+            }
+            cc_expect(";")
+            return {"s":"asm","text":text}
+        }
+        // label?
+        if not CC_KEYWORDS.contains(v) and cc_isat(1,":") and not cc_typestart() {
+            CC_POS=CC_POS+2
+            return {"s":"label","id":cc_goto_label(v),"then":cc_stmt()}
+        }
+    }
+    if cc_typestart() and not (tk["t"]=="id" and cc_lookup(tk["v"])!=null and cc_lookup(tk["v"])["k"]!="typedef") {
+        var items=[]
+        cc_decl_stmt(items)
+        return {"s":"block","items":items}
+    }
+    var ex=cc_expr()
+    cc_expect(";")
+    return {"s":"expr","e":ex}
+}
+
+func cc_goto_label(name) {
+    var id=CC_LABELS[name]
+    if id==null {id=cc_uid() CC_LABELS[name]=id}
+    return id
+}
+
+func cc_block() {
+    cc_push()
+    var saveFrame=CC_FRAME
+    var items=[]
+    while not cc_is("}") {
+        if cc_here()==null {cc_fail("missing }")}
+        if cc_typestart() and not (cc_here()["t"]=="id" and cc_isat(1,":")) {cc_decl_stmt(items)}
+        else {items.push(cc_stmt())}
+    }
+    cc_expect("}")
+    cc_pop()
+    CC_FRAME=saveFrame
+    return {"s":"block","items":items}
+}
+
+// Top level
+func cc_function_def(spec,d) {
+    var name=d["name"] var fty=d["ty"]
+    var sym=cc_lookup(name)
+    if sym==null or sym["k"]!="func" {
+        sym={"k":"func","name":name,"ty":fty,"label":name}
+        CC_SCOPES[0][name]=sym
+    } else {sym["ty"]=fty sym["implicit"]=False}
+    if CC_FUNCS[name]!=null {cc_fail("redefinition of "+name)}
+    if fty["var"] {cc_fail("variadic function definitions are not supported")}
+    var fdef={"name":name,"ty":fty,"sym":sym,"attrs":spec["attrs"],"static":spec["storage"]=="static"}
+    CC_CUR=fdef CC_FRAME=0 CC_FRAMEMAX=0 CC_LABELS={}
+    cc_push()
+    // parameters: first parameter pushed first, so it sits highest
+    var total=0 var i=0
+    var sizes=[]
+    while i<len(fty["params"]) {
+        var pty=fty["params"][i]
+        var sz=pty["sz"]>CC_INT?pty["sz"]:CC_INT
+        sizes.push(sz) total=total+sz i=i+1
+    }
+    var after=0 i=len(sizes)-1
+    var offs=[]
+    while i>=0 {offs.push(after) after=after+sizes[i] i=i-1}
+    // offs is in reverse order
+    var params=[]
+    i=0
+    while i<len(fty["params"]) {
+        var pname=fty["names"][i]
+        var psym={"k":"var","g":False,"param":True,"name":pname==null?"":pname,"ty":fty["params"][i],"aoff":offs[len(sizes)-1-i],"asz":sizes[i]}
+        if pname!=null {cc_define(pname,psym)}
+        params.push(psym) i=i+1
+    }
+    fdef["params"]=params fdef["argbytes"]=total
+    cc_expect("{")
+    fdef["body"]=cc_block()
+    cc_pop()
+    fdef["frame"]=CC_FRAMEMAX
+    fdef["labels"]=CC_LABELS
+    CC_FUNCS[name]=fdef CC_ORDER.push(name)
+    CC_CUR=null
+}
+
+func cc_toplevel() {
+    var spec=cc_declspec()
+    if cc_accept(";") {return null}
+    var first=True
+    while True {
+        var d=cc_declarator(spec["ty"])
+        if d["name"]==null {cc_fail("declaration needs a name")}
+        if spec["storage"]=="typedef" {
+            cc_define(d["name"],{"k":"typedef","ty":d["ty"]})
+        } elif d["ty"]["k"]=="func" {
+            if first and cc_is("{") {cc_function_def(spec,d) return null}
+            var old=cc_lookup(d["name"])
+            if old==null or old["k"]!="func" {
+                var fsym={"k":"func","name":d["name"],"ty":d["ty"],"label":d["name"]}
+                CC_SCOPES[0][d["name"]]=fsym
+            } elif old["implicit"]==True or (not old["ty"]["proto"] and d["ty"]["proto"]) {old["ty"]=d["ty"] old["implicit"]=False}
+        } else {
+            if d["ty"]["k"]=="void" {cc_fail("variable of type void")}
+            var sym=cc_global_sym(d["name"],d["ty"],spec["storage"],spec["attrs"])
+            sym["static"]=spec["storage"]=="static"
+            cc_define(d["name"],sym)
+            if cc_accept("=") {
+                if sym["init"] {cc_fail("redefinition of "+d["name"])}
+                var items=[]
+                cc_init_data(sym["ty"],items,0)
+                sym["items"]=items sym["init"]=True sym["extern"]=False
+                d["ty"]=sym["ty"]
+            }
+            if spec["attrs"].contains("progmem") or spec["attrs"].contains("__progmem__") {sym["progmem"]=True}
+        }
+        first=False
+        if not cc_accept(",") {break}
+    }
+    cc_expect(";")
+    return null
+}
+
+func cc_parse(tokens) {
+    CC_TOK=tokens CC_POS=0
+    while CC_POS<len(CC_TOK) {
+        if cc_accept(";") {continue}
+        cc_toplevel()
+    }
+}

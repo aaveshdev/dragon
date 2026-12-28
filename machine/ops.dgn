@@ -1,0 +1,128 @@
+// Fixed operations shared by both instruction selectors.
+var MACHINE_OPS={
+    "testOdd":["a801",[0xf240013f]],
+    "testBits":["a807",[0xf240093f]],
+    "testDouble":["48833803",[0xf940012a,0xf1000d5f]],
+    "arg5":["4989c1",[0xaa0903e5]],
+    "counterCmp":["4d39c8",[0xeb05009f]],
+    "counterNext":["4983c0024d39c8",[0x91000884,0xeb05009f]],
+    "from4":["4c89c0",[0xaa0403e9]],
+    "arg0":["4889c7",[0xaa0903e0]],
+    "arg1":["4889c6",[0xaa0903e1]],
+    "arg2":["4889c2",[0xaa0903e2]],
+    "arg3":["4889c1",[0xaa0903e3]],
+    "arg4":["4989c0",[0xaa0903e4]],
+    "clear0":["31ff",[0xaa1f03e0]],
+    "clear1":["31f6",[0xaa1f03e1]],
+    "clear2":["31d2",[0xaa1f03e2]],
+    "clear":["31c0",[0xaa1f03e9]],
+    "frame0":["4889ef",[0xaa1d03e0]],
+    "frame":["4889e8",[0xaa1d03e9]],
+    "from0":["4889f8",[0xaa0003e9]],
+    "test":["4885c0",[0xf100013f]],
+    "test32":["85c0",[0x7100013f]],
+    "eqzero":["0f94c00fb6c0",[0x9a9f17e9]],
+    "booltag":["488d048502000000",[0xd37ef529, 0x91000929]],
+    "neg":["48f7d8",[0xcb0903e9]],
+    "load":["488b00",[0xf9400129]],
+    "store":["488901",[0xf9000069]],
+    "octet":["0fb600",[0x39400129]],
+    "poke":["8801",[0x39000069]],
+    "u32":["8b00",[0xb9400129]],
+    "signed32":["486300",[0xb9800129]],
+    "store32":["8901",[0xb9000069]],
+    "zeroExtend":["89c0",[0x2a0903e9]],
+    "indirect":["ffd0",[0xd63f0120, 0xaa0003e9]],
+    "i2d":["f2480f2ac066480f7ec0",[0x9e620120, 0x9e660009]],
+    "d2i":["66480f6ec0f2480f2cc0",[0x9e670120, 0x9e780009, 0x1e602000, 0x54000047, 0xd2f00009, 0xb100053f, 0x54000047, 0xd2f00009]],
+    "double0":["66480f6ec0",[0x9e670120]],
+    "double1":["66480f6ec8",[0x9e670121]],
+    "bits":["66480f7ec0",[0x9e660009]],
+    "dadd":["f20f58c1",[0x1e612800]],
+    "dsub":["f20f5cc1",[0x1e613800]],
+    "dmul":["f20f59c1",[0x1e610800]],
+    "ddiv":["f20f5ec1",[0x1e611800]],
+    "dlt":["660f2ec80f97c00fb6c0",[0x1e602020, 0x9a9fd7e9]],
+    "deq":["660f2ec10f94c00f9bc120c80fb6c0",[0x1e612000, 0x9a9f17e9]],
+    "dzero":["660fefc0",[0x9e6703e0]],
+    "bool8":["0fb6c0",[0x92401d29]],
+    "cindirect":["ffd0",[0xd63f0120, 0xaa0003e9]],
+    "return":["c9c3",[0xaa0903e0, 0x910003bf, 0xa8c17bfd, 0xd65f03c0]],
+    "nullleaf":["31c0c3",[0xaa1f03e0, 0xd65f03c0]],
+    "leaf":["c3",[0xd65f03c0]],
+    "trap":["0f0b",[0xd4200000]],
+    "start":["31ed488b3c24488d7424084883e4f0",[0xaa1f03fd, 0xf94003e0, 0x910023e1]],
+    "stack2":["4889e2",[0x910003e2]],
+    "startDarwin":["31ed4883e4f0",[0xaa1f03fd]],
+    "empty":["31ff31f631d2",[0xaa1f03e0, 0xaa1f03e1, 0xaa1f03e2]],
+    "decimalArg":["66480f6ec0b801000000",[0x9e670120]]
+}
+func mi(op) {
+    var pair=MACHINE_OPS[op]
+    if RV {rvop(op) return null}
+    if A32 {a32op(op) return null}
+    if ARM {for word in pair[1] {x32(word)}} else {x(pair[0])}
+}
+func xmachine() {
+    if RV {xp(16,243*65536+3)} elif A32 {xp(16,40*65536+3)} elif ARM {xp(16,183*65536+3)} else {xp(16,4063235)}
+}
+func miarg(reg,value) {
+    if ARM {aim(reg,value)}
+    else {
+        if reg>=4 {X_B.push(65)}
+        X_B.push(184+(M_ARGS[reg] & 7)) x32(value)
+    }
+}
+func dbits(index) {
+    if A32 {a32dbits(index)}
+    elif RV {x32(rv_f(0x71,0,5,10+index,0))}
+    elif ARM {x32(0x9e660009+index*32)}
+    else {x("66480f7e") X_B.push(192+8*index)}
+}
+func selectTarget(name) {
+    WASM=False METAL=False DXE=False ARM=False RV=False A32=False WIN=False ANDROID=False APPLE=False PAGE=4096 DARWIN_OS=2 DARWIN_MIN=0x100000
+    if name=="bare-dxe" {TARGET=name BARE=True DXE=True PLATFORM="bare" S_STRICT=True return null}
+    if name=="wasm" or name=="wasm32" or name=="wasm32-web" or name=="wasm32-wasi" {
+        // The page and Node understand the first form of exceptions, separate hosts the final one.
+        TARGET="wasm32-web" WASM=True METAL=True PLATFORM="wasm" WA_WEB=name!="wasm32-wasi"
+        if not WA_WEB {TARGET="wasm32-wasi"}
+        return null
+    }
+    if ["bare-aarch64","bare-x86_64","bare-x86_64-uefi","bare-aarch64-uefi","bare-riscv64"].contains(name) {
+        TARGET=name BARE=True PLATFORM="bare" S_STRICT=True
+        ARM=name.starts_with("bare-aarch64") or name=="bare-riscv64" RV=name=="bare-riscv64" EFI=name.ends_with("-uefi")
+        return null
+    }
+    if name=="android" {name="android-arm64"}
+    if name=="ios" {name="ios-arm64"}
+    if name==null {name=hostTarget()}
+    elif name=="linux" {
+        name="linux-x64"
+        if os.arch()=="aarch64" {name="linux-arm64"}
+        if os.arch()=="arm" {name="linux-arm32"}
+    }
+    if name=="linux-x64" {return null}
+    TARGET=name
+    if name=="linux-arm32" or name=="android-arm32" {
+        ARM=True A32=True S_DISABLE=True PAGE=4096 PLATFORM="linux"
+        if name=="android-arm32" {ANDROID=True PLATFORM="android"}
+        return null
+    }
+    ARM=name.ends_with("-arm64")
+    if ARM {PAGE=16384}
+    if name=="windows-arm64" {WIN=True PLATFORM="windows" PAGE=4096 return null}
+    if name=="windows-x64" or name=="windows" {WIN=True PLATFORM="windows" return null}
+    if ["ios-arm64","ios-arm64-sim","ios-x86_64-sim","maccatalyst-arm64","maccatalyst-x64","macos-arm64","macos-x64"].contains(name) {
+        APPLE=True ARM=name.contains("arm64") PLATFORM="ios"
+        if name.ends_with("-sim") {DARWIN_OS=7}
+        // Mac Catalyst: iOS code built to run on macOS. The minimum is an iOS version.
+        if name.starts_with("maccatalyst") {DARWIN_OS=6}
+        if name.starts_with("macos") {DARWIN_OS=1 PLATFORM="macos" DARWIN_MIN=0x0b0000}
+        return null
+    }
+    if name=="linux-arm64" {return null}
+    if name=="android-arm64" or name=="android-x64" {
+        ANDROID=True PAGE=16384 PLATFORM="android" return null
+    }
+    raise "machine target "+name+" is unavailable"
+}

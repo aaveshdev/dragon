@@ -1,0 +1,47 @@
+import "os"
+import "package:dragon_server" as *
+
+// Set DRAGON_SECRET to a long random text in production; without it, tokens stop working after a restart.
+var SECRET = os.getenv("DRAGON_SECRET")
+if SECRET == null or SECRET == "" { SECRET = random_token(48) }
+
+var users = {}
+var logins = RateLimit(5, 60)
+
+func register(req) {
+    var data = req["json"]
+    if typeof(data) != "map" { return error_reply(400, "send JSON with name and password") }
+    var name = data["name"]
+    var password = data["password"]
+    if typeof(name) != "string" or typeof(password) != "string" or len(name) < 1 or len(password) < 8 {
+        return error_reply(422, "name is required and the password needs 8 characters")
+    }
+    if users[name] != null { return error_reply(409, "that name is taken") }
+    users[name] = hash_password(password)
+    return json_reply({"name": name}, 201)
+}
+
+func login(req) {
+    if not logins.allow(req["ip"]) { return error_reply(429, "too many attempts, wait a minute") }
+    var data = req["json"]
+    if typeof(data) != "map" or typeof(data["name"]) != "string" or typeof(data["password"]) != "string" {
+        return error_reply(400, "send JSON with name and password")
+    }
+    var stored = users[data["name"]]
+    if stored == null or not verify_password(data["password"], stored) { return error_reply(401, "wrong name or password") }
+    return json_reply({"token": jwt_sign({"sub": data["name"]}, SECRET, 3600)})
+}
+
+func me(req) {
+    var claims = jwt_verify(bearer(req), SECRET)
+    if claims == null { return error_reply(401, "sign in first") }
+    return json_reply({"name": claims["sub"]})
+}
+
+var app = Server()
+app.get("/", func(req) { return "Dragon server is running" })
+app.get("/hello/:name", func(req) { return json_reply({"hello": req["params"]["name"], "lang": req["query"]["lang"]}) })
+app.post("/register", register)
+app.post("/login", login)
+app.get("/me", me)
+app.listen(8080)

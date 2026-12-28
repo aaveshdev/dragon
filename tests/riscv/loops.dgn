@@ -1,0 +1,40 @@
+var total = 0
+for (var i = 0; i < 100; i++) {
+    if i % 3 == 0 { continue }
+    if i > 90 { break }
+    total = total + i
+}
+showln(total)
+var n = 0
+var acc = 0
+while n < 50 {
+    n = n + 1
+    var m = 0
+    while m < n {
+        m = m + 1
+        if m == 7 { continue }
+        acc = acc + m * n
+        if acc > 100000 { break }
+    }
+}
+showln(n, acc)
+func tri(k) {
+    var s = 0
+    var d = 1
+    while d <= k {
+        s = s + d
+        d = d + 1
+    }
+    return s
+}
+func sumsq(k) {
+    var s = 0
+    for (var d = 1; d <= k; d++) {
+        if d % 5 == 0 { continue }
+        s = s + tri(d) % 1000
+    }
+    return s
+}
+var c = 0
+for (var j = 0; j < 400; j++) { c = c + sumsq(j % 40) }
+showln("sum", c, tri(1000), sumsq(100))

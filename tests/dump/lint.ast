@@ -1,0 +1,1 @@
+(Block@1 (Func@1 f [a] 1 0 (Block@1 (Return@1 (Var@1 b)))) (ExprS@2 (Assign@2 (Var@2 q) (Call@2 (Var@2 unknown) (Int@2 1)))) (ExprS@3 (Call@3 (Var@3 showln) (Var@3 q))))

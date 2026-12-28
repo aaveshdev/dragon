@@ -1,0 +1,3 @@
+const NAME = "util"
+const HALF = 0.5
+func twice(x) { return x * 2 }

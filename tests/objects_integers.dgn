@@ -1,0 +1,103 @@
+// Fields, methods and whole-number arithmetic, including the unusual cases that must leave the short paths.
+var checks = 0
+var failures = 0
+func same(name, a, b) {
+    checks = checks + 1
+    if typeof(a) != typeof(b) or a != b {
+        failures = failures + 1
+        showln("WRONG", name, a, b)
+    }
+}
+
+class Animal {
+    func init(name, legs = 4) {
+        this.name = name
+        this.legs = legs
+        this.none = null
+    }
+    func describe() { return this.name + " " + str(this.legs) }
+    func add_legs(n = 1, times = 1) {
+        this.legs = this.legs + n * times
+        return this.legs
+    }
+    func five(a, b, c, d, e) { return a + b * 10 + c * 100 + d * 1000 + e * 10000 }
+    func last(options) { return options }
+    func count_down(n) {
+        if n == 0 { return 0 }
+        return 1 + this.count_down(n - 1)
+    }
+    func fail_on(n) {
+        if n > 2 { raise "too many" }
+        return n
+    }
+}
+class Bird extends Animal {
+    func init(name) {
+        super.init(name, 2)
+        this.wings = 2
+    }
+    func describe() { return "bird " + super.describe() }
+}
+var dog = Animal("dog")
+var owl = Bird("owl")
+same("method", dog.describe(), "dog 4")
+same("override and super", owl.describe(), "bird owl 2")
+same("inherited", owl.add_legs(3), 5)
+same("default argument", dog.add_legs(), 5)
+same("named argument", dog.add_legs(times: 3, n: 2), 11)
+same("one named", dog.add_legs(2, times: 2), 15)
+same("five arguments", dog.five(1, 2, 3, 4, 5), 54321)
+same("map as last argument", dog.last({"a": 1})["a"], 1)
+same("null as last argument", dog.last(null), null)
+same("recursion", owl.count_down(500), 500)
+same("missing field", dog.missing == null, True)
+same("null field", dog.none == null, True)
+
+// Names that share a bucket or a beginning.
+var wide = {}
+var i = 0
+while i < 60 {
+    wide["field" + str(i)] = i
+    i = i + 1
+}
+same("dynamic key read as a field", wide.field7, 7)
+wide.field7 = 70
+same("field written, key read", wide["fie" + "ld7"], 70)
+same("neighbours kept", wide.field17 + wide.field8 + wide.field59, 84)
+wide.fresh = 5
+same("new field", wide["fresh"], 5)
+
+// A function kept in a field, and a method taken as a value.
+dog.action = func(x) { return x * 2 }
+same("function in a field", dog.action(21), 42)
+var taken = owl.describe
+same("method as a value", taken(), "bird owl 5")
+
+var caught = ""
+try { dog.fail_on(3) } catch (e) { caught = str(e) }
+same("raise inside a method", caught, "too many")
+try { dog.nothing_here(1) } catch (e) { caught = "not a function" }
+same("unknown method", caught, "not a function")
+
+// Whole numbers.
+func half(n) { return n / 2 }
+same("exact division", half(10), 5)
+same("inexact division", half(7), 3.5)
+same("negative division", half(-7), -3.5)
+same("negative exact", half(-8), -4)
+same("remainder", 17 % 5, 2)
+var minus = -17
+same("negative remainder", minus % 5, -2)
+var big = 4000000000000
+same("large division", big / 1000000, 4000000)
+same("large remainder", (big + 7) % 1000000, 7)
+same("large product", big * 1000, 4000000000000000)
+same("minus one", big / -1, -4000000000000)
+same("floor", floor_int(half(7)), 3)
+same("floor negative", floor_int(half(-7)), -4)
+same("floor whole", floor_int(12), 12)
+same("floor text number", floor_int(2.999), 2)
+var zero = 0
+try { half(1 / zero) caught = "no error" } catch (e) { caught = "error" }
+showln("dividing by zero:", caught)
+showln("checks", checks, "failures", failures)

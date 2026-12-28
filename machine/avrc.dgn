@@ -1,0 +1,1384 @@
+// C compiler back end for the AVR ATmega328P (Arduino Uno / Nano): typed C AST (frontend/cparse.dgn) -> AVR machine
+// code -> Intel HEX. No host compiler, assembler or linker is used.
+// Conventions (own, not avr-gcc's): int 16 bit, long 32 bit, pointer 16 bit. Accumulator: r23:r22 (16 bit) or r25:r22
+// (32 bit). Second operand: r19:r18 / r21:r18. Frame pointer Y (r29:r28). Arguments are pushed left to right (2 or 4
+// bytes each, little endian) and popped by the caller; results come back in the accumulator.
+// Scratch: r0,r1 (mul), r2..r9 (helpers), r14,r15, r16,r17, X, Z.
+var AC_W=[]
+var AC_LBL={}
+var AC_FIX=[]
+var AC_VALS={}
+var AC_N=0
+var AC_DONE={}
+var AC_WORK=[]
+var AC_HELP={}
+var AC_FN=null
+var AC_ISR=False
+var AC_FS=0
+var AC_RET=null
+var AC_USED=[]
+var AC_SRAM=256
+var AC_RAMEND=2303
+var AC_FLASH_MAX=32256
+var AC_NVEC=26
+var AC_DELAY=0
+
+func ac_op(v) {AC_W.push(v&65535)}
+func ac_newl() {AC_N=AC_N+1 return "L"+str(AC_N)}
+func ac_bind(l) {AC_LBL[l]=len(AC_W)}
+func ac_fix(fkind,ref) {AC_FIX.push([fkind,len(AC_W)-1,ref])}
+func ac_ldi(d,k) {if d<16 or d>31 {raise "internal: ldi on r"+str(d)} ac_op(0xE000|((k&0xF0)<<4)|((d-16)<<4)|(k&15))}
+func ac_rr(base,d,r) {ac_op(base|((r&16)<<5)|(d<<4)|(r&15))}
+func ac_mov(d,r) {ac_rr(0x2C00,d,r)}
+func ac_movw(d,r) {ac_op(0x0100|((d>>1)<<4)|(r>>1))}
+func ac_add(d,r) {ac_rr(0x0C00,d,r)}
+func ac_adc(d,r) {ac_rr(0x1C00,d,r)}
+func ac_sub(d,r) {ac_rr(0x1800,d,r)}
+func ac_sbc(d,r) {ac_rr(0x0800,d,r)}
+func ac_and(d,r) {ac_rr(0x2000,d,r)}
+func ac_or(d,r) {ac_rr(0x2800,d,r)}
+func ac_eor(d,r) {ac_rr(0x2400,d,r)}
+func ac_cp(d,r) {ac_rr(0x1400,d,r)}
+func ac_cpc(d,r) {ac_rr(0x0400,d,r)}
+func ac_mul(d,r) {ac_rr(0x9C00,d,r)}
+func ac_clr(d) {ac_eor(d,d)}
+func ac_one(subop,d) {ac_op(0x9400|(d<<4)|subop)}
+func ac_com(d) {ac_one(0,d)}
+func ac_neg(d) {ac_one(1,d)}
+func ac_inc(d) {ac_one(3,d)}
+func ac_dec(d) {ac_one(10,d)}
+func ac_lsr(d) {ac_one(6,d)}
+func ac_ror(d) {ac_one(7,d)}
+func ac_asr(d) {ac_one(5,d)}
+func ac_lsl(d) {ac_add(d,d)}
+func ac_rol(d) {ac_adc(d,d)}
+func ac_imm(base,d,k) {if d<16 or d>31 {raise "internal: immediate op on r"+str(d)} ac_op(base|((k&0xF0)<<4)|((d-16)<<4)|(k&15))}
+func ac_subi(d,k) {ac_imm(0x5000,d,k&255)}
+func ac_sbci(d,k) {ac_imm(0x4000,d,k&255)}
+func ac_cpi(d,k) {ac_imm(0x3000,d,k&255)}
+func ac_ori(d,k) {ac_imm(0x6000,d,k&255)}
+func ac_andi(d,k) {ac_imm(0x7000,d,k&255)}
+func ac_push(r) {ac_op(0x920F|(r<<4))}
+func ac_pop(d) {ac_op(0x900F|(d<<4))}
+func ac_in(d,a) {ac_op(0xB000|((a&0x30)<<5)|(d<<4)|(a&15))}
+func ac_out(a,r) {ac_op(0xB800|((a&0x30)<<5)|(r<<4)|(a&15))}
+func ac_ldd(d,yz,q) {ac_op(0x8000|(yz==28?8:0)|((q&32)<<8)|((q&24)<<7)|(q&7)|(d<<4))}
+func ac_std(r,yz,q) {ac_op(0x8200|(yz==28?8:0)|((q&32)<<8)|((q&24)<<7)|(q&7)|(r<<4))}
+func ac_lds(d,ref) {ac_op(0x9000|(d<<4)) ac_op(0) ac_fix("w",ref)}
+func ac_sts(ref,r) {ac_op(0x9200|(r<<4)) ac_op(0) ac_fix("w",ref)}
+func ac_ldz_plus(d) {ac_op(0x9001|(d<<4))}
+func ac_stz_plus(r) {ac_op(0x9201|(r<<4))}
+func ac_stx_plus(r) {ac_op(0x920D|(r<<4))}
+func ac_ldx_plus(d) {ac_op(0x900D|(d<<4))}
+func ac_lpm_plus(d) {ac_op(0x9005|(d<<4))}
+func ac_adiw(d,k) {ac_op(0x9600|((k&0x30)<<2)|(((d-24)>>1)<<4)|(k&15))}
+func ac_sbiw(d,k) {ac_op(0x9700|((k&0x30)<<2)|(((d-24)>>1)<<4)|(k&15))}
+func ac_sbrc(r,b) {ac_op(0xFC00|(r<<4)|b)}
+func ac_sbrs(r,b) {ac_op(0xFE00|(r<<4)|b)}
+func ac_ldi_lo(d,ref) {ac_op(0xE000|((d-16)<<4)) ac_fix("lo",ref)}
+func ac_ldi_hi(d,ref) {ac_op(0xE000|((d-16)<<4)) ac_fix("hi",ref)}
+func ac_jmp(l) {ac_op(0x940C) ac_op(0) ac_fix("w",{"lbl":l})}
+func ac_call(l) {ac_op(0x940E) ac_op(0) ac_fix("w",{"lbl":l})}
+func ac_rjmp(l) {ac_op(0xC000) ac_fix("rj",{"lbl":l})}
+func ac_br(on,bit,l) {ac_op((on?0xF000:0xF400)|bit) ac_fix("br",{"lbl":l})}
+// conditional jump to a possibly far label: inverse branch over a JMP
+func ac_bj(on,bit,l) {var skip=ac_newl() ac_br(not on,bit,skip) ac_jmp(l) ac_bind(skip)}
+
+func ac_value(ref) {
+    if typeof(ref)=="int" {return ref}
+    if ref["sym"]!=null {
+        var s=ref["sym"]
+        if s["k"]=="func" {
+            var l="f:"+s["name"]
+            if AC_LBL[l]==null {raise "undefined reference to `"+s["name"]+"'"}
+            return AC_LBL[l]+ref["off"]
+        }
+        if s["addr"]==null {raise "internal: no address for "+s["name"]}
+        return s["addr"]+ref["off"]
+    }
+    if ref["lbl"]!=null {
+        var v=AC_LBL[ref["lbl"]]
+        if v==null {raise "internal: unbound label "+str(ref["lbl"])}
+        return v+(ref["off"]==null?0:ref["off"])
+    }
+    if ref["val"]!=null {return AC_VALS[ref["val"]]}
+    raise "internal: bad fixup"
+}
+
+func ac_resolve() {
+    for f in AC_FIX {
+        var fkind=f[0] var at=f[1] var v=ac_value(f[2])
+        if fkind=="w" {AC_W[at]=v&65535}
+        elif fkind=="lo" {var w1=AC_W[at] AC_W[at]=(w1&0xF0F0)|((v&0xF0)<<4)|(v&15)}
+        elif fkind=="hi" {var w2=AC_W[at] var h=(v>>8)&255 AC_W[at]=(w2&0xF0F0)|((h&0xF0)<<4)|(h&15)}
+        elif fkind=="rj" {
+            var d=v-(at+1)
+            if d<-2048 or d>2047 {raise "relative jump out of range"}
+            AC_W[at]=(AC_W[at]&0xF000)|(d&0xFFF)
+        } elif fkind=="br" {
+            var d2=v-(at+1)
+            if d2<-64 or d2>63 {raise "conditional branch out of range"}
+            AC_W[at]=(AC_W[at]&0xFC07)|((d2&127)<<3)
+        }
+    }
+}
+
+// Accumulator helpers
+func ac_wd(ty) {
+    if ty["k"]=="int" and ty["sz"]==4 {return 4}
+    if ty["k"]=="int" and ty["sz"]>4 {raise "64-bit integers are not supported by the AVR back end"}
+    return 2
+}
+func ac_pushacc(w) {
+    if w==4 {ac_push(25) ac_push(24)}
+    ac_push(23) ac_push(22)
+}
+func ac_popacc(w) {
+    ac_pop(22) ac_pop(23)
+    if w==4 {ac_pop(24) ac_pop(25)}
+}
+func ac_const(val,w) {
+    var i=0
+    while i<w {
+        var b=(val>>(8*i))&255
+        if b==0 {ac_clr(22+i)} else {ac_ldi(22+i,b)}
+        i=i+1
+    }
+}
+func ac_constb(val,w) {
+    var i=0
+    while i<w {
+        var b=(val>>(8*i))&255
+        if b==0 {ac_clr(18+i)} else {ac_ldi(18+i,b)}
+        i=i+1
+    }
+}
+func ac_acc_to_b(w) {ac_movw(18,22) if w==4 {ac_movw(20,24)}}
+func ac_ext1(uns) {
+    // sign/zero extend r22 into r23
+    ac_clr(23)
+    if not uns {ac_sbrc(22,7) ac_com(23)}
+}
+func ac_ext_hi(from,uns) {
+    // extend a 16-bit accumulator to 32 bits
+    if uns {ac_clr(24) ac_clr(25)}
+    else {ac_clr(24) ac_sbrc(23,7) ac_com(24) ac_mov(25,24)}
+}
+
+func ac_need(helper) {AC_HELP[helper]=True}
+
+// Addresses
+func ac_use(sym) {
+    if sym["k"]=="func" {
+        if AC_DONE[sym["name"]]!=True and not AC_WORK.contains(sym["name"]) {AC_WORK.push(sym["name"])}
+    } else {
+        if sym["used"]!=True {sym["used"]=True AC_USED.push(sym)}
+    }
+}
+
+// local / parameter byte offset relative to Y
+func ac_yoff(sym) {
+    if sym["param"]==True {return AC_FS+AC_SAVED+sym["aoff"]}
+    return 1+sym["off"]
+}
+var AC_SAVED=5
+
+// Load Z with Y+q
+func ac_z_from_y(q) {
+    ac_movw(30,28)
+    if q>0 {
+        if q<=63 {ac_adiw(30,q)} else {ac_subi(30,-q) ac_sbci(31,(-q)>>8)}
+    }
+}
+
+// acc(16) <- address of lvalue expression
+func ac_addr(e) {
+    var op=e["op"]
+    if op=="var" {
+        var s=e["sym"]
+        if s["k"]=="func" {ac_use(s) ac_ldi_lo(22,{"sym":s,"off":0}) ac_ldi_hi(23,{"sym":s,"off":0}) return null}
+        if s["g"]==True {ac_use(s) ac_ldi_lo(22,{"sym":s,"off":0}) ac_ldi_hi(23,{"sym":s,"off":0}) return null}
+        ac_z_from_y(ac_yoff(s)) ac_movw(22,30)
+        return null
+    }
+    if op=="deref" {ac_expr(e["e"]) return null}
+    if op=="member" {
+        ac_addr(e["e"])
+        if e["off"]!=0 {ac_subi(22,-e["off"]) ac_sbci(23,(-e["off"])>>8)}
+        return null
+    }
+    if op=="decay" {ac_addr(e["e"]) return null}
+    raise "internal: not an lvalue ("+op+")"
+}
+
+// load a value of type ty from [Z+q..] into the accumulator (Z preserved)
+func ac_load_z(ty,q) {
+    var sz=ty["sz"]
+    if ty["k"]=="arr" or ty["k"]=="func" {raise "internal: loading an aggregate"}
+    if sz==1 {ac_ldd(22,30,q) ac_ext1(ty["u"]==True)}
+    elif sz==2 {ac_ldd(22,30,q) ac_ldd(23,30,q+1)}
+    elif sz==4 {ac_ldd(22,30,q) ac_ldd(23,30,q+1) ac_ldd(24,30,q+2) ac_ldd(25,30,q+3)}
+    else {raise "unsupported object size "+str(sz)}
+}
+func ac_store_z(ty,q) {
+    var sz=ty["sz"]
+    ac_std(22,30,q)
+    if sz>=2 {ac_std(23,30,q+1)}
+    if sz>=4 {ac_std(24,30,q+2) ac_std(25,30,q+3)}
+    if sz!=1 and sz!=2 and sz!=4 {raise "unsupported object size "+str(sz)}
+}
+
+
+// Addressing modes
+// An lvalue is reached through one of three modes, chosen without disturbing the accumulator:
+//   y: local at Y+q     g: global symbol + offset (lds/sts)     z: address in Z, then Z+q
+func ac_lvkind(e) {
+    var o=e["op"]
+    if o=="var" {if e["sym"]["k"]=="func" {return "z"} return e["sym"]["g"]==True?"g":"y"}
+    if o=="member" or o=="decay" or o=="addr" {return ac_lvkind(e["e"])}
+    if o=="deref" {return ac_ptrkind(e["e"])}
+    return "z"
+}
+func ac_ptrkind(p) {
+    var o=p["op"]
+    if o=="decay" or o=="addr" {return ac_lvkind(p["e"])}
+    if o=="bin" and (p["bop"]=="+" or p["bop"]=="-") and p["r"]["op"]=="num" and p["ty"]["k"]=="ptr" and p["l"]["ty"]["k"]=="ptr" {return ac_ptrkind(p["l"])}
+    if o=="cast" and p["ty"]["k"]=="ptr" and p["e"]["ty"]["k"]=="ptr" {return ac_ptrkind(p["e"])}
+    return "z"
+}
+func ac_lv_add(m,off) {
+    if m["m"]=="g" {return {"m":"g","sym":m["sym"],"off":m["off"]+off}}
+    return {"m":m["m"],"q":m["q"]+off}
+}
+func ac_lvmode(e) {
+    var o=e["op"]
+    if o=="var" and e["sym"]["k"]!="func" {
+        if e["sym"]["g"]==True {ac_use(e["sym"]) return {"m":"g","sym":e["sym"],"off":0}}
+        return {"m":"y","q":ac_yoff(e["sym"])}
+    }
+    if o=="member" {return ac_lv_add(ac_lvmode(e["e"]),e["off"])}
+    if o=="decay" {return ac_lvmode(e["e"])}
+    if o=="deref" {return ac_ptrmode(e["e"])}
+    ac_addr(e) ac_movw(30,22)
+    return {"m":"z","q":0}
+}
+func ac_ptrmode(p) {
+    var o=p["op"]
+    if o=="decay" or o=="addr" {return ac_lvmode(p["e"])}
+    if ac_ptrkind(p)!="z" and o=="bin" {
+        var m=ac_ptrmode(p["l"])
+        return ac_lv_add(m,p["bop"]=="+"?p["r"]["val"]:0-p["r"]["val"])
+    }
+    if ac_ptrkind(p)!="z" and o=="cast" {return ac_ptrmode(p["e"])}
+    ac_expr(p) ac_movw(30,22)
+    return {"m":"z","q":0}
+}
+// bring the mode to a state where bytes q..q+sz-1 are reachable with one displacement
+func ac_mode_fit(m,sz) {
+    if m["m"]=="y" {
+        if m["q"]+sz-1<=63 {return m}
+        ac_z_from_y(m["q"])
+        return {"m":"z","q":0}
+    }
+    if m["m"]=="z" {
+        if m["q"]>=0 and m["q"]+sz-1<=63 {return m}
+        if m["q"]!=0 {ac_subi(30,-m["q"]) ac_sbci(31,(-m["q"])>>8)}
+        return {"m":"z","q":0}
+    }
+    return m
+}
+func ac_ld_mode(m0,ty) {
+    var sz=ty["sz"]
+    var m=ac_mode_fit(m0,sz)
+    var i=0
+    while i<sz {
+        if m["m"]=="g" {ac_lds(22+i,{"sym":m["sym"],"off":m["off"]+i})}
+        elif m["m"]=="y" {ac_ldd(22+i,28,m["q"]+i)}
+        else {ac_ldd(22+i,30,m["q"]+i)}
+        i=i+1
+    }
+    if sz!=1 and sz!=2 and sz!=4 {raise "unsupported object size "+str(sz)}
+    if sz==1 {ac_ext1(ty["u"]==True)}
+}
+func ac_st_mode(m0,ty) {
+    var sz=ty["sz"]
+    var m=ac_mode_fit(m0,sz)
+    var i=0
+    while i<sz {
+        if m["m"]=="g" {ac_sts({"sym":m["sym"],"off":m["off"]+i},22+i)}
+        elif m["m"]=="y" {ac_std(22+i,28,m["q"]+i)}
+        else {ac_std(22+i,30,m["q"]+i)}
+        i=i+1
+    }
+    if sz!=1 and sz!=2 and sz!=4 {raise "unsupported object size "+str(sz)}
+}
+var AC_PH=null
+
+// direct access for simple variables
+func ac_load_var(s,ty) {
+    if s["g"]==True {
+        ac_use(s)
+        var sz=ty["sz"] var i=0
+        while i<sz {ac_lds(22+i,{"sym":s,"off":i}) i=i+1}
+        if sz==1 {ac_ext1(ty["u"]==True)}
+        return null
+    }
+    var q=ac_yoff(s)
+    if q+ty["sz"]-1<=63 {
+        var j=0
+        while j<ty["sz"] {ac_ldd(22+j,28,q+j) j=j+1}
+        if ty["sz"]==1 {ac_ext1(ty["u"]==True)}
+        return null
+    }
+    ac_z_from_y(q) ac_load_z(ty,0)
+}
+func ac_store_var(s,ty) {
+    if s["g"]==True {
+        ac_use(s)
+        var i=0
+        while i<ty["sz"] {ac_sts({"sym":s,"off":i},22+i) i=i+1}
+        return null
+    }
+    var q=ac_yoff(s)
+    if q+ty["sz"]-1<=63 {
+        var j=0
+        while j<ty["sz"] {ac_std(22+j,28,q+j) j=j+1}
+        return null
+    }
+    ac_z_from_y(q) ac_store_z(ty,0)
+}
+
+// Conversions
+func ac_convert(from,to) {
+    if to["k"]=="void" {return null}
+    var wf=ac_wd(from) var wt=ac_wd(to)
+    if to["sz"]==1 {
+        // truncate to a byte and extend per the target's signedness
+        ac_ext1(to["u"]==True)
+        return null
+    }
+    if wt==4 and wf==2 {ac_ext_hi(from,from["u"]==True) return null}
+}
+
+// Operators
+func ac_bytes_op(op,w) {
+    var i=0
+    while i<w {
+        if op=="+" {if i==0 {ac_add(22,18)} else {ac_adc(22+i,18+i)}}
+        elif op=="-" {if i==0 {ac_sub(22,18)} else {ac_sbc(22+i,18+i)}}
+        elif op=="&" {ac_and(22+i,18+i)}
+        elif op=="|" {ac_or(22+i,18+i)}
+        elif op=="^" {ac_eor(22+i,18+i)}
+        i=i+1
+    }
+}
+
+func ac_negacc(w) {
+    var i=w-1
+    while i>=1 {ac_com(22+i) i=i-1}
+    ac_neg(22)
+    i=1
+    while i<w {ac_sbci(22+i,255) i=i+1}
+}
+func ac_negb(w) {
+    var i=w-1
+    while i>=1 {ac_com(18+i) i=i-1}
+    ac_neg(18)
+    i=1
+    while i<w {ac_sbci(18+i,255) i=i+1}
+}
+
+func ac_shift(op,w,uns) {
+    // count in r18 (low byte); acc shifted in place
+    var done=ac_newl() var loop=ac_newl()
+    ac_and(18,18) ac_br(True,1,done)
+    ac_bind(loop)
+    if op=="<<" {
+        ac_lsl(22) var i=1 while i<w {ac_rol(22+i) i=i+1}
+    } else {
+        if uns {ac_lsr(22+w-1)} else {ac_asr(22+w-1)}
+        var j=w-2 while j>=0 {ac_ror(22+j) j=j-1}
+    }
+    ac_dec(18) ac_br(False,1,loop)
+    ac_bind(done)
+}
+
+// acc = acc OP constant, using the immediate forms (all accumulator bytes are r22..r25, above r15)
+func ac_const_op(op,w,v) {
+    var i=0
+    var first=True
+    if op=="+" {v=0-v}
+    if op=="+" or op=="-" {
+        // subi/sbci chain: acc - v (for + the constant was negated above)
+        while i<w {
+            var b=(v>>(8*i))&255
+            if i==0 {
+                if b!=0 {ac_subi(22,b) first=False}
+            } else {
+                if first {if b!=0 {ac_subi(22+i,b) first=False}}
+                else {ac_sbci(22+i,b)}
+            }
+            i=i+1
+        }
+        return null
+    }
+    while i<w {
+        var b2=(v>>(8*i))&255
+        if op=="&" {
+            if b2==0 {ac_clr(22+i)} elif b2!=255 {ac_andi(22+i,b2)}
+        } else {
+            if b2==255 {ac_ldi(22+i,255)} elif b2!=0 {ac_ori(22+i,b2)}
+        }
+        i=i+1
+    }
+}
+
+// acc = acc shifted by a constant count
+func ac_shift_const(op,w,uns,c) {
+    if c<=0 {return null}
+    var top=22+w-1
+    var left=op=="<<"
+    if c>=8*w {
+        if left or uns {var z=0 while z<w {ac_clr(22+z) z=z+1} return null}
+        ac_clr(22) ac_sbrc(top,7) ac_com(22)
+        var z2=1 while z2<w {ac_mov(22+z2,22) z2=z2+1}
+        return null
+    }
+    var k=c>>3 var rem=c&7
+    if k>0 {
+        if left {
+            var i=w-1
+            while i>=k {ac_mov(22+i,22+i-k) i=i-1}
+            var j=0 while j<k {ac_clr(22+j) j=j+1}
+        } else {
+            if not uns {ac_clr(0) ac_sbrc(top,7) ac_com(0)}
+            var i2=0
+            while i2<w-k {ac_mov(22+i2,22+i2+k) i2=i2+1}
+            var j2=w-k
+            while j2<w {if uns {ac_clr(22+j2)} else {ac_mov(22+j2,0)} j2=j2+1}
+        }
+    }
+    if rem==0 {return null}
+    var live=w-k   // bytes that still carry information
+    if not left and uns {w=live}
+    var n=0
+    if rem*live<=10 {
+        while n<rem {ac_shift1(left,w,uns,k) n=n+1}
+        return null
+    }
+    var loop=ac_newl()
+    ac_ldi(16,rem)
+    ac_bind(loop)
+    ac_shift1(left,w,uns,k)
+    ac_dec(16) ac_br(False,1,loop)
+}
+func ac_shift1(left,w,uns,k) {
+    if left {
+        ac_lsl(22+k) var i=k+1 while i<w {ac_rol(22+i) i=i+1}
+    } else {
+        if uns {ac_lsr(22+w-1)} else {ac_asr(22+w-1)}
+        var j=w-2 while j>=0 {ac_ror(22+j) j=j-1}
+    }
+}
+
+// acc = acc OP B
+func ac_binop(op,w,uns) {
+    if op=="+" or op=="-" or op=="&" or op=="|" or op=="^" {ac_bytes_op(op,w) return null}
+    if op=="*" {
+        if w==2 {ac_need("mulhi") ac_call("h:mulhi")} else {ac_need("mulsi") ac_call("h:mulsi")}
+        return null
+    }
+    if op=="/" or op=="%" {
+        var nm=(uns?"udiv":"sdiv")+(w==2?"hi":"si")
+        ac_need(nm) ac_call("h:"+nm)
+        if op=="%" {
+            if w==2 {ac_movw(22,20)} else {ac_movw(22,2) ac_movw(24,4)}
+        }
+        return null
+    }
+    if op=="<<" or op==">>" {ac_shift(op,w,uns) return null}
+    raise "unsupported operator "+op
+}
+
+// Is e a plain scalar variable read (optionally widened by a cast)?  Such a right operand can be
+// loaded straight into the B registers without touching the accumulator.
+func ac_b_var(r,wr) {
+    var v=r
+    var tgt=r["ty"]
+    if r["op"]=="cast" {v=r["e"]}
+    if v["op"]!="var" {return null}
+    var s=v["sym"] var vt=v["ty"]
+    if s["k"]=="func" or vt["k"]=="arr" or vt["k"]=="struct" or vt["k"]=="func" {return null}
+    if vt["k"]!="int" and vt["k"]!="ptr" {return null}
+    if r["op"]=="cast" {
+        if tgt["k"]!="int" and tgt["k"]!="ptr" {return null}
+        if tgt["sz"]<2 or tgt["sz"]<vt["sz"] {return null}
+    }
+    var wv=vt["sz"]<2?2:vt["sz"]
+    if wv>wr {return null}
+    if s["g"]!=True {
+        var q=ac_yoff(s)
+        if q+vt["sz"]-1>63 {return null}
+    }
+    return v
+}
+func ac_load_b(v,wr) {
+    var s=v["sym"] var vt=v["ty"]
+    var i=0
+    while i<vt["sz"] {
+        if s["g"]==True {ac_use(s) ac_lds(18+i,{"sym":s,"off":i})}
+        else {ac_ldd(18+i,28,ac_yoff(s)+i)}
+        i=i+1
+    }
+    var uns=vt["u"]==True or vt["k"]=="ptr"
+    var have=vt["sz"]
+    if have==1 {ac_clr(19) if not uns {ac_sbrc(18,7) ac_com(19)} have=2}
+    if wr==4 and have==2 {
+        if uns {ac_clr(20) ac_clr(21)} else {ac_clr(20) ac_sbrc(19,7) ac_com(20) ac_mov(21,20)}
+    }
+}
+// Does evaluating e avoid r2..r5 and the stack (it may use B and r16)?
+func ac_flat(e) {
+    var o=e["op"]
+    if ac_pure(e) {return True}
+    if o=="cast" {return ac_flat(e["e"])}
+    if o=="neg" or o=="com" {return ac_flat(e["e"])}
+    if o=="bin" {
+        var b=e["bop"] var r=e["r"]
+        if not ac_flat(e["l"]) {return False}
+        if r["op"]=="num" {return b=="+" or b=="-" or b=="&" or b=="|" or b=="^" or b=="<<" or b==">>" or (b=="*" and r["val"]>0 and (r["val"]&(r["val"]-1))==0)}
+        if b=="+" or b=="-" or b=="&" or b=="|" or b=="^" {return ac_b_var(r,ac_wd(e["ty"]))!=null and ac_wd(e["l"]["ty"])>=ac_wd(e["ty"])}
+    }
+    return False
+}
+// Does evaluating e leave r2..r5, r18..r21 and the stack alone?
+func ac_pure(e) {
+    var o=e["op"]
+    if o=="num" or o=="var" or o=="placeholder" {return True}
+    if o=="addr" or o=="decay" or o=="cast" or o=="deref" {return ac_pure(e["e"])}
+    if o=="member" {return ac_pure(e["e"])}
+    return False
+}
+
+// Evaluate l into acc and r into B (acc/B widths wl,wr).
+func ac_operands(l,r,wl,wr) {
+    if r["op"]=="num" {
+        ac_expr(l)
+        ac_constb(r["val"],wr)
+        return null
+    }
+    var bv=ac_b_var(r,wr)
+    if bv!=null and wl>=wr {
+        ac_expr(l)
+        ac_load_b(bv,wr)
+        return null
+    }
+    if wl==wr and ac_flat(r) {
+        // keep the left value in r2..r5 while the (register-neutral) right side is computed
+        ac_expr(l)
+        ac_movw(2,22) if wl==4 {ac_movw(4,24)}
+        ac_expr(r) ac_acc_to_b(wr)
+        ac_movw(22,2) if wl==4 {ac_movw(24,4)}
+        return null
+    }
+    if wl==wr and ac_pure(l) {
+        // the left side only reads memory: compute the right side first, no stack traffic needed
+        ac_expr(r) ac_acc_to_b(wr)
+        ac_expr(l)
+        return null
+    }
+    ac_expr(l) ac_pushacc(wl)
+    ac_expr(r) ac_acc_to_b(wr)
+    ac_popacc(wl)
+}
+
+func ac_cmp_flags(e) {
+    // sets flags for `l ? r` and returns [bit,setWhenTrue] describing the branch taken when the relation holds
+    var cty=e["cty"] var w=ac_wd(cty) var uns=cty["u"]==True or cty["k"]=="ptr"
+    var op=e["bop"] var l=e["l"] var r=e["r"]
+    var swap=op==">" or op=="<="
+    if swap {var t=l l=r r=t}
+    ac_operands(l,r,w,w)
+    if swap {
+        // after swapping, acc=r', B=l' holds the original operands exchanged
+    }
+    ac_cp(22,18)
+    var i=1
+    while i<w {ac_cpc(22+i,18+i) i=i+1}
+    // result relation after the (possible) swap: <, >= (signed/unsigned), == or !=
+    if op=="==" {return [1,True]}
+    if op=="!=" {return [1,False]}
+    var islt=op=="<" or op==">"
+    if uns {return islt?[0,True]:[0,False]}
+    return islt?[4,True]:[4,False]
+}
+
+// jump to label when the truth value of e equals `when`
+func ac_jump(e,label,when) {
+    var op=e["op"]
+    if op=="num" {if (e["val"]!=0)==when {ac_jmp(label)} return null}
+    if op=="not" {ac_jump(e["e"],label,not when) return null}
+    if op=="andand" {
+        if when {var skip=ac_newl() ac_jump(e["l"],skip,False) ac_jump(e["r"],label,True) ac_bind(skip)}
+        else {ac_jump(e["l"],label,False) ac_jump(e["r"],label,False)}
+        return null
+    }
+    if op=="oror" {
+        if when {ac_jump(e["l"],label,True) ac_jump(e["r"],label,True)}
+        else {var skip2=ac_newl() ac_jump(e["l"],skip2,True) ac_jump(e["r"],label,False) ac_bind(skip2)}
+        return null
+    }
+    if op=="cmp" {
+        var br=ac_cmp_flags(e)
+        // br: branch is taken (bit on == br[1]) when the relation is true
+        var on=br[1]
+        if not when {on=not on}
+        ac_bj(on,br[0],label)
+        return null
+    }
+    // generic: nonzero test
+    var w=ac_wd(e["ty"])
+    ac_expr(e)
+    ac_or(22,23)
+    if w==4 {ac_or(22,24) ac_or(22,25)}
+    ac_bj(not when,1,label)
+}
+
+func ac_bool_value(e) {
+    // acc <- 0/1
+    var t=ac_newl() var done=ac_newl()
+    ac_jump(e,t,True)
+    ac_clr(22) ac_clr(23)
+    ac_rjmp(done)
+    ac_bind(t)
+    ac_ldi(22,1) ac_clr(23)
+    ac_bind(done)
+}
+
+// Expressions
+func ac_expr(e) {
+    var op=e["op"]
+    var ty=e["ty"]
+    if op=="num" {ac_const(e["val"],ac_wd(ty)) return null}
+    if op=="var" {
+        var s=e["sym"]
+        if s["k"]=="func" {ac_addr(e) return null}
+        if ty["k"]=="arr" {ac_addr(e) return null}
+        if ty["k"]=="struct" {raise "struct used as a value"}
+        ac_load_var(s,ty)
+        return null
+    }
+    if op=="decay" {ac_addr(e["e"]) return null}
+    if op=="addr" {ac_addr(e["e"]) return null}
+    if op=="deref" {
+        if ty["k"]=="arr" {ac_expr(e["e"]) return null}
+        ac_ld_mode(ac_ptrmode(e["e"]),ty)
+        return null
+    }
+    if op=="member" {
+        if ty["k"]=="arr" {ac_addr(e) return null}
+        ac_ld_mode(ac_lvmode(e),ty)
+        return null
+    }
+    if op=="cast" {
+        ac_expr(e["e"])
+        if ty["k"]!="void" {ac_convert(e["e"]["ty"],ty)}
+        return null
+    }
+    if op=="tobool" {
+        var w0=ac_wd(e["e"]["ty"])
+        ac_expr(e["e"])
+        ac_or(22,23) if w0==4 {ac_or(22,24) ac_or(22,25)}
+        ac_ldi(22,0) ac_ldi(23,0)
+        ac_op(0xF009)   // breq +1
+        ac_ldi(22,1)
+        return null
+    }
+    if op=="bin" {
+        var w=ac_wd(ty) var uns=ty["u"]==True or ty["k"]=="ptr"
+        var bo=e["bop"]
+        if e["r"]["op"]=="num" {
+            var cv=e["r"]["val"]
+            if bo=="<<" or bo==">>" {
+                ac_expr(e["l"]) ac_shift_const(bo,w,uns,cv)
+                return null
+            }
+            if bo=="*" and cv>0 and (cv&(cv-1))==0 {
+                var sh=0 while (1<<sh)<cv {sh=sh+1}
+                ac_expr(e["l"]) ac_shift_const("<<",w,True,sh)
+                return null
+            }
+            if bo=="+" or bo=="-" or bo=="&" or bo=="|" {
+                ac_expr(e["l"]) ac_const_op(bo,w,cv)
+                return null
+            }
+        }
+        if bo=="<<" or bo==">>" {
+            ac_operands(e["l"],e["r"],w,2)
+        } else {ac_operands(e["l"],e["r"],w,w)}
+        ac_binop(e["bop"],w,uns)
+        return null
+    }
+    if op=="cmp" or op=="andand" or op=="oror" or op=="not" {ac_bool_value(e) return null}
+    if op=="neg" {ac_expr(e["e"]) ac_negacc(ac_wd(ty)) return null}
+    if op=="com" {
+        ac_expr(e["e"])
+        var i=0 while i<ac_wd(ty) {ac_com(22+i) i=i+1}
+        return null
+    }
+    if op=="comma" {ac_expr(e["l"]) ac_expr(e["r"]) return null}
+    if op=="cond" {
+        var f=ac_newl() var done=ac_newl()
+        ac_jump(e["c"],f,False)
+        ac_expr(e["a"]) ac_rjmp(done)
+        ac_bind(f)
+        ac_expr(e["b"])
+        ac_bind(done)
+        return null
+    }
+    if op=="assign" {ac_assign(e) return null}
+    if op=="opassign" {ac_opassign(e) return null}
+    if op=="incdec" {ac_incdec(e) return null}
+    if op=="call" {ac_call_expr(e) return null}
+    if op=="placeholder" {
+        // value of the lvalue whose address is saved in the temp slot
+        if AC_PH!=null {ac_ld_mode(AC_PH,ty) return null}
+        var tq=1+e["tmp"]
+        ac_ldd(30,28,tq) ac_ldd(31,28,tq+1)
+        ac_load_z(ty,0)
+        return null
+    }
+    raise "internal: cannot generate code for "+op
+}
+
+func ac_simple_var(e) {return e["op"]=="var" and e["sym"]["k"]=="var" and e["ty"]["k"]!="arr" and e["ty"]["k"]!="struct"}
+
+func ac_assign(e) {
+    var l=e["l"] var r=e["r"] var ty=l["ty"]
+    if ty["k"]=="struct" {
+        // r is a struct lvalue: copy
+        var n=cc_sizeof(ty)
+        ac_addr(r) ac_pushacc(2)
+        ac_addr(l) ac_movw(26,22)
+        ac_pop(30) ac_pop(31)
+        ac_copy(n)
+        return null
+    }
+    if ac_simple_var(l) {
+        ac_expr(r)
+        ac_store_var(l["sym"],ty)
+        return null
+    }
+    if ac_lvkind(l)!="z" {
+        var m=ac_lvmode(l)
+        ac_expr(r)
+        ac_st_mode(m,ty)
+        return null
+    }
+    ac_addr(l) ac_pushacc(2)
+    ac_expr(r)
+    ac_pop(30) ac_pop(31)
+    ac_store_z(ty,0)
+}
+
+// copy n bytes from Z to X
+func ac_copy(n) {
+    if n<=8 {
+        var i=0
+        while i<n {ac_ldz_plus(0) ac_stx_plus(0) i=i+1}
+        return null
+    }
+    var loop=ac_newl()
+    ac_ldi(16,n&255) ac_ldi(17,(n>>8)&255)
+    ac_bind(loop)
+    ac_ldz_plus(0) ac_stx_plus(0)
+    ac_subi(16,1) ac_sbci(17,0)
+    ac_br(False,1,loop)
+}
+
+func ac_opassign(e) {
+    var l=e["l"] var ty=l["ty"] var tq=1+e["tmp"]
+    if ac_lvkind(l)!="z" {
+        var m=ac_lvmode(l)
+        var saved=AC_PH
+        AC_PH=m
+        ac_expr(e["calc"])
+        AC_PH=saved
+        ac_st_mode(m,ty)
+        return null
+    }
+    ac_addr(l)
+    ac_std(22,28,tq) ac_std(23,28,tq+1)
+    ac_expr(e["calc"])
+    ac_ldd(30,28,tq) ac_ldd(31,28,tq+1)
+    ac_store_z(ty,0)
+}
+
+func ac_incdec(e) {
+    var tgt=e["e"] var ty=tgt["ty"] var w=ac_wd(ty)
+    var m=ac_mode_fit(ac_lvmode(tgt),ty["sz"])
+    ac_ld_mode(m,ty)
+    if e["post"] {ac_acc_to_b(w)}
+    var d=e["delta"]
+    // acc += d
+    ac_subi(22,-d)
+    var i=1
+    while i<w {ac_sbci(22+i,((-d)>>(8*i))&255) i=i+1}
+    if ty["sz"]==1 {ac_ext1(ty["u"]==True)}
+    ac_st_mode(m,ty)
+    if e["post"] {ac_movw(22,18) if w==4 {ac_movw(24,20)}}
+}
+
+func ac_call_expr(e) {
+    var f=e["f"] var total=0
+    for a in e["args"] {
+        var w=ac_wd(a["ty"])
+        ac_expr(a)
+        ac_pushacc(w)
+        total=total+w
+    }
+    var direct=null
+    if f["op"]=="decay" and f["e"]["op"]=="var" and f["e"]["sym"]["k"]=="func" {direct=f["e"]["sym"]}
+    if direct!=null {
+        if ac_builtin(direct,e) {return null}
+        ac_use(direct)
+        ac_call("f:"+direct["name"])
+    } else {
+        ac_expr(f) ac_movw(30,22)
+        ac_op(0x9509)   // icall
+    }
+    ac_pop_bytes(total)
+}
+
+func ac_pop_bytes(n) {
+    if n==0 {return null}
+    if n<=8 {var i=0 while i<n {ac_pop(0) i=i+1} return null}
+    // SP += n without disturbing the accumulator
+    ac_in(26,0x3d) ac_in(27,0x3e)
+    ac_subi(26,-n) ac_sbci(27,(-n)>>8)
+    ac_in(0,0x3f) ac_op(0x94F8) ac_out(0x3e,27) ac_out(0x3f,0) ac_out(0x3d,26)
+}
+
+// compiler built-ins reached through ordinary-looking calls; returns True when handled
+func ac_builtin(sym,e) {
+    var name=sym["name"]
+    if name=="__delay_cycles" {
+        raise "__delay_cycles needs a constant argument"
+    }
+    return False
+}
+
+// Statements
+func ac_stmt(s) {
+    var k=s["s"]
+    if k=="expr" {ac_expr_stmt(s["e"]) return null}
+    if k=="block" {for it in s["items"] {ac_stmt(it)} return null}
+    if k=="empty" {return null}
+    if k=="if" {
+        var elseL=ac_newl()
+        ac_jump(s["c"],elseL,False)
+        ac_stmt(s["a"])
+        if s["b"]!=null {
+            var endL=ac_newl()
+            ac_jmp(endL) ac_bind(elseL) ac_stmt(s["b"]) ac_bind(endL)
+        } else {ac_bind(elseL)}
+        return null
+    }
+    if k=="while" {
+        var top=ac_newl()
+        ac_bind(top) ac_bind(s["cont"])
+        ac_jump(s["c"],s["brk"],False)
+        ac_stmt(s["body"])
+        ac_jmp(top)
+        ac_bind(s["brk"])
+        return null
+    }
+    if k=="do" {
+        var top2=ac_newl()
+        ac_bind(top2)
+        ac_stmt(s["body"])
+        ac_bind(s["cont"])
+        ac_jump(s["c"],top2,True)
+        ac_bind(s["brk"])
+        return null
+    }
+    if k=="for" {
+        for it2 in s["init"] {ac_stmt(it2)}
+        var top3=ac_newl()
+        ac_bind(top3)
+        if s["c"]!=null {ac_jump(s["c"],s["brk"],False)}
+        ac_stmt(s["body"])
+        ac_bind(s["cont"])
+        if s["step"]!=null {ac_expr_stmt(s["step"])}
+        ac_jmp(top3)
+        ac_bind(s["brk"])
+        return null
+    }
+    if k=="return" {
+        if s["e"]!=null {ac_expr(s["e"])}
+        ac_jmp(AC_RET)
+        return null
+    }
+    if k=="jump" {ac_jmp(s["label"]) return null}
+    if k=="label" {ac_bind(s["id"]) ac_stmt(s["then"]) return null}
+    if k=="switch" {
+        var e=s["e"] var w=ac_wd(e["ty"])
+        ac_expr(e)
+        for c in s["cases"] {
+            // compare the accumulator with the constant
+            var v=c[0]
+            if w==2 {ac_cpi_wide(v,2)} else {ac_cpi_wide(v,4)}
+            ac_bj(True,1,c[1])
+        }
+        if s["default"]!=null {ac_jmp(s["default"])} else {ac_jmp(s["brk"])}
+        ac_stmt(s["body"])
+        ac_bind(s["brk"])
+        return null
+    }
+    if k=="zero" {
+        ac_addr(s["e"]) ac_movw(30,22)
+        var n=s["size"]
+        ac_clr(0)
+        if n<=8 {var i=0 while i<n {ac_ldd(0,30,0) ac_op(0) i=i+1}}
+        var loop=ac_newl()
+        if n<=8 {
+            // st Z+,r0 unrolled
+            AC_W=AC_W.slice(0,len(AC_W)-2*n)
+            var j=0 while j<n {ac_stz_plus(0) j=j+1}
+        } else {
+            ac_ldi(16,n&255) ac_ldi(17,(n>>8)&255)
+            ac_bind(loop)
+            ac_stz_plus(0)
+            ac_subi(16,1) ac_sbci(17,0)
+            ac_br(False,1,loop)
+        }
+        return null
+    }
+    if k=="asm" {ac_asm(s["text"]) return null}
+    raise "internal: unknown statement "+k
+}
+
+// compare acc with a constant, leaving only the Z flag meaningful (equality)
+func ac_cpi_wide(v,w) {
+    var i=0
+    var tmp=v
+    // use B registers as constant holders
+    ac_constb(v,w)
+    ac_cp(22,18)
+    i=1
+    while i<w {ac_cpc(22+i,18+i) i=i+1}
+}
+
+func ac_expr_stmt(e) {
+    // __delay_cycles(n) as a statement
+    if e["op"]=="call" and e["f"]["op"]=="decay" and e["f"]["e"]["op"]=="var" and e["f"]["e"]["sym"]["name"]=="__delay_cycles" {
+        var a=e["args"][0]
+        var v=cc_eval(a)
+        if typeof(v)!="int" {raise "__delay_cycles needs a constant argument"}
+        ac_delay(v)
+        return null
+    }
+    ac_expr(e)
+}
+
+func ac_delay(n) {
+    while n>=65536*5+7 {
+        // coarse: 24-bit counter loop, 5 cycles per iteration (+ 4 setup)
+        var cnt=(n-4)/5
+        cnt=(cnt-cnt%1)
+        if cnt>16777215 {cnt=16777215}
+        ac_ldi(16,cnt&255) ac_ldi(17,(cnt>>8)&255) ac_ldi(18,(cnt>>16)&255)
+        var l=ac_newl()
+        ac_bind(l)
+        ac_subi(16,1) ac_sbci(17,0) ac_sbci(18,0)
+        ac_br(False,0,l)
+        n=n-(cnt*5+3)
+        if n<0 {n=0}
+    }
+    if n>=9 {
+        var c2=(n-3)/4
+        c2=c2-c2%1
+        if c2>65535 {c2=65535}
+        ac_ldi(16,c2&255) ac_ldi(17,(c2>>8)&255)
+        var l2=ac_newl()
+        ac_bind(l2)
+        ac_sbiw(24,0)   // placeholder removed below
+        AC_W.pop()
+        ac_subi(16,1) ac_sbci(17,0)
+        ac_br(False,1,l2)
+        n=n-(c2*4+1)
+        if n<0 {n=0}
+    }
+    while n>0 {ac_op(0) n=n-1}
+}
+
+func ac_asm(bytes) {
+    var text=""
+    for b in bytes {text=text+chr(b)}
+    var t=text.lower().trim()
+    var one={"nop":0x0000,"sei":0x9478,"cli":0x94F8,"sleep":0x9588,"wdr":0x95A8,"break":0x9598,"ret":0x9508,"reti":0x9518}
+    if one[t]!=null {ac_op(one[t]) return null}
+    if t=="dragon_eeprom_commit" {ac_op(0x9afa) ac_op(0x9af9) return null} // SBI EECR, EEMPE; SBI EECR, EEPE
+    raise "inline asm \""+t+"\" is not supported"
+}
+
+// Functions
+func ac_isr(name) {return name.starts_with("__vector_")}
+
+func ac_function(fdef) {
+    var name=fdef["name"]
+    AC_FN=fdef AC_ISR=ac_isr(name)
+    AC_FS=fdef["frame"]
+    AC_RET=ac_newl()
+    ac_bind("f:"+name)
+    if AC_ISR {
+        ac_push(0) ac_in(0,0x3f) ac_push(0)
+        var r=1 while r<=31 {ac_push(r) r=r+1}
+        AC_SAVED=0
+    } else {
+        ac_push(28) ac_push(29)
+        AC_SAVED=5
+    }
+    // Y = SP - frame
+    ac_in(28,0x3d) ac_in(29,0x3e)
+    var fs=AC_FS
+    if fs>0 {
+        if fs<=63 {ac_sbiw(28,fs)} else {ac_subi(28,fs&255) ac_sbci(29,fs>>8)}
+        ac_setsp()
+    }
+    if AC_ISR {
+        // the saved registers include r28/r29, so parameters do not exist; locals start at Y+1
+        AC_SAVED=0
+    }
+    ac_stmt(fdef["body"])
+    ac_bind(AC_RET)
+    if fs>0 {
+        if fs<=63 {ac_adiw(28,fs)} else {ac_subi(28,(-fs)&255) ac_sbci(29,((-fs)>>8)&255)}
+        ac_setsp()
+    }
+    if AC_ISR {
+        var q=31 while q>=1 {ac_pop(q) q=q-1}
+        ac_pop(0) ac_out(0x3f,0) ac_pop(0)
+        ac_op(0x9518)
+    } else {
+        ac_pop(29) ac_pop(28)
+        ac_op(0x9508)
+    }
+    AC_FN=null
+}
+
+func ac_setsp() {
+    ac_in(0,0x3f) ac_op(0x94F8) ac_out(0x3e,29) ac_out(0x3f,0) ac_out(0x3d,28)
+}
+
+// Runtime helpers
+func ac_helpers() {
+    var changed=True
+    while changed {
+        changed=False
+        for name in AC_HELP.keys() {
+            if AC_HELP[name]==True {
+                AC_HELP[name]=False
+                ac_emit_helper(name)
+                changed=True
+            }
+        }
+    }
+}
+
+func ac_emit_helper(name) {
+    ac_bind("h:"+name)
+    if name=="mulhi" {
+        ac_mul(22,18) ac_movw(20,0)
+        ac_mul(22,19) ac_add(21,0)
+        ac_mul(23,18) ac_add(21,0)
+        ac_clr(1) ac_movw(22,20) ac_op(0x9508)
+    } elif name=="mulsi" {
+        ac_movw(2,22) ac_movw(4,24)
+        ac_clr(6) ac_clr(7) ac_clr(8) ac_clr(9)
+        ac_ldi(16,32)
+        var loop=ac_newl() var noadd=ac_newl()
+        ac_bind(loop)
+        ac_lsr(21) ac_ror(20) ac_ror(19) ac_ror(18)
+        ac_br(False,0,noadd)
+        ac_add(6,2) ac_adc(7,3) ac_adc(8,4) ac_adc(9,5)
+        ac_bind(noadd)
+        ac_lsl(2) ac_rol(3) ac_rol(4) ac_rol(5)
+        ac_dec(16) ac_br(False,1,loop)
+        ac_movw(22,6) ac_movw(24,8) ac_op(0x9508)
+    } elif name=="udivhi" {
+        ac_clr(20) ac_clr(21) ac_ldi(16,16)
+        var l2=ac_newl() var dosub=ac_newl() var skip=ac_newl()
+        ac_bind(l2)
+        ac_lsl(22) ac_rol(23) ac_rol(20) ac_rol(21)
+        ac_br(True,0,dosub)
+        ac_cp(20,18) ac_cpc(21,19) ac_br(True,0,skip)
+        ac_bind(dosub)
+        ac_sub(20,18) ac_sbc(21,19) ac_inc(22)
+        ac_bind(skip)
+        ac_dec(16) ac_br(False,1,l2)
+        ac_op(0x9508)
+    } elif name=="udivsi" {
+        ac_clr(2) ac_clr(3) ac_clr(4) ac_clr(5) ac_ldi(16,32)
+        var l3=ac_newl() var dosub2=ac_newl() var skip2=ac_newl()
+        ac_bind(l3)
+        ac_lsl(22) ac_rol(23) ac_rol(24) ac_rol(25) ac_rol(2) ac_rol(3) ac_rol(4) ac_rol(5)
+        ac_br(True,0,dosub2)
+        ac_cp(2,18) ac_cpc(3,19) ac_cpc(4,20) ac_cpc(5,21) ac_br(True,0,skip2)
+        ac_bind(dosub2)
+        ac_sub(2,18) ac_sbc(3,19) ac_sbc(4,20) ac_sbc(5,21) ac_inc(22)
+        ac_bind(skip2)
+        ac_dec(16) ac_br(False,1,l3)
+        ac_op(0x9508)
+    } elif name=="sdivhi" or name=="sdivsi" {
+        var w=name=="sdivhi"?2:4
+        var top=22+w-1 var btop=18+w-1
+        var u=name=="sdivhi"?"udivhi":"udivsi"
+        ac_need(u)
+        ac_mov(14,top) ac_mov(15,top) ac_eor(15,btop)
+        var a1=ac_newl() var b1=ac_newl() var q1=ac_newl() var r1=ac_newl()
+        ac_sbrs(top,7) ac_rjmp(a1)
+        ac_negacc(w)
+        ac_bind(a1)
+        ac_sbrs(btop,7) ac_rjmp(b1)
+        ac_negb(w)
+        ac_bind(b1)
+        ac_call("h:"+u)
+        ac_sbrs(15,7) ac_rjmp(q1)
+        ac_negacc(w)
+        ac_bind(q1)
+        ac_sbrs(14,7) ac_rjmp(r1)
+        // negate the remainder: r21:r20 (16 bit) or r5:r2 (32 bit)
+        if w==2 {ac_com(21) ac_neg(20) ac_sbci(21,255)}
+        else {ac_com(2) ac_com(3) ac_com(4) ac_com(5) ac_clr(0) ac_op(0x9408) ac_adc(2,0) ac_adc(3,0) ac_adc(4,0) ac_adc(5,0)}
+        ac_bind(r1)
+        ac_op(0x9508)
+    } else {raise "internal: unknown helper "+name}
+}
+
+// Data layout
+func ac_sym_bytes(sym) {
+    var size=cc_sizeof(sym["ty"])
+    var data=[] var i=0
+    while i<size {data.push(0) i=i+1}
+    var relocs=[]
+    if sym["data"]!=null {
+        i=0 while i<len(sym["data"]) and i<size {data[i]=sym["data"][i] i=i+1}
+    }
+    if sym["items"]!=null {
+        for it in sym["items"] {
+            var off=it[0] var sz=it[1] var v=it[2]
+            if typeof(v)=="map" {relocs.push([off,sz,v])}
+            else {
+                var b=0
+                while b<sz {if off+b<size {data[off+b]=(v>>(8*b))&255} b=b+1}
+            }
+        }
+    }
+    return [data,relocs]
+}
+
+func ac_layout() {
+    // initialised data first (copied from flash at reset), then zero-initialised data
+    var inits=[] var zeros=[] var seen={}
+    var idx=0
+    while idx<len(AC_USED) {
+        var s=AC_USED[idx] idx=idx+1
+        if s["extern"]==True and not s["init"] {raise "undefined reference to `"+s["name"]+"'"}
+        var pair=ac_sym_bytes(s)
+        s["bytes"]=pair[0] s["relocs"]=pair[1]
+        for rl in pair[1] {
+            var target=rl[2]["sym"]
+            if target["k"]=="var" {ac_use(target)}
+            elif target["k"]=="func" {ac_use(target)}
+        }
+        if s["init"] or s["data"]!=null {inits.push(s)} else {zeros.push(s)}
+    }
+    var addr=AC_SRAM
+    for s2 in inits {s2["addr"]=addr addr=addr+len(s2["bytes"])}
+    var dataEnd=addr
+    for s3 in zeros {s3["addr"]=addr addr=addr+len(s3["bytes"])}
+    if addr>AC_RAMEND-64 {raise "SRAM exhausted: "+str(addr-AC_SRAM)+" bytes of static data (the stack needs room below 0x"+"8FF)"}
+    AC_VALS["datasize"]=dataEnd-AC_SRAM
+    AC_VALS["bsssize"]=addr-dataEnd
+    return inits
+}
+
+func ac_hex(v) {var h="0123456789ABCDEF" return h.substring((v>>4)&15,((v>>4)&15)+1)+h.substring(v&15,(v&15)+1)}
+func ac_image(words) {
+    var data=[]
+    for w in words {data.push(w&255) data.push((w>>8)&255)}
+    if len(data)>AC_FLASH_MAX {raise "program is "+str(len(data))+" bytes; the Uno application area holds "+str(AC_FLASH_MAX)}
+    var lines=[] var pos=0
+    while pos<len(data) {
+        var count=min(16,len(data)-pos)
+        var sum=count+(pos>>8)+(pos&255)
+        var line=":"+ac_hex(count)+ac_hex(pos>>8)+ac_hex(pos)+"00"
+        var i=0
+        while i<count {var b=data[pos+i] line=line+ac_hex(b) sum=sum+b i=i+1}
+        lines.push(line+ac_hex(-sum)) pos=pos+count
+    }
+    return lines.join("\n")+"\n:00000001FF\n"
+}
+
+// Whole program
+func avrc_build() {
+    AC_W=[] AC_LBL={} AC_FIX=[] AC_VALS={} AC_N=0 AC_DONE={} AC_WORK=[] AC_HELP={} AC_USED=[]
+    if CC_FUNCS["main"]==null {raise "undefined reference to `main'"}
+    // vector table: reset -> startup, interrupts -> handlers or reset
+    var vecs=[]
+    var n=0
+    while n<AC_NVEC {
+        var vname="__vector_"+str(n)
+        if n>0 and CC_FUNCS[vname]!=null {AC_WORK.push(vname) ac_jmp("f:"+vname)}
+        elif n==0 {ac_jmp("startup")}
+        else {ac_jmp("startup")}
+        n=n+1
+    }
+    ac_bind("startup")
+    ac_clr(1) ac_out(0x3f,1)
+    ac_ldi(28,AC_RAMEND&255) ac_ldi(29,AC_RAMEND>>8)
+    ac_out(0x3e,29) ac_out(0x3d,28)
+    // copy initialised data from flash
+    ac_ldi_lo(30,{"val":"dataflash"}) ac_ldi_hi(31,{"val":"dataflash"})
+    ac_ldi(26,AC_SRAM&255) ac_ldi(27,AC_SRAM>>8)
+    ac_ldi_lo(16,{"val":"datasize"}) ac_ldi_hi(17,{"val":"datasize"})
+    var cl=ac_newl() var cdone=ac_newl()
+    ac_cpi(16,0) ac_ldi(18,0) ac_cpc(17,18) ac_br(True,1,cdone)
+    ac_bind(cl)
+    ac_lpm_plus(0) ac_stx_plus(0)
+    ac_subi(16,1) ac_sbci(17,0) ac_br(False,1,cl)
+    ac_bind(cdone)
+    // clear bss (X continues after the data)
+    ac_ldi_lo(16,{"val":"bsssize"}) ac_ldi_hi(17,{"val":"bsssize"})
+    var zl=ac_newl() var zdone=ac_newl()
+    ac_cpi(16,0) ac_ldi(18,0) ac_cpc(17,18) ac_br(True,1,zdone)
+    ac_clr(0)
+    ac_bind(zl)
+    ac_stx_plus(0)
+    ac_subi(16,1) ac_sbci(17,0) ac_br(False,1,zl)
+    ac_bind(zdone)
+    ac_clr(1)
+    ac_call("f:main")
+    ac_op(0x94F8)       // cli
+    var hang=ac_newl()
+    ac_bind(hang) ac_rjmp(hang)
+    AC_WORK.push("main")
+    // compile reachable functions
+    while len(AC_WORK)>0 {
+        var name=AC_WORK.pop()
+        if AC_DONE[name]==True {continue}
+        var fdef=CC_FUNCS[name]
+        if fdef==null {raise "undefined reference to `"+name+"'"}
+        AC_DONE[name]=True
+        ac_function(fdef)
+    }
+    ac_helpers()
+    var inits=ac_layout()
+    // functions referenced only from data
+    while len(AC_WORK)>0 {
+        var nm2=AC_WORK.pop()
+        if AC_DONE[nm2]==True {continue}
+        var fd2=CC_FUNCS[nm2]
+        if fd2==null {raise "undefined reference to `"+nm2+"'"}
+        AC_DONE[nm2]=True
+        ac_function(fd2)
+        ac_helpers()
+    }
+    // flash image of the data
+    var padNeeded=len(AC_W)&1
+    AC_VALS["dataflash"]=len(AC_W)*2
+    var bytes=[]
+    for s in inits {for b in s["bytes"] {bytes.push(b)}}
+    ac_resolve_data(inits)
+    var all=[]
+    for s in inits {for b in s["bytes"] {all.push(b)}}
+    var j=0
+    while j<len(all) {
+        var lo=all[j] var hi=j+1<len(all)?all[j+1]:0
+        AC_W.push(lo|(hi<<8)) j=j+2
+    }
+    ac_resolve()
+    return null
+}
+
+func ac_resolve_data(inits) {
+    // addresses are known now; patch pointer-valued initialisers
+    for s in inits {
+        for rl in s["relocs"] {
+            var ref=rl[2]
+            var tgt=ref["sym"]
+            var v=0
+            if tgt["k"]=="func" {v=AC_LBL["f:"+tgt["name"]]+ref["off"]}
+            else {v=tgt["addr"]+ref["off"]}
+            var b=0
+            while b<rl[1] {s["bytes"][rl[0]+b]=(v>>(8*b))&255 b=b+1}
+        }
+    }
+}
+
+func avrc_compile(inp,output,builtin,provided=null) {
+    var lim=os.getenv("DRAGON_AVR_FLASH")
+    if lim!=null and lim!="" {AC_FLASH_MAX=int(lim)}
+    cpp_reset()
+    CPP_BUILTIN=builtin
+    CPP_DIRS=[]
+    for p in CH_PATHS {CPP_DIRS.push(p)}
+    CPP_DIRS.push(ca_parent(inp))
+    cc_reset(2,2,4)
+    CC_CPP=provided!=null or inp.ends_with(".cpp") or inp.ends_with(".cc") or inp.ends_with(".ino")
+    var prelude="#define __AVR__ 1\n#define __AVR_ATmega328P__ 1\n#define __AVR_ARCH__ 5\n#define F_CPU 16000000UL\n#define __CHAR_BIT__ 8\n#define __INT_MAX__ 32767\n#define __SIZEOF_INT__ 2\n#define __SIZEOF_LONG__ 4\n#define __SIZEOF_POINTER__ 2\n"
+    cpp_run(prelude,"<prelude>")
+    if CC_CPP {cpp_run("#define __cplusplus 201103L\n","<cpp-prelude>")}
+    var tokens=[]
+    for tk in cpp_run(builtin["__libc.c"],"<libc>") {tokens.push(tk)}
+    var src=provided
+    if src==null {src=file.read_all(inp)}
+    if src==null {raise "cannot read "+inp}
+    var hasmain=False
+    for tk2 in cpp_run(src,inp) {
+        tokens.push(tk2)
+        if tk2["t"]=="id" and tk2["v"]=="main" {hasmain=True}
+    }
+    if CPP_MACROS["DRAGON_NATIVE_TCP_H"]!=null or CPP_MACROS["DRAGON_NATIVE_BLE_H"]!=null {raise "NativeTCP/NativeBLE require a supported RV32 link/controller provider; AVR uses ESP-AT separately"}
+    if CPP_MACROS["Arduino_h"]!=null {
+        for tk3 in cpp_run(builtin["__arduino.c"],"<arduino>") {tokens.push(tk3)}
+        // an Arduino sketch has no main(): the core supplies init(); setup(); for(;;) loop();
+        if not hasmain {
+            for tk4 in cpp_run("int main(void) { init(); setup(); for (;;) { loop(); } }","<arduino-main>") {tokens.push(tk4)}
+        }
+    }
+    if CPP_MACROS["DRAGON_SPI_H"]!=null or CPP_MACROS["DRAGON_WIRE_H"]!=null or CPP_MACROS["DRAGON_SERVO_H"]!=null {
+        for pt in cpp_run(builtin["__peripherals.c"],"<peripherals>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_ESP_AT_H"]!=null and CPP_MACROS["DRAGON_BT_SERIAL_H"]!=null {raise "ESP-AT and BluetoothSerial both require the only hardware UART"}
+    if CPP_MACROS["DRAGON_ESP_AT_H"]!=null or CPP_MACROS["DRAGON_BT_SERIAL_H"]!=null {
+        for pt in cpp_run(builtin["__network.c"],"<network>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_DMD_H"]!=null and CPP_MACROS["DRAGON_SPI_H"]!=null {raise "DMD requires exclusive hardware SPI; do not import SPI.h simultaneously"}
+    if CPP_MACROS["DRAGON_EEPROM_H"]!=null or CPP_MACROS["DRAGON_DMD_H"]!=null or CPP_MACROS["DRAGON_MAX7219_H"]!=null or CPP_MACROS["DRAGON_LCD_H"]!=null or CPP_MACROS["DRAGON_SD_H"]!=null or CPP_MACROS["DRAGON_DS3231_H"]!=null {
+        for pt in cpp_run(builtin["__devices.c"],"<devices>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_FAT32_H"]!=null {
+        for pt in cpp_run(builtin["fat32_impl.c"],"<fat32>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_SENSORS_H"]!=null or CPP_MACROS["DRAGON_OLED_H"]!=null or CPP_MACROS["DRAGON_MOTOR_H"]!=null {
+        for pt in cpp_run(builtin["extra_impl.c"],"<extra>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_CAN_H"]!=null {
+        for pt in cpp_run(builtin["can_impl.c"],"<can>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_MQTT_H"]!=null {
+        for pt in cpp_run(builtin["mqtt_impl.c"],"<mqtt>") {tokens.push(pt)}
+    }
+    if CPP_MACROS["DRAGON_WS_H"]!=null {
+        for pt in cpp_run(builtin["ws_impl.c"],"<websocket>") {tokens.push(pt)}
+    }
+    cc_parse(tokens)
+    avrc_build()
+    if output==null {output=ca_join(ca_parent(inp),ca_stem(inp)+".hex")}
+    if ca_norm(output)==ca_norm(inp) {raise "input and output paths coincide"}
+    mc_mkdir(ca_parent(output))
+    if not file.publish(output,ac_image(AC_W),False) {raise "cannot write AVR firmware"}
+    return null
+}

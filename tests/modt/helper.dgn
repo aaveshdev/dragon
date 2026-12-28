@@ -1,0 +1,10 @@
+import math
+import util as u
+const SCALE = 3
+LIMIT = 10
+var counter = 0
+func bump(n) {
+    counter = counter + n
+    return counter * SCALE + u.twice(n)
+}
+func hyp(a, b) { return math.sqrt(a * a + b * b) }

@@ -1,0 +1,8 @@
+{
+  "name": "server_example",
+  "version": "0.1.0",
+  "main": "lib/main.dgn",
+  "dependencies": {
+    "dragon_server": "^0.1.0"
+  }
+}

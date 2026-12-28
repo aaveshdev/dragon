@@ -1,0 +1,9 @@
+// UI apps: the database lives in the app's documents folder (private to the app, kept across updates).
+//   import "package:dragon_sqlite/app" as *
+//   db = app_db("notes.db")
+import "dragon/ui" as *
+import "package:dragon_sqlite" as *
+
+func app_db(name) {
+    return Database(null, func() { return RT.docs_dir + "/" + name })
+}
