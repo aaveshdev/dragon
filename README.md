@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/mascot.svg" width="380" alt="Machine answers to me, for I am Dragon.">
+  <img src="assets/mascot.svg" width="350" height="225" style="object-fit: cover; object-position: top;" alt="Machine answers to me, for I am Dragon.">
 </p>
 
 <h1 align="left"  ><img src="assets/logo.svg" height="44" alt="" style="vertical-align: middle;"> Dragon</h1>
