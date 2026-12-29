@@ -5,3 +5,5 @@ dragon.next
 __pycache__/
 build/
 tests/speed/saved.json
+dragon
+install.sh
