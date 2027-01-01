@@ -74,7 +74,7 @@ try { raise "something went wrong" } catch (e) { showln("caught:", e) }
 On Linux and macOS:
 
 ```bash
-curl -fsSL https://dragon-lang.org/install.sh | bash
+curl -fsSL https://dragon-lang.org/install | bash
 ```
 
 It goes to `~/.dragon`. On Windows, unpack the archive and add its folder to `PATH`; keep the `app` folder next to
@@ -181,7 +181,7 @@ Thirteen everyday programs (`tests/speed/everyday.dgn` and `everyday.rs`), secon
 
 | Program | Dragon | Rust |
 | --- | ---: | ---: |
-| trees: make and count trees of objects | 0.033 / 45.2 | 0.040 / 19.1 |
+| trees: make and count trees of objects | 0.029 / 44.9 | 0.040 / 19.1 |
 | nbody: five planets, a million steps | 0.051 / 1.7 | 0.035 / 2.1 |
 | mandel: Mandelbrot set | 0.084 / 2.2 | 0.068 / 2.1 |
 | fannkuch: turning over cards | 0.021 / 1.6 | 0.014 / 2.1 |
@@ -196,6 +196,18 @@ Thirteen everyday programs (`tests/speed/everyday.dgn` and `everyday.rs`), secon
 | matf: multiply two 400x400 tables of decimals | 0.013 / 5.2 | 0.035 / 5.9 |
 
 Here Dragon and Rust are about even: Dragon takes 1.09 times as long and 1.04 times the memory (geometric mean), with large differences both ways.
+
+Three larger tests, from a [comparison of Blood and Rust](https://fatihinci.com/blog/is-blood-faster-than-rust/) that also gives Rust
+a faster allocator, mimalloc. Milliseconds and MB, the median of 20 or 30 runs on one core:
+
+| Test | Dragon | Blood | Rust | Rust, mimalloc |
+| --- | ---: | ---: | ---: | ---: |
+| json: read an 80 MB file, add up fields, write it again | 377 / 320 | 266 / 216 | 396 / 354 | 315 / 301 |
+| trees: make and drop 68 million small objects | 1025 / 51 | 470 / 18 | 1072 / 34 | 520 / 21 |
+| math: spectral norm, 2500 | 265 / 2 | 263 / 2 | 263 / 2 | 264 / 4 |
+
+Dragon reads JSON into maps, the others into structs made for the file. Here Blood is 0.0.30, and Blood and Rust are built for
+processors with AVX2. The Dragon programs are in `tests/speed/large`.
 
 Most memory in use, in MB:
 
@@ -229,7 +241,7 @@ installed.
 Available through `import`:
 
 - `math`: numeric and math functions
-- `json`, `base64`, `xml`, `zip`: reading and writing data, reading archives
+- `json`, `base64`, `xml`, `zip`: reading and writing data, reading archives. JSON keeps the order of its keys
 - `file` / `path`: files and folders
 - `os`: environment and system information
 - `time`: dates and clocks
@@ -360,27 +372,6 @@ python3 tools/release.py           # The above, the other compilers, and the arc
 
 The first time, `rebuild.py` downloads the release it is built with. After that it uses `./dragon`, and keeps the one before as
 `dragon.old`. On Linux x86-64 the compiler builds itself in about 20 seconds.
-
-### Making a release
-
-Set the version in `machine/cli.dgn` and `install.sh`, commit, and push a tag with the same number:
-
-```bash
-git tag v1.9.1
-git push origin v1.9.1
-```
-
-The workflow in `.github/workflows/release.yml` builds and tests the compilers, links the two for macOS on a Mac, packs all six
-systems, installs and uses every archive on its own system, and publishes them:
-
-| System | Files |
-| --- | --- |
-| Linux x86-64, ARM64 | `.tar.gz` and `.zip` |
-| macOS Intel, Apple silicon | `.tar.gz` and `.zip` |
-| Windows x86-64, ARM64 | `.zip` |
-| All | `install.sh`, `SHA256SUMS.txt` |
-
-Started by hand under Actions, it leaves the archives there to download, and makes a draft release when asked to.
 
 ## Project structure
 

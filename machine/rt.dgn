@@ -185,55 +185,80 @@ func blockSize(v) {
 // Every payload is clear.
 func alloc(n) {return carve(n,0)}
 func leaf(n) {return carve(n,5184)}
-func gcPush(p,size) {
-    if W_depth==W_workCap {
-        var cap=W_workCap*2 if cap==0 {cap=1024}
-        var next=raw(cap*16)
-        if W_work!=0 {C_memcpy(next,W_work,W_depth*16) C_free(W_work)}
-        W_work=next W_workCap=cap
-    }
-    store(W_work+W_depth*16,p) store(W_work+W_depth*16+8,size)
-    W_depth=W_depth+1
+// What is still to be looked at: pairs of the first word and the end. An end of
+// 0 stands for a single value that may be a large block.
+func gcRoom(top) {
+    var cap=W_workCap*2 if cap==0 {cap=4096}
+    var next=raw(cap*16) var used=top-W_work
+    if W_work!=0 {C_memcpy(next,W_work,used) C_free(W_work)}
+    W_work=next W_workCap=cap
+    return next+used
 }
-// Mark whatever the words from p to end refer to. Any word may turn out to be
-// a number that looks like an address, so nothing is read before the page it
-// would lie in is known.
-func gcMark(p,end,table,mask) {
-    while p<end {
-        var v=load(p)
-        p=p+8
-        if (v & 7)!=0 {continue}
-        if v>=W_low and v<W_high {
-            var page=v & -16384
-            var pos=((page>>14)*2177342782468422677>>40) & mask
-            var e=load(table+pos*8)
-            while e!=0 and e!=page {pos=(pos+1) & mask e=load(table+pos*8)}
-            if e!=0 {
-                var off=v-page-320 var size=load(page)
-                var i=off*load(page+8)>>32
-                if off<0 or i*size!=off or i>=load(page+16) {continue}
-                var at=page+((i>>6)*8) var bit=1<<(i & 63)
-                var reached=load(at+192)
-                if (reached & bit)!=0 {continue}
-                if i>=load(page+40) and (load(at+64) & bit)==0 {continue}
-                store(at+192,reached | bit) store(page+24,load(page+24)+1)
-                if load(page+48)<2 {gcPush(v,size)}
-                continue
-            }
-        }
-        if v>=W_bigLow and v<=W_bigHigh and v!=0 {
-            var big=bigFind(v)
-            if big!=0 {
-                var info=load(big+8)
-                if (info & 1)==0 {
-                    store(big+8,info+1)
-                    if (info & 2)==0 {gcPush(v,info)}
+// Mark whatever the words in those ranges refer to, and what that refers to.
+// Any word may turn out to be a number that looks like an address, so nothing
+// is read before the page it would lie in is known. There are no calls in here,
+// which leaves all registers to the loop: it stops when it needs more room or
+// has a large block on top.
+func gcRun(work,top,table,mask,low,high) {
+    var stop=work+W_workCap*16-16640 var seen=0
+    while top>work {
+        if top>stop {return top}
+        var p=load(top-16) var end=load(top-8)
+        if end==0 {return top}
+        top=top-16
+        // Large arrays go in pieces. The rest waits below what they refer to,
+        // instead of all their values being put down at once.
+        if end-p>8192 {store(top,p+8192) store(top+8,end) top=top+16 end=p+8192}
+        while p<end {
+            var v=load(p)
+            p=p+8
+            // Objects of one class follow each other, and all begin with it.
+            if (v & 7)!=0 or v==seen {continue}
+            if v>=low and v<high {
+                var page=v & -16384
+                var pos=((page>>14)*2177342782468422677>>40) & mask
+                var e=load(table+pos*8)
+                while e!=0 and e!=page {pos=(pos+1) & mask e=load(table+pos*8)}
+                if e!=0 {
+                    var off=v-page-320 var size=load(page)
+                    var i=off*load(page+8)>>32
+                    if off<0 or i*size!=off or i>=load(page+16) {continue}
+                    var at=page+((i>>6)*8) var bit=1<<(i & 63)
+                    var reached=load(at+192)
+                    if (reached & bit)!=0 {seen=v continue}
+                    if i>=load(page+40) and (load(at+64) & bit)==0 {continue}
+                    store(at+192,reached | bit) store(page+24,load(page+24)+1)
+                    if load(page+48)<2 {store(top,v) store(top+8,v+size) top=top+16}
+                    continue
                 }
             }
+            if v>=W_bigLow and v<=W_bigHigh and v!=0 {store(top,v) store(top+8,0) top=top+16}
+        }
+    }
+    return top
+}
+func scan(p,end) {
+    if p>=end {return 0}
+    if W_workCap==0 {gcRoom(0)}
+    var top=W_work+16
+    store(W_work,p) store(W_work+8,end)
+    while top>W_work {
+        top=gcRun(W_work,top,W_pages,W_pageCap-1,W_low,W_high)
+        if top>W_work {
+            if load(top-8)==0 {
+                top=top-16
+                var v=load(top) var big=bigFind(v)
+                if big!=0 {
+                    var info=load(big+8)
+                    if (info & 1)==0 {
+                        store(big+8,info+1)
+                        if (info & 2)==0 {store(top,v) store(top+8,v+(info & -8)) top=top+16}
+                    }
+                }
+            } else {top=gcRoom(top)}
         }
     }
 }
-func scan(p,end) {gcMark(p,end,W_pages,W_pageCap-1)}
 // The stack, once more: mem.addr gives a number, and the buffer it belongs to
 // has to stay for as long as a function still holds that number, plain or as an
 // ordinary value. It may also have been moved on within the buffer.
@@ -265,25 +290,12 @@ func scanAddresses(p,end) {
         }
     }
 }
-func gcDrain() {
-    while W_depth>0 {
-        W_depth=W_depth-1
-        var p=load(W_work+W_depth*16)
-        var size=load(W_work+W_depth*16+8)
-        // Visit large pointer arrays in bounded chunks. A continuation sits
-        // below the descendants on the LIFO worklist instead of enqueueing
-        // the entire array's children at once.
-        if size>8192 {gcPush(p+8192,size-8192) size=8192}
-        scan(p,p+size)
-    }
-}
 func collect() {
     W_bufLast=0 W_bufSize=0
     W_ctorClass=0 W_ctorInit=0 W_rowKey=0
     W_gcRuns=W_gcRuns+1
     if W_free==0 {return 0}
     if W_pageCap==0 {pageTable(64)}
-    W_depth=0
     scan(dataStart(),dataEnd())
     scan(stackTop(),W_bottom) scanAddresses(stackTop(),W_bottom)
     var suspended=W_waiting
@@ -291,7 +303,6 @@ func collect() {
         scan(load(suspended+8),load(suspended+16)) scanAddresses(load(suspended+8),load(suspended+16))
         suspended=load(suspended)
     }
-    gcDrain()
     if W_extraCount>0 {gcExtras()}
     var before=W_total
     W_gcLive=0 W_total=0
@@ -313,7 +324,13 @@ func collect() {
     // data, and looking at all of it again so soon would find nothing.
     var room=W_total<2097152?524288:4194304
     if W_total>before-before/8 {W_limit=W_total*3+room}
-    else {W_limit=W_total+W_total/2+room}
+    else {
+        // Half as much again, but a small heap may double: that costs little
+        // memory and saves every other collection.
+        var more=W_total/2
+        if more<16777216 {more=W_total if more>16777216 {more=16777216}}
+        W_limit=W_total+more+room
+    }
 }
 func gcSweep(at) {
     var page=load(at+24) var all=0 var room=0
@@ -1614,165 +1631,180 @@ func render(v,json,depth) {
     }
     return toStr(v)
 }
-// Single append-only writer, replacing per-node concatenation and join buffers.
-// Raw traversal makes no user callbacks or GC safepoints.
-func jsonReserve(w,n) {
-    var used=load(w+8) var cap=load(w+16)
+// Writing JSON. The text grows in one block: W_jOut, and where its room ends.
+// p is the place to go on writing. Nothing is collected in the meantime.
+func jsonRoom(p,n) {
+    var used=p-W_jOut-8
     if n<0 or n>1000000000-used {fail("JSON output too large")}
-    if used+n>cap {
-        while cap<used+n {cap=cap*2}
-        var dst=strbuf(cap)
-        C_memcpy(dst+8,load(w)+8,used)
-        store(w,dst) store(w+16,cap)
+    var cap=used*2
+    if cap<used+n {cap=used+n}
+    if blockSize(W_jOut)>2048 {W_jOut=bigResize(W_jOut,(cap+32) & -8)}
+    else {
+        var dst=strbuf(cap+16)
+        C_memcpy(dst+8,W_jOut+8,used)
+        W_jOut=dst
     }
-    return load(w)+8+used
+    W_jEnd=W_jOut+8+cap
+    return W_jOut+8+used
 }
-func jsonAppend(w,p,n) {
-    var dst=jsonReserve(w,n)
-    C_memcpy(dst,p,n) store(w+8,load(w+8)+n)
+// Bytes of a word that are below 32, a quote or a backslash: their highest bit.
+func jsonMarks(w) {
+    var low=9187201950435737471
+    var a=w ^ 2459565876494606882 var b=w ^ 6655295901103053916
+    return (((a & low)+low | a) & ((b & low)+low | b) & ((w & 6944656592455360608)+low | w) | low) ^ -1
 }
-func jsonChar(w,c) {
-    var p=jsonReserve(w,1) poke(p,c) store(w+8,load(w+8)+1)
+// The number of the lowest byte that is marked.
+func firstMark(z) {
+    return ((((z & (0-z))>>7) & 72340172838076673)*283686952306183)>>56
 }
-func jsonQuote(w,v) {
-    var s=v+8 var len=C_strlen(s)
-    if len>166666666 {fail("JSON string too large")}
-    if C_strspn(s," !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~")==len {
-        var dst=jsonReserve(w,len+2)
-        poke(dst,34) C_memcpy(dst+1,s,len) poke(dst+len+1,34)
-        store(w+8,load(w+8)+len+2) return 0
-    }
-    var start=jsonReserve(w,len*6+2) var p=start
+func jsonText(p,v) {
+    var s=v+8
+    if p+74>W_jEnd {p=jsonRoom(p,74)}
     poke(p,34) p=p+1
-    while octet(s)!=0 {
-        var c=octet(s) s=s+1
+    if ptrBytes()==8 {
+        // Plain text goes a word at a time.
+        while 1 {
+            var w=load(s) var z=jsonMarks(w)
+            store(p,w)
+            if z!=0 {
+                var n=firstMark(z)
+                p=p+n s=s+n
+                break
+            }
+            p=p+8 s=s+8
+            if p+74>W_jEnd {p=jsonRoom(p,74)}
+        }
+    }
+    var c=octet(s)
+    while c!=0 {
+        if p+9>W_jEnd {p=jsonRoom(p,9)}
+        s=s+1
         if c==34 or c==92 {poke(p,92) p=p+1}
         elif c<32 {
-            if c==10 or c==9 or c==13 or c==8 or c==12 {
-                poke(p,92) p=p+1
-                if c==10 {c=110} elif c==9 {c=116} elif c==13 {c=114} elif c==8 {c=98} else {c=102}
-            } else {
-                poke(p,92) poke(p+1,117) poke(p+2,48) poke(p+3,48)
-                var hi=c>>4 var lo=c & 15
-                if hi<10 {poke(p+4,48+hi)} else {poke(p+4,87+hi)}
-                if lo<10 {poke(p+5,48+lo)} else {poke(p+5,87+lo)}
-                p=p+6 continue
+            poke(p,92) p=p+1
+            if c==10 {c=110} elif c==9 {c=116} elif c==13 {c=114} elif c==8 {c=98} elif c==12 {c=102}
+            else {
+                poke(p,117) poke(p+1,48) poke(p+2,48) poke(p+3,48+(c>>4))
+                p=p+4 c=c & 15
+                if c<10 {c=48+c} else {c=87+c}
             }
         }
         poke(p,c) p=p+1
+        c=octet(s)
     }
-    poke(p,34) store(w+8,load(w+8)+p-start+1)
-}
-func jsonPair(w,p,depth) {
-    jsonQuote(w,load(p)) jsonChar(w,58)
-    jsonWrite(w,load(p+8),depth+1)
+    if p+2>W_jEnd {p=jsonRoom(p,2)}
+    poke(p,34)
+    return p+1
 }
 // Screen frames only: at most four decimals, written with integer arithmetic.
 // "%.17g" costs far more and turns 0.1 into 0.10000000000000001 in every frame.
-func jsonFixed(w,d) {
+func jsonFixed(p,d) {
     var a=d & 9223372036854775807
     if ((a>>52) & 2047)>=1063 {
-        var big=jsonReserve(w,65)
-        writeDouble(big,65,"%.17g",d)
-        store(w+8,load(w+8)+C_strlen(big))
-        return 0
+        writeDouble(p,65,"%.17g",d)
+        return p+C_strlen(p)
     }
     var n=d2i(dadd(dmul(a,i2d(10000)),ddiv(i2d(1),i2d(2))))
-    if (d>>63)!=0 and n!=0 {jsonChar(w,45)}
+    if (d>>63)!=0 and n!=0 {poke(p,45) p=p+1}
     var whole=n/10000 var frac=n%10000
-    var scale=1
-    while whole/scale>=10 {scale=scale*10}
-    while scale>0 {
-        jsonChar(w,48+(whole/scale)%10)
-        scale=scale/10
-    }
-    if frac==0 {return 0}
-    jsonChar(w,46)
-    scale=1000
+    p=digitsInto(p,whole,digitCount(whole))
+    if frac==0 {return p}
+    poke(p,46) p=p+1
+    var scale=1000
     while frac!=0 {
-        jsonChar(w,48+frac/scale)
+        poke(p,48+frac/scale) p=p+1
         frac=frac%scale
         scale=scale/10
     }
-    return 0
+    return p
 }
-func jsonWrite(w,v,depth) {
-    if depth>64 {jsonAppend(w,"null",4) return 0}
-    var t=kind(v)
-    if t==5 {
-        jsonChar(w,91)
-        var data=load(v+24) var n=load(v+8) var i=0
-        while i<n {
-            if i>0 {jsonChar(w,44)}
-            jsonWrite(w,load(data+i*8),depth+1) i=i+1
-        }
-        jsonChar(w,93) return 0
-    }
-    if t==6 {
-        jsonChar(w,123)
-        var n=load(v+8) var data=load(v+24) var i=0
-        if load(w+24)!=0 {
-            while i<n {
-                if i>0 {jsonChar(w,44)}
-                jsonPair(w,data+i*16,depth) i=i+1
-            }
-        } elif n<=32 {
-            var sorted=alloc(n*8)
-            while i<n {
-                var entry=data+i*16 var j=i
-                while j>0 {
-                    var prev=load(sorted+(j-1)*8)
-                    if (C_strcmp(load(entry)+8,load(prev)+8) & 2147483648)==0 {break}
-                    store(sorted+j*8,prev) j=j-1
-                }
-                store(sorted+j*8,entry) i=i+1
-            }
-            i=0
-            while i<n {
-                if i>0 {jsonChar(w,44)}
-                jsonPair(w,load(sorted+i*8),depth) i=i+1
-            }
-        } else {
-            var keys=t_keys(0,0,v,0)
-            t_sort(0,0,keys,0)
-            while i<n {
-                if i>0 {jsonChar(w,44)}
-                var key=iter(keys,i)
-                jsonQuote(w,key) jsonChar(w,58)
-                jsonWrite(w,lookup(v,key),depth+1) i=i+1
-            }
-        }
-        jsonChar(w,125) return 0
-    }
-    if t==4 {jsonQuote(w,v) return 0}
-    if t==0 or t>6 or t==3 and ((dbl(v)>>52) & 2047)==2047 {jsonAppend(w,"null",4) return 0}
-    if v==6 {jsonAppend(w,"true",4) return 0}
-    if v==2 {jsonAppend(w,"false",5) return 0}
-    if t==2 {
-        var p=jsonReserve(w,24)
+func jsonNumber(p,v,fast) {
+    if (v & 1)!=0 or load(v)==2 {
         var n=un(v)
-        if n<0 {poke(p,45) p=p+1 store(w+8,load(w+8)+1)}
-        var count=digitCount(n)
-        digitsInto(p,n,count)
-        store(w+8,load(w+8)+count) return 0
+        if n<0 {poke(p,45) p=p+1}
+        if n>=0 and n<100000000 and ptrBytes()==8 {
+            var size=shortCount(n)
+            store(p,shortDigits(n,size))
+            return p+size
+        }
+        return digitsInto(p,n,digitCount(n))
     }
-    if t==3 and load(w+24)!=0 {jsonFixed(w,dbl(v)) return 0}
-    var text=toStr(v)
-    jsonAppend(w,text+8,C_strlen(text+8))
+    var d=dbl(v)
+    if ((d>>52) & 2047)==2047 {C_memcpy(p,"null",4) return p+4}
+    if fast!=0 {return jsonFixed(p,d)}
+    // Quarters and the like, which are common, need no search for the digits.
+    var q=dmul(d,i2d(100)) var h=0
+    if dlt(i2d(0),d) and dlt(d,i2d(1000000)) {
+        h=d2i(q)
+        if deq(i2d(h),q) and deq(ddiv(i2d(h),i2d(100)),d) and h%100!=0 {
+            var whole=h/100
+            p=digitsInto(p,whole,digitCount(whole))
+            h=h-whole*100
+            poke(p,46) poke(p+1,48+h/10)
+            if h%10==0 {return p+2}
+            poke(p+2,48+h%10)
+            return p+3
+        }
+    }
+    var text=toStr(v) var size2=C_strlen(text+8)
+    if p+size2+2>W_jEnd {p=jsonRoom(p,size2+2)}
+    C_memcpy(p,text+8,size2)
+    return p+size2
+}
+// Rows in the order they came.
+func jsonWrite(p,v,depth,fast) {
+    if p+74>W_jEnd {p=jsonRoom(p,74)}
+    var t=kind(v)
+    if t==4 {return jsonText(p,v)}
+    if t==2 or t==3 {return jsonNumber(p,v,fast)}
+    if t==5 and depth<=64 {
+        poke(p,91) p=p+1
+        var at=load(v+24) var end=at+load(v+8)*8
+        while at<end {
+            p=jsonWrite(p,load(at),depth+1,fast)
+            at=at+8
+            if at<end {if p+2>W_jEnd {p=jsonRoom(p,2)} poke(p,44) p=p+1}
+        }
+        if p+2>W_jEnd {p=jsonRoom(p,2)}
+        poke(p,93)
+        return p+1
+    }
+    if t==6 and depth<=64 {
+        poke(p,123) p=p+1
+        var row=load(v+24) var last=row+load(v+8)*16
+        while row<last {
+            p=jsonText(p,load(row))
+            if p+2>W_jEnd {p=jsonRoom(p,2)}
+            poke(p,58)
+            p=jsonWrite(p+1,load(row+8),depth+1,fast)
+            row=row+16
+            if row<last {if p+2>W_jEnd {p=jsonRoom(p,2)} poke(p,44) p=p+1}
+        }
+        if p+2>W_jEnd {p=jsonRoom(p,2)}
+        poke(p,125)
+        return p+1
+    }
+    if v==6 {C_memcpy(p,"true",4) return p+4}
+    if v==2 {C_memcpy(p,"false",5) return p+5}
+    C_memcpy(p,"null",4)
+    return p+4
 }
 func jsonCompact(v) {return jsonOutput(v,0)}
 func jsonFrame(v) {return jsonOutput(v,1)}
 func jsonOutput(v,fast) {
-    var w=alloc(32) var cap=512
+    var cap=512
     if fast {
         cap=W_jsonFrameCap
         if cap<4096 {cap=4096}
     }
-    store(w,strbuf(cap)) store(w+16,cap) store(w+24,fast)
-    jsonWrite(w,v,0)
-    var out=load(w)
-    var used=load(w+8)
-    poke(out+8+used,0)
+    W_jOut=strbuf(cap+16) W_jEnd=W_jOut+8+cap
+    var p=jsonWrite(W_jOut+8,v,0,fast)
+    if p+2>W_jEnd {p=jsonRoom(p,2)}
+    poke(p,0)
+    var out=W_jOut var used=p-out-8
+    W_jOut=0
+    // Much room at the end of a long text is given back.
+    if W_jEnd-p>65536 {out=bigResize(out,(used+24) & -8)}
     // Keep only a numeric capacity hint, not a mutable output buffer:
     // earlier strings may remain live and must never be overwritten.
     if fast {
@@ -1940,7 +1972,7 @@ func gcExtras() {
         while p<end {
             var o=load(p)
             if o!=0 {
-                if gcReached(o)!=0 and gcReached(load(p+8))==0 {scan(p+8,p+16) gcDrain() again=1}
+                if gcReached(o)!=0 and gcReached(load(p+8))==0 {scan(p+8,p+16) again=1}
             }
             p=p+16
         }
@@ -3062,12 +3094,22 @@ func preview() {
     }
 }
 
-// Decode into ordinary Dragon values. A cursor lives on the caller's stack.
-// Scan the encoded string first, so many small keys allocate linear space.
-func jskip(cur) {
-    var p=load(cur)
-    while octet(p)==32 or octet(p)==9 or octet(p)==10 or octet(p)==13 {p=p+1}
-    store(cur,p) return octet(p)
+// Decode into ordinary Dragon values. W_jAt is the place in the text. The
+// values of a list or map that is being read wait in W_jWait, so that each gets
+// a block of the right size. Nothing is collected in the meantime.
+func jskip() {
+    var p=W_jAt var c=octet(p)
+    while c<=32 {
+        if c!=32 and c!=9 and c!=10 and c!=13 {break}
+        p=p+1 c=octet(p)
+    }
+    W_jAt=p return c
+}
+func jroom() {
+    var cap=W_jCap*2 if cap==0 {cap=1024}
+    var next=raw(cap*8)
+    if W_jWait!=0 {C_memcpy(next,W_jWait,W_jCount*8) C_free(W_jWait)}
+    W_jWait=next W_jCap=cap
 }
 func jhex(p) {
     var val=0 var i=0
@@ -3081,8 +3123,77 @@ func jhex(p) {
     }
     return val
 }
-func jstring(cur) {
-    var p=load(cur)+1 var end=p
+// Eight bytes from anywhere. 32-bit ARM can only read a word where one begins.
+func jword(p) {
+    if ptrBytes()==8 {return load(p)}
+    var i=7 var w=0
+    while i>=0 {w=(w<<8) | octet(p+i) i=i-1}
+    return w
+}
+// The end of the plain part of a text.
+func jplain(p) {
+    var z=jsonMarks(jword(p))
+    while z==0 {p=p+8 z=jsonMarks(jword(p))}
+    return p+firstMark(z)
+}
+// Files repeat the same names and short texts over and over. One that is among
+// the latest is used again, which saves the time and the memory for another.
+// W_jSeen is forgotten when there has been a collection: it keeps nothing alive.
+// 0 for a text that is long or has something special in it.
+func jshort(p) {
+    var buf=W_jSeen+8192 var from=p var to=buf var h=0
+    // buf gets the text and zeros up to the end of its last word.
+    var w=jword(p) var z=jsonMarks(w)
+    while z==0 {
+        if to==buf+88 {return 0}
+        store(to,w) h=(h ^ w)*-7046029254386353131 h=h ^ (h>>32)
+        to=to+8 p=p+8 w=jword(p) z=jsonMarks(w)
+    }
+    var n=firstMark(z)
+    if octet(p+n)!=34 {return 0}
+    w=w & ((1<<(n*8))-1)
+    p=p+n W_jAt=p+1
+    store(to,w) h=(h ^ w)*-7046029254386353131 h=h ^ (h>>32)
+    // Two places for each, the later one first.
+    var slot=W_jSeen+(h & 511)*16
+    var old=load(slot)
+    if old!=0 {if jsame(old+8,buf,to) {return old}}
+    var second=load(slot+8)
+    if second!=0 {if jsame(second+8,buf,to) {return second}}
+    var made=strbuf(p-from) var q=made+8
+    while buf<=to {store(q,load(buf)) q=q+8 buf=buf+8}
+    store(slot+8,old) store(slot,made)
+    return made
+}
+func jsame(old,q,to) {
+    while load(q)==load(old) {
+        if q==to {return 1}
+        q=q+8 old=old+8
+    }
+    return 0
+}
+// Is this name next? It is compared where it is. The place behind it or 0.
+func jnext(p,k) {
+    while 1 {
+        k=k+8
+        var w=load(k) var z=zeroByte(w)
+        if z!=0 {
+            z=z & (0-z)
+            if ((jword(p) ^ w) & ((z-1)>>7))!=0 {return 0}
+            p=p+((((z>>7) & 72340172838076673)*283686952306183)>>56)
+            // A backslash in front of the quote would make it part of the name.
+            if octet(p)!=34 or octet(p-1)==92 {return 0}
+            return p+1
+        }
+        if jword(p)!=w {return 0}
+        p=p+8
+    }
+}
+func jstring() {
+    var p=W_jAt+1 var short=jshort(p)
+    if short!=0 {return short}
+    var end=jplain(p)
+    if octet(end)==34 {W_jAt=end+1 return take(p,end-p)}
     while octet(end)!=34 {
         if octet(end)==92 {end=end+1}
         if octet(end)<32 {fail("Invalid JSON string")}
@@ -3110,7 +3221,7 @@ func jstring(cur) {
         }
         poke(q,c) q=q+1
     }
-    store(cur,end+1) return out
+    W_jAt=end+1 return out
 }
 func jdigits(p) {
     var start=p
@@ -3118,63 +3229,151 @@ func jdigits(p) {
     if p==start {fail("Expected JSON number")}
     return p
 }
-func jvalue(cur,depth) {
-    if depth>128 {fail("JSON nesting too deep")}
-    var c=jskip(cur) var p=load(cur)
-    if c==34 {return jstring(cur)}
-    if c==91 or c==123 {
-        var close=c+2 var out=0
-        if c==91 {out=list(0)} else {out=map()}
-        store(cur,p+1)
-        if jskip(cur)!=close {
-            while 1 {
-                if c==123 {
-                    if jskip(cur)!=34 {fail("Expected JSON key")}
-                    var key=jstring(cur)
-                    if jskip(cur)!=58 {fail("Expected ':'")}
-                    store(cur,load(cur)+1)
-                    set(out,key,jvalue(cur,depth+1))
-                } else {push(out,jvalue(cur,depth+1))}
-                if jskip(cur)==close {break}
-                if octet(load(cur))!=44 {fail("Expected ','")}
-                store(cur,load(cur)+1)
-            }
-        }
-        store(cur,load(cur)+1)
-        if c==123 {
-            var keys=t_keys(0,0,out,0) t_sort(0,0,keys,0)
-            var result=map() var j=0
-            while j<length(keys) {var name=iter(keys,j) set(result,name,lookup(out,name)) j=j+1}
-            return result
-        }
-        return out
+func jnumber() {
+    var start=W_jAt var p=start var c=octet(p) var decimal=0 var m=0 var scale=1
+    if c==45 {p=p+1 c=octet(p)}
+    var first=p
+    if c==48 {p=p+1 c=octet(p)}
+    else {
+        while c>=48 and c<=57 {m=m*10+c-48 p=p+1 c=octet(p)}
+        if p==first {fail("Expected JSON number")}
     }
-    if C_strncmp(p,"true",4)==0 {store(cur,p+4) return 6}
-    if C_strncmp(p,"false",5)==0 {store(cur,p+5) return 2}
-    if C_strncmp(p,"null",4)==0 {store(cur,p+4) return 0}
-    var start=p var decimal=0
-    if c==45 {p=p+1}
-    if octet(p)==48 {p=p+1} else {p=jdigits(p)}
-    if octet(p)==46 {decimal=1 p=jdigits(p+1)}
-    if octet(p)==101 or octet(p)==69 {
-        decimal=1 p=p+1
+    var count=p-first
+    if c==46 {
+        decimal=1 p=p+1 c=octet(p) var point=p
+        while c>=48 and c<=57 {m=m*10+c-48 scale=scale*10 p=p+1 c=octet(p)}
+        if p==point {fail("Expected JSON number")}
+        count=count+p-point
+    }
+    if c==101 or c==69 {
+        decimal=1 count=99 p=p+1
         if octet(p)==45 or octet(p)==43 {p=p+1}
         p=jdigits(p)
     }
-    store(cur,p)
+    W_jAt=p
+    var f=0
+    if count<=18 {
+        if decimal==0 {
+            if first!=start {m=0-m}
+            return integer(m)
+        }
+        // Both are exact, so the quotient is the nearest number there is.
+        if m<=9007199254740992 {
+            f=ddiv(i2d(m),i2d(scale))
+            if first!=start {f=f ^ (1<<63)}
+            return number(f)
+        }
+    }
     if decimal==0 {
         var err=C___errno_location() store32(err,0)
         var x=C_strtoll(start,0,10)
         if u32(err)==0 {return integer(x)}
     }
-    var f=readDouble(start,0)
+    f=readDouble(start,0)
     if 2047==((f>>52) & 2047) {fail("JSON number out of range")}
     return number(f)
 }
+// n rows lie at p. A name that comes twice has one row with the later value.
+// shape has the last map that was read at this depth. Objects in a file mostly
+// have the same names as the one before, and equal short names are the same
+// text, so one look at each will do.
+func jmap(p,n,shape) {
+    if n==0 {return map()}
+    var m=0
+    if n>126 {
+        m=map() grow(m,n)
+    } else {
+        m=alloc(48+n*16)
+        store(m,6) store(m+16,n) store(m+24,m+48)
+    }
+    var end=p+n*16 var q=p var i=0
+    if n<=16 {
+        var like=load(shape)
+        if like!=0 {
+            if load(like+8)==n {
+                like=load(like+24)
+                while q<end and load(q)==load(like) {q=q+16 like=like+16}
+                if q==end {
+                    C_memcpy(load(m+24),p,n*16) store(m+8,n)
+                    return m
+                }
+            }
+        }
+        store(shape,m) q=p
+    }
+    while q<end {
+        var k=load(q) var h=textHash(k)
+        var d=seekHash(m,k,h)
+        if d==0 {d=rowAdd(m,k,h)}
+        store(d+8,load(q+8))
+        q=q+16
+    }
+    return m
+}
+func jvalue(depth) {
+    if depth>128 {fail("JSON nesting too deep")}
+    var c=jskip() var p=W_jAt
+    if c==34 {return jstring()}
+    if c==91 or c==123 {
+        var from=W_jCount var out=0 var next=0
+        W_jAt=p+1
+        if c==91 {
+            if jskip()!=93 {
+                while 1 {
+                    var item=jvalue(depth+1)
+                    if W_jCount==W_jCap {jroom()}
+                    store(W_jWait+W_jCount*8,item) W_jCount=W_jCount+1
+                    next=jskip()
+                    W_jAt=W_jAt+1
+                    if next==93 {break}
+                    if next!=44 {fail("Expected ','")}
+                }
+            } else {W_jAt=W_jAt+1}
+            var n=W_jCount-from
+            out=list(n) C_memcpy(load(out+24),W_jWait+from*8,n*8) store(out+8,n)
+        } else {
+            var shape=W_jSeen+8320+(depth & 7)*8 var guess=0 var last=0
+            if load(shape)!=0 {guess=load(load(shape)+24) last=guess+load(load(shape)+8)*16}
+            if jskip()!=125 {
+                while 1 {
+                    if jskip()!=34 {fail("Expected JSON key")}
+                    var key=0
+                    if guess<last {
+                        var behind=jnext(W_jAt+1,load(guess))
+                        if behind!=0 {key=load(guess) W_jAt=behind}
+                        guess=guess+16
+                    }
+                    if key==0 {key=jstring()}
+                    if jskip()!=58 {fail("Expected ':'")}
+                    W_jAt=W_jAt+1
+                    if W_jCount+2>W_jCap {jroom()}
+                    store(W_jWait+W_jCount*8,key) W_jCount=W_jCount+2
+                    var value=jvalue(depth+1)
+                    store(W_jWait+(W_jCount-1)*8,value)
+                    next=jskip()
+                    W_jAt=W_jAt+1
+                    if next==125 {break}
+                    if next!=44 {fail("Expected ','")}
+                }
+            } else {W_jAt=W_jAt+1}
+            out=jmap(W_jWait+from*8,(W_jCount-from)/2,shape)
+        }
+        W_jCount=from
+        return out
+    }
+    if c==116 {if C_strncmp(p,"true",4)==0 {W_jAt=p+4 return 6}}
+    if c==102 {if C_strncmp(p,"false",5)==0 {W_jAt=p+5 return 2}}
+    if c==110 {if C_strncmp(p,"null",4)==0 {W_jAt=p+4 return 0}}
+    return jnumber()
+}
 func parseJSON(v) {
-    var p=cstr(v)
-    var item=jvalue(address(p),0)
-    if jskip(address(p))!=0 {fail("Trailing JSON input")}
+    if W_jSeen==0 {W_jSeen=raw(8384)}
+    elif W_jRuns!=W_gcRuns {C_memset(W_jSeen,0,8384)}
+    W_jRuns=W_gcRuns W_jCount=0 W_jAt=cstr(v)
+    var item=jvalue(0)
+    if jskip()!=0 {fail("Trailing JSON input")}
+    // The room for a large file is not kept for the small ones.
+    if W_jCap>65536 {C_free(W_jWait) W_jWait=0 W_jCap=0}
     return item
 }
 func m_json_decode(a,n) {return parseJSON(param(a,n,0))}

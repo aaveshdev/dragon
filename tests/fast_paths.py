@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as d:
         # screen frames keep at most four decimals; everything else is identical
         full['z']=[round(v,4) if isinstance(v,float) else v for v in full['z']]
         assert full==frame,lines
-        assert lines[4].startswith('{"a":') and lines[5].startswith('{"z":'),lines
+        assert lines[4].startswith('{"z":') and lines[5].startswith('{"z":'),lines
         results.append(lines)
     assert results[0]==results[1]
 print('PASS prehashed map keys, duplicate Unicode keys, map/list growth and GC, bound methods, canonical/fast JSON')

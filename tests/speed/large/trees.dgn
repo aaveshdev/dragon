@@ -1,0 +1,29 @@
+class Node {
+    left: Node
+    right: Node
+    func init(l: Node, r: Node) { this.left = l this.right = r }
+}
+
+func build(depth: int) -> Node {
+    if depth == 0 { return Node(null, null) }
+    return Node(build(depth - 1), build(depth - 1))
+}
+
+func check(t: Node) -> int {
+    if t.left == null { return 1 }
+    return 1 + check(t.left) + check(t.right)
+}
+
+func main(n: int) {
+    var deepest: int = n < 6 ? 6 : n
+    showln("stretch tree of depth " + str(deepest + 1) + "\t check: " + str(check(build(deepest + 1))))
+    var kept: Node = build(deepest)
+    for (var depth: int = 4; depth <= deepest; depth = depth + 2) {
+        var times: int = 1 << (deepest - depth + 4)
+        var sum: int = 0
+        for (var i: int = 0; i < times; i++) { sum = sum + check(build(depth)) }
+        showln(str(times) + "\t trees of depth " + str(depth) + "\t check: " + str(sum))
+    }
+    showln("long lived tree of depth " + str(deepest) + "\t check: " + str(check(kept)))
+}
+main(int(argv[0]))

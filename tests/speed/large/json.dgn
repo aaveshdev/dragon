@@ -1,0 +1,29 @@
+import "json"
+import "file"
+
+func main() {
+    var batch = json.decode(file.read_all(argv[0]))
+    var events = batch["events"]
+    var got: int = 0 var sent: int = 0 var late: int = 0 var errors: int = 0 var score: int = 0
+    for e in events {
+        got = got + e["bytes_in"]
+        sent = sent + e["bytes_out"]
+        late = late + e["latency_us"]
+        if e["status"] >= 500 { errors++ }
+        score = score + int(e["score"] * 4.0 + 0.5)
+    }
+    var text = json.encode(batch)
+    if len(argv) > 3 { file.write(argv[3], text) }
+
+    var count: int = 0 var small_in: int = 0 var small_errors: int = 0 var small_bytes: int = 0
+    for line in file.read_all(argv[1]).split("\n") {
+        if line == "" { continue }
+        var e = json.decode(line)
+        count++
+        small_in = small_in + e["bytes_in"]
+        if e["status"] >= 500 { small_errors++ }
+        small_bytes = small_bytes + len(json.encode(e))
+    }
+    showln("large_count=" + str(len(events)) + " large_bytes_in=" + str(got) + " large_bytes_out=" + str(sent) + " large_latency_us=" + str(late) + " large_errors=" + str(errors) + " large_score_q=" + str(score) + " large_reserialized_bytes=" + str(len(text)) + " small_count=" + str(count) + " small_bytes_in=" + str(small_in) + " small_errors=" + str(small_errors) + " small_reserialized_bytes=" + str(small_bytes))
+}
+main()

@@ -26,12 +26,12 @@ with tempfile.TemporaryDirectory() as td:
     src=tmp/'frame.dgn'
     frame={'z':[None,True,False,1,-9223372036854775808,9223372036854775807,1.25,-0.125,'é🙂\n\t"\\\r\b\f\x01'], 'a':{'z':4,'n':None,'a':[]},'large':{str(i):i for i in range(55)}}
     literal=json.dumps(frame,ensure_ascii=False,separators=(',',':'))
-    expected=json.dumps(frame,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    expected=literal
     src.write_text('import "json"\nvar frame=json.decode('+json.dumps(literal,ensure_ascii=False)+')\nshowln(json.encode(frame))\nvar m={"z":2,"a":1,"b":3}\nm.remove("a")\nm["q"]=4\nshowln(json.encode(m))\nvar items=[3,4,5]\nitems[1]=7\nshowln(json.encode(items))\nshowln(items[-1],items[99],len(items),1<2,1==2)\n')
     run(root/'dragon','-c',src,'-o',tmp/'frame')
     actual=run(tmp/'frame').splitlines()
     assert actual[0]==expected,(actual[0],expected)
-    assert actual[1:]==['{"b":3,"q":4,"z":2}','[3,7,5]','5 null 3 True False'],actual
+    assert actual[1:]==['{"z":2,"b":3,"q":4}','[3,7,5]','5 null 3 True False'],actual
     src.write_text('import "json"\nfunc main(){var l=[1,2,3] l[0]=2 showln(json.encode(l),l[1],len(l),l[0]<l[1],l[0]==l[1])}\nmain()\n')
     run(root/'dragon','-c',src,'--target','linux-arm64','-o',tmp/'arm')
     blob=(tmp/'arm').read_bytes()

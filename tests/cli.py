@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as t:
     r = run(['--repl'], input=session)
     out = r.stdout
     check('repl values', all(s in out for s in ['> 3\n', '> > 10\n', '6\n', '200\n']), out)
-    check('repl errors', 'Division by zero' in out and "Undefined variable 'undefined_thing'" in out, out)
+    check('repl errors', 'Division by zero' in out and "undefined variable 'undefined_thing'" in out, out)
     check('repl keeps state after errors', out.rstrip().endswith('5\n> ') or '> 5\n' in out, out)
 
     os.makedirs(os.path.join(t, 'mg'))

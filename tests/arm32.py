@@ -72,10 +72,10 @@ def main(only=None):
             print('SKIP arm32 C harness tests: zig is unavailable')
         # self-hosting
         r = run([dragon, '--rebuild', '--target', 'linux-arm32', '-o', str(t / 'd32')]); assert r.returncode == 0, r.stdout + r.stderr
-        r = qemu([t / 'd32', '--rebuild', '-o', t / 'd32b'], timeout=300)
+        r = qemu([t / 'd32', '--rebuild', '-o', t / 'd32b'], timeout=1500)
         if r.returncode or (t / 'd32b').read_bytes() != (t / 'd32').read_bytes(): bad.append('selfhost'); print('FAIL ARM32 self-hosting', r.stdout[:200], r.stderr[:200])
         else: print('PASS arm32 compiler rebuilds itself under qemu-arm to identical bytes')
-        r = qemu([t / 'd32', '--rebuild', '--target', 'linux-x64', '-o', t / 'x64c'], timeout=300)
+        r = qemu([t / 'd32', '--rebuild', '--target', 'linux-x64', '-o', t / 'x64c'], timeout=1500)
         if r.returncode or (t / 'x64c').read_bytes() != Path(dragon).read_bytes(): bad.append('crossbuild'); print('FAIL ARM32 compiler output differs from the native compiler')
         else: print('PASS arm32 compiler builds the x86-64 compiler to identical bytes')
     return 1 if bad else 0

@@ -359,7 +359,7 @@ func arroutine(name) {
 }
 func arwrite(o) {
     var op=o[0] var d=o[1] var a=o[2] var k=o[3]
-    if IR_SHORT[op]!=null and IR_HEAT[int(IR_NOW/2)]<(IR_COMPACT?11:2) and irshort(op,d,a,k) {return null}
+    if IR_SHORT[op]!=null and not IR_WORDS and IR_HEAT[int(IR_NOW/2)]<(IR_COMPACT?11:2) and irshort(op,d,a,k) {return null}
     if op=="label" {irmark(k) return null}
     if op=="jmp" {if not irfollows(k) {abranch(0x14000000,k)} return null}
     if d!=null and IR_WHERE[d]==null and IR_PURE[op]!=null {return null}
@@ -477,6 +477,11 @@ func arwrite(o) {
         var n1=arget(a[0],9) arexact(n1,cold2) x32(0x9e620000+n1*32+16)
         var n2=arget(a[1],9) arexact(n2,cold2) x32(0x9e620000+n2*32+17)
         ar3(0x1e601800,tof,16,17) irdonef(d,tof) xmark(back2)
+    }
+    elif op=="under" {
+        var back9=xlabel() var n3=arget(a[1],9)
+        arexact(n3,ircold("wholeRatio",[["k",k],["v",a[1]]],d,back9)) x32(0x9e620000+n3*32+17)
+        ar3(0x1e601800,tof,argetf(a[0],16),17) irdonef(d,tof) xmark(back9)
     }
     elif AR_FLOAT[op]!=null {ar3(AR_FLOAT[op],tof,argetf(a[0],16),argetf(a[1],17)) irdonef(d,tof)}
     elif op=="fmin" or op=="fmax" {

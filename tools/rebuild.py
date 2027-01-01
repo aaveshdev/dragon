@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = '.exe' if os.name == 'nt' else ''
 BOOTSTRAP = '1.0.9'
 TESTS = ['parity', 'typed', 'inferred_types', 'same_names', 'null_fields', 'short_texts', 'list_numbers', 'loop_ranges', 'loops_sums', 'loops_scaled',
-         'loops_counted', 'wide_loops', 'compact_objects', 'direct_objects', 'scalar_objects', 'gc_dense', 'shared_threads', 'modules', 'game_runtime',
+         'loops_counted', 'wide_loops', 'compact_objects', 'direct_objects', 'scalar_objects', 'gc_dense', 'dead_objects', 'json_texts', 'shared_threads', 'modules', 'game_runtime',
          'wasm', 'packages', 'subcommands']
 # One date for all steps, or a build around midnight would not repeat itself.
 os.environ.setdefault('DRAGON_BUILD_DATE', datetime.date.today().isoformat())

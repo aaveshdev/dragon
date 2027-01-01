@@ -211,6 +211,15 @@ func irf(e) {
     if kind=="F" and t=="Number" {return irop("fimm",1,[],e[2])}
     if t=="Ternary" and kind!=null {return irchoose(e,"F")}
     if t=="Binary" and kind=="X" {
+        var fixed=tliteral(e[3])
+        if fixed!=null {
+            // `1/n`: only the number below the line has to be made a decimal.
+            if fixed>-9007199254740992 and fixed<9007199254740992 {
+                var above=irop("fimm",1,[],float(fixed)) var below=iri(e[4])
+                irput("nonzero",null,[below],0)
+                return irop("under",1,[above,below],floor_int(fixed))
+            }
+        }
         var x=iri(e[3]) var y=iri(e[4])
         irput("nonzero",null,[y],0)
         return irop("quot",1,[x,y],0)
@@ -670,7 +679,7 @@ func irmake(e,maker) {
     for f in fields {if f[1]!="I" and f[1]!="F" {numbers=False}}
     var made=null
     if len(fields)>60 {made=irop("callr",2,[from],["declared"])}
-    else {made=irop("make",2,[from],[8+len(fields)*8,numbers])}
+    else {made=irop("make",2,[from],[8+len(fields)*8,numbers,"C:"+name])}
     IR_SAFE[str(made)]=1
     if maker[1]!=null {
         var owner=maker[2] var ps=[["this",owner]] var all=[made]
@@ -1799,7 +1808,7 @@ var IR_CONST={"add":"addi","mul":"muli","and":"andi","or":"ori","xor":"xori","sh
 // list, 3 the fields of an object, 4 the items of an ordinary list, 5 the
 // numbers of a packed one and 6 a global, which something may change.
 var IR_PURE={"affine":1,"sel":1,"add":1,"sub":1,"mul":1,"and":1,"or":1,"xor":1,"shl":1,"sar":1,"addi":1,"muli":1,"andi":1,"ori":1,"xori":1,"shli":1,"sari":1,
-    "neg":1,"iabs":1,"imin":1,"imax":1,"rem":1,"remi":1,"qfloor":1,"qfloori":1,"qboundi":1,"qtrunc":1,"qtrunci":1,"qint":1,"i2f":1,"f2i":1,"ffloor":1,"quot":1,
+    "neg":1,"iabs":1,"imin":1,"imax":1,"rem":1,"remi":1,"qfloor":1,"qfloori":1,"qboundi":1,"qtrunc":1,"qtrunci":1,"qint":1,"i2f":1,"f2i":1,"ffloor":1,"quot":1,"under":1,
     "fadd":1,"fsub":1,"fmul":1,"fdiv":1,"fneg":1,"fabs":1,"fsqrt":1,"fmin":1,"fmax":1,"fimm":1,"imm":1,"text":1,"code":1,"numlit":1,"tag":7,
     "fbits":1,"fword":1,"cut":1,"set":1,"tagtext":1,"box":1,"litem":4,"lfast":5,"lhead":2,"llen":2,"ldata":2,"ofp":2,"old":3,"oldz":3,"gref":6}
 // Checks: once passed, the same check passes again. Reads that can fail.
@@ -2209,6 +2218,8 @@ func irsimple(ops,once) {
     // A versioned, path-local proof of a nonnegative 31-bit value. Unlike
     // an inferred type, this is invalidated on writes and control-flow joins.
     var bounded=fill_list(n,null)
+    // Values that were found to be null or an object of a class: [class, version, place]
+    var proven=fill_list(n,null)
     var seen={} var out=[] var clock=[0,0,0,0,0,0,0,0,0] var field={}
     // Facts are kept with the place where they were found. A label ends those
     // found on the way there that others may not have taken.
@@ -2275,9 +2286,25 @@ func irsimple(ops,once) {
             var place=iraddress(op,args,made,ver)
             if place!=null {args=place[0] k=place[1]}
         }
+        var sort=null
+        if op=="chk" and k[0][0]=="C" {
+            sort=k[0]
+            var had=proven[args[0]]
+            if had!=null and had[0]==sort and had[1]==ver[args[0]] and alive[had[2]] {op="mov" k=0}
+        }
+        elif op=="make" and len(k)>2 {sort=k[2]}
+        elif op=="mov" {
+            var had2=proven[args[0]]
+            if had2!=null and had2[1]==ver[args[0]] and alive[had2[2]] {sort=had2[0]}
+        }
+        if sort!=null {
+            // The check says as much about the value it looked at.
+            if op=="chk" {proven[args[0]]=[sort,ver[args[0]],i]}
+            proven[d]=[sort,ver[d]+1,i]
+        }
         if op=="mov" {
             var src=args[0]
-            if src==d {continue}
+            if src==d {proven[d]=sort==null?null:[sort,ver[d],i] continue}
             var value=irvalue(src,known,once)
             if value!=null and IR_CLS[d]!=1 {op="imm" args=[] k=value}
             elif IR_CLS[d]==1 and once[src]!=null {op="fimm" args=[] k=once[src][3]}
@@ -2339,6 +2366,8 @@ func irsimple(ops,once) {
             }
         } elif key!=null {seen[key]=[0,0,i]}
         out.push([op,d,args,k])
+        // Past a jump that is taken for null there is something.
+        if op=="bri" and k[0]=="==" and k[2]==0 {here[args[0]]=ver[args[0]] asked[args[0]]=i}
         ireffect(op,k,clock,field)
         // The field has this value now, if there is an object at all.
         if op=="ost" and k[1] {
@@ -2734,6 +2763,28 @@ func irover(calls) {
     return over
 }
 func irspill(v) {IR_WHERE[v]=mslot(1)}
+// Before a loop: a register or a place in the frame may still hold an object
+// that is no longer used. A collection would take it for one that is, with all
+// it refers to, for as long as the loop runs.
+func irforget(at) {
+    if at==0 or not IR_LOOPS.contains(IR_OPS[at][3]) or IR_HEAT[at]>10 {return null}
+    var before=IR_OPS[at-1][0]
+    if before=="jmp" or before=="ret" or before=="tail" {return null}
+    var busy={} var old={} var now=at*2
+    for p in IR_PARAMS {if IR_WHERE[p]!=null and IR_TO[p]>=now {busy[str(IR_WHERE[p])]=1}}
+    for v in IR_LINE {
+        var where=IR_WHERE[v]
+        if where==null or IR_CLS[v]==1 {continue}
+        if IR_TO[v]>=now {if IR_FROM[v]<=now {busy[str(where)]=1}}
+        elif IR_CLS[v]==2 and (where<0 or IR_HIGH.contains(where)) {old[str(where)]=where}
+    }
+    for w in old.values() {
+        if busy[str(w)]!=null {continue}
+        if ARM {if w<0 {arstore(31,29,w)} else {arconst(w,0)}}
+        elif w<0 {ie(0,True,[199],0,w) x32(0)}
+        else {irload(w,0)}
+    }
+}
 func irworth(v,weight) {return weight[v]/(IR_TO[v]-IR_FROM[v]+4)}
 func irspan(v,at) {
     if IR_FROM[v]== -9 or at<IR_FROM[v] {IR_FROM[v]=at}
@@ -3160,6 +3211,7 @@ func iremit(lab,built) {
             aside.push([away,at+1,past,o[3][1]])
             at=past continue
         }
+        if IR_POLL!=0 and IR_OPS[at][0]=="label" and IR_HEAT[at]>=10 {irforget(at)}
         if ARM {arwrite(IR_OPS[at])} else {irwrite(IR_OPS[at])}
         at=at+1
     }
@@ -3780,7 +3832,8 @@ func irpad() {
 }
 func irwrite(o) {
     var op=o[0] var d=o[1] var a=o[2] var k=o[3]
-    if IR_SHORT[op]!=null and IR_HEAT[int(IR_NOW/2)]<(IR_COMPACT?11:2) and irshort(op,d,a,k) {return null}
+    // The shared ways may collect, which the runtime does not expect.
+    if IR_SHORT[op]!=null and not IR_WORDS and IR_HEAT[int(IR_NOW/2)]<(IR_COMPACT?11:2) and irshort(op,d,a,k) {return null}
     if op=="label" {irmark(k) return null}
     if op=="jmp" {if not irfollows(k) {xjmp(k)} return null}
     if d!=null and IR_WHERE[d]==null and IR_PURE[op]!=null {return null}
@@ -3974,6 +4027,13 @@ func irwrite(o) {
         x("0f57c00f57c9")
         ie(242,True,[15,42],0,irat(a[0])) ie(242,True,[15,42],1,irat(a[1]))
         x("f20f5ec1") irdonef(d,0) xmark(back2)
+    }
+    elif op=="under" {
+        var back9=xlabel()
+        irload(1,9007199254740992)
+        irmove(0,irat(a[1])) x("4801c848c1e836") xj(133,ircold("wholeRatio",[["k",k],["v",a[1]]],d,back9))
+        x("0f57c9") ie(242,True,[15,42],1,irat(a[1]))
+        irmovef(0,irat(a[0])) x("f20f5ec1") irdonef(d,0) xmark(back9)
     }
     elif IR_SSE[op]!=null {
         var x0=irat(a[0]) var x1=irat(a[1]) var to6=irtarget0(d,0)
