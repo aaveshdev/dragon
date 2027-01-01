@@ -4,6 +4,6 @@ func setup() {
     LCD_begin(12,11,5,4,3,2,16,2)
     LCD_print("Dragon firmware")
     LCD_cursor(0,1)
-    LCD_print("Direct AVR")
+    LCD_print("Dragon AVR")
 }
 func loop() {}

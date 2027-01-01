@@ -1,0 +1,33 @@
+// Variables of the same name in different blocks are different variables, of any type.
+func first(a: list[int]) { var t: int = a[0] return t }
+if True { var b: list[int] = [7, 8] showln(first(b), b, typeof(b[0])) }
+if True { var b: list[float] = [1.5, 2] showln(b, typeof(b[1])) }
+if True { var b: list[int] = [9] b.push(4611686018427387904) showln(first(b), b) }
+if True { var b: list[str] = ["x", "y"] showln(b.join("-")) }
+for b in ["loop", "over"] { showln(b) }
+func inner(pick) {
+    if pick { var c: list[float] = [1.5] c.push(2) showln(c) }
+    else { var c: list[int] = [7, 8] c[0] = c[1] + 1 showln(first(c), c) }
+    if pick { var c: str = "text" c = c + "!" showln(c) }
+    for (var c: int = 0; c < 2; c++) { show(c, "") }
+    for (var c: float = 0.5; c < 2; c = c + 1) { show(c, "") }
+    showln("")
+    try { var c: int = 5 raise "x" + str(c) } catch(c) { showln(c) }
+    if pick { var c: list[list[float]] = [[1, 2], [3]] showln(c[0][1] / 4) }
+    var keep = []
+    if pick { var d: list[float] = [0.5] keep.push(func() { d.push(1) return d }) }
+    if pick { var d: list[int] = [5] keep.push(func() { d.push(6) return d }) var e = 1 }
+    for f in keep { f() showln(f()) }
+    if pick { var e = {"d": 1, "e": 2} showln(e.e, e["d"]) }
+    if pick { var e: float = 3 showln(e / 2) }
+    if pick { var e: int = 3 showln(floor_int(e / 2)) }
+    switch pick { case True: { var g: list[float] = [2] showln(g) } default: { var g = "other" showln(g) } }
+}
+inner(True) inner(False)
+class Box { size: float func init() { this.size = 2 } func twice() { if True { var size: int = 4 showln(size) } if True { var size: list[float] = [this.size] return size } } }
+showln(Box().twice())
+var shared = 1
+func count() { shared = shared + 1 if shared > 2 { var shared: list[float] = [9] showln(shared) } return shared }
+if True { var a: Box = Box() showln(a.size) }
+if True { var a: list[Box] = [Box(), Box()] showln(len(a), a[1].size) }
+if True { var a = 7 showln(a) }

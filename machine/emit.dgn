@@ -131,15 +131,20 @@ func mbin(e) {
         mtwo(fn,d)
     }
 }
-// Map capacity is limited by the runtime allocation bound, so the low
-// 32 bits of djb2 are sufficient for every possible bucket mask.
+// The same as maphash in rt.dgn. A map has fewer than 2^32 places, so the low
+// 32 bits are enough.
 func mkeyhash(name) {
-    var h=5381
+    var h=5381 var w=0 var at=0
     for c in bytes(name) {
         if c==0 {break}
-        h=(h*33+c) & 4294967295
+        w=w | (c<<at) at=at+8
+        if at==64 {
+            h=(h ^ w)*-7046029254386353131
+            h=h ^ (h>>32) w=0 at=0
+        }
     }
-    return h
+    h=(h ^ w)*-7046029254386353131
+    return (h ^ (h>>32)) & 4294967295
 }
 func msetfield(obj,name) {
     mi("arg2") mtag(name) mi("arg1") marg(0,obj)
@@ -551,7 +556,7 @@ func miterstore(name) {
     } else {mstore(key)}
 }
 
-// Direct module calls do not need a map of every export. Track references
+// Calls into a module do not need a map of every export. Track references
 // which actually escape as values so unused shared libraries stay absent.
 var M_ESC={}
 func moduleUsage(tree) {

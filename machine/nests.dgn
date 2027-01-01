@@ -1,0 +1,391 @@
+// Loops for the routines in nestcode(). See the end of wide.dgn for their shape.
+var NE=null          // the loop being looked at
+var NE_NEED={}       // routines in use
+func neno(why) {raise "nest: "+why}
+func nests() {
+    if ARM or IR_COMPACT or IR_WORDS or METAL or M_PAR or M_LIB or len(IR_LOOPS)==0 or os.getenv("DRAGON_NESTS")=="0" {return False}
+    var some=False
+    for label in IR_LOOPS {
+        var ops=IR_OPS var cls=len(IR_CLS) var add=null
+        try {add=neplan(label)} catch(reason) {
+            if not reason.starts_with("nest: ") {raise reason}
+            add=null
+        }
+        IR_OPS=ops
+        if add==null {while len(IR_CLS)>cls {IR_CLS.pop()} continue}
+        if IR_RANGE_TRACE {showln("nest:",M_HINT,label)}
+        some=True
+        var out=[] var n=0
+        for o in ops {
+            // The ordinary loop begins at a label of its own, so that later
+            // passes still see one way into it.
+            if n==NE["start"] {for one in add {out.push(one)} out.push(["label",null,[],NE["label"]])}
+            out.push(o)
+            if n==NE["end"] and NE["fresh"] {out.push(["label",null,[],NE["after"]])}
+            n=n+1
+        }
+        IR_OPS=out
+    }
+    return some
+}
+// The single way in and the single way back of a loop.
+func nespan(label,from,to) {
+    var start=-1 var end=-1 var i=from
+    while i<=to {
+        var o=IR_OPS[i]
+        if o[0]=="label" {if o[3]==label {start=i}}
+        elif irtarget(o)==label {
+            if end>=0 {neno("two ways back")}
+            end=i
+        }
+        i=i+1
+    }
+    if start<0 or end<=start {neno("no loop")}
+    return [start,end]
+}
+func neplan(label) {
+    var span=nespan(label,0,len(IR_OPS)-1) var start=span[0] var end=span[1]
+    if end-start>48 {neno("long")}
+    var last=IR_OPS[end]
+    if last[0]!="br" and last[0]!="bri" {neno("end")}
+    var index=last[2][0] var defs={} var inside={} var i=0 var inner=null
+    for l in IR_LOOPS {
+        if l!=label {
+            i=start+1
+            while i<end {if IR_OPS[i][0]=="label" and IR_OPS[i][3]==l {if inner!=null {neno("three loops")} inner=l} i=i+1}
+        }
+    }
+    i=start
+    while i<=end {
+        var o1=IR_OPS[i]
+        if o1[0]=="label" {inside[o1[3]]=i}
+        if o1[1]!=null {
+            var d=str(o1[1])
+            if defs[d]==null {defs[d]=[]}
+            defs[d].push([i,o1])
+        }
+        i=i+1
+    }
+    i=0
+    for o2 in IR_OPS {
+        var to=irtarget(o2)
+        if to!=null and inside[to]!=null and (i<start or i>end) {neno("another way in")}
+        if i<start or i>end {
+            // What the loop makes must not be asked for later, but for its index.
+            for a in o2[2] {if defs[str(a)]!=null and a!=index {neno("used later")}}
+        }
+        i=i+1
+    }
+    for p in IR_PARAMS {if defs[str(p)]!=null and p!=index {neno("argument")}}
+    var step=nestep(defs,index) var cc=last[3][0]
+    if step==1 and cc!="<" and cc!="<=" or step==-1 and cc!=">" and cc!=">=" {neno("direction")}
+    if last[0]=="br" and defs[str(last[2][1])]!=null {neno("limit")}
+    // Without anything read later its last value has to be right all the same.
+    var after=end+1<len(IR_OPS) and IR_OPS[end+1][0]=="label"?IR_OPS[end+1][3]:null
+    NE={"start":start,"end":end,"defs":defs,"index":index,"last":last,"step":step,"inside":inside,"after":after ?? xlabel(),"fresh":after==null,"label":xlabel()}
+    var ops=IR_OPS IR_OPS=[]
+    if inner!=null {
+        if step!=1 {neno("direction")}
+        nepair(ops,inner)
+    } else {nepick(ops)}
+    return IR_OPS
+}
+func nestep(defs,index) {
+    var s=defs[str(index)]
+    if s==null or len(s)!=1 or IR_CLS[index]!=0 {neno("index")}
+    var o=s[0][1]
+    if o[0]!="addi" or o[2][0]!=index or o[3]!=1 and o[3]!=-1 {neno("step")}
+    return o[3]
+}
+// A place in a list as start + x*(steps of the outer loop) + y*(steps of the
+// inner one), where x and y do not change. Counts are small numbers or values.
+// Returns the start as a value, x and y.
+func neline(v,at,depth) {
+    if depth>10 {neno("deep")}
+    var fixed=NE["fixed"][str(v)]
+    if fixed!=null {return fixed}
+    var d=NE["defs"][str(v)]
+    if d==null {
+        if IR_CLS[v]!=0 {neno("kind")}
+        return [v,0,0]
+    }
+    if len(d)!=1 or d[0][0]>=at {neno("order")}
+    var o=d[0][1] var a=o[2] var k=o[3] var op=o[0] var got=null
+    if op=="imm" {got=[irimm(k),0,0]}
+    elif op=="mov" {got=neline(a[0],d[0][0],depth+1)}
+    elif op=="addi" {
+        var x=neline(a[0],d[0][0],depth+1) got=[irop("addi",0,[x[0]],k),x[1],x[2]]
+    }
+    elif op=="add" or op=="sub" {
+        var p=neline(a[0],d[0][0],depth+1) var q=neline(a[1],d[0][0],depth+1)
+        if op=="sub" and (q[1]!=0 or q[2]!=0) {neno("backwards")}
+        got=[irop(op,0,[p[0],q[0]],0),nesum(p[1],q[1]),nesum(p[2],q[2])]
+    }
+    elif op=="mul" or op=="muli" or op=="shli" {
+        var m=neline(a[0],d[0][0],depth+1) var by=null var name="mul"
+        if op=="mul" {
+            by=neline(a[1],d[0][0],depth+1)
+            if m[1]==0 and m[2]==0 {var swap=m m=by by=swap}
+            if by[1]!=0 or by[2]!=0 {neno("square")}
+            by=by[0]
+        } else {
+            if op=="shli" {if k<0 or k>30 {neno("shift")} k=1<<k}
+            if k<0 or not irsmall(k) {neno("factor")}
+            by=irimm(k)
+        }
+        got=[irop("mul",0,[m[0],by],0),netimes(m[1],by),netimes(m[2],by)]
+    }
+    else {neno("index "+op)}
+    NE["fixed"][str(v)]=got
+    return got
+}
+func nesum(x,y) {if x==0 {return y} if y==0 {return x} neno("two factors")}
+func netimes(x,by) {if x==0 {return 0} if x==1 {return ["v",by]} neno("two factors")}
+func neslow(v,op,k) {irput("bri",null,[v],[op,NE["label"],k])}
+// Leave unless 0<v<2^31.
+func necount(v) {neslow(v,"<=",0) neslow(v,">",2147483647)}
+// How often a loop runs that is at index now: limit-index, and one more for <=.
+func neruns(index,last,step) {
+    var limit=last[0]=="br"?last[2][1]:irimm(last[3][2])
+    // Far from the ends of the numbers, so that the difference is right.
+    neslow(index,"<",-2147483648) neslow(index,">",2147483647) neslow(limit,"<",-2147483648) neslow(limit,">",2147483647)
+    var n=step==1?irop("sub",0,[limit,index],0):irop("sub",0,[index,limit],0)
+    if last[3][0]=="<=" or last[3][0]==">=" {n=irop("addi",0,[n],1)}
+    necount(n)
+    return n
+}
+// Show that a place is within its list on every step; the address of the first.
+func neaddress(list,line,outer,inner) {
+    var length=list[1] var data=list[2]
+    for v in list {if NE["defs"][str(v)]!=null {neno("list")}}
+    var first=line[0] var last=first
+    neslow(first,"<",0)
+    irput("br",null,[first,length],[">=",NE["label"]])
+    for one in [[line[1],outer],[line[2],inner]] {
+        var by=one[0]
+        if by==0 {continue}
+        var most=irop("addi",0,[one[1]],-1)
+        if by!=1 {
+            by=by[1] neslow(by,"<",0) neslow(by,">",2147483647)
+            most=irop("mul",0,[most,by],0)
+        }
+        last=irop("add",0,[last,most],0)
+    }
+    if last!=first {irput("br",null,[last,length],[">=",NE["label"]])}
+    return irop("add",0,[data,irop("shli",0,[first],3)],0)
+}
+func necall(name,args) {
+    NE_NEED[name]=1
+    return irop("call",0,args,["i:"+name,null])
+}
+// Go on where the routine stopped.
+func nedone(done) {
+    var i=NE["index"] var last=NE["last"]
+    irput(NE["step"]==1?"add":"sub",i,[i,done],0)
+    var k=[] for x in last[3] {k.push(x)} k[0]=IR_NOT[k[0]] k[1]=NE["after"]
+    irput(last[0],null,last[2],k)
+}
+func nedef(v,at) {
+    var d=NE["defs"][str(v)]
+    if d==null or len(d)!=1 or d[0][0]>=at {neno("order")}
+    return d[0][1]
+}
+func neplain(o) {return ["label","poll","hold"].contains(o[0])}
+var NE_INDEX={"add":1,"addi":1,"sub":1,"mul":1,"muli":1,"shli":1,"imm":1,"mov":1}
+
+// for j {s=0  for k {s=s+a[..k..]*b[..k..+j]}  c[..+j]=s}
+func nepair(ops,label) {
+    var start=NE["start"] var end=NE["end"] var from=-1 var to=-1 var i=start+1
+    while i<end {
+        if ops[i][0]=="label" and ops[i][3]==label {from=i}
+        elif irtarget(ops[i])==label {if to>=0 {neno("ways back")} to=i}
+        i=i+1
+    }
+    if from<0 or to<from {neno("inner")}
+    var last=ops[to]
+    if last[0]!="br" and last[0]!="bri" or last[3][0]!="<" and last[3][0]!="<=" {neno("inner end")}
+    var k=last[2][0] var defs=NE["defs"]
+    if last[0]=="br" and defs[str(last[2][1])]!=null {neno("inner limit")}
+    // The inner index: set once ahead, one more on each step.
+    var ks=defs[str(k)]
+    if ks==null or len(ks)!=2 or ks[0][0]>from or ks[1][0]<from or ks[0][1][0]!="imm" {neno("inner index")}
+    var next=ks[1][1]
+    if next[0]!="addi" or next[2][0]!=k or next[3]!=1 {neno("inner step")}
+    // What is there has to be the sum, the store and places, nothing else.
+    var acc=null var sum=null var store=null var reads=[] var skip=null
+    i=start+1
+    while i<end {
+        var o=ops[i] var op=o[0]
+        if neplain(o) or i==to {i=i+1 continue}
+        if i>from and i<to {
+            if op=="lrow" or op=="lget" {reads.push([i,o])}
+            elif op=="add" and o[2][0]==o[1] or op=="fadd" and o[2][0]==o[1] {
+                if sum!=null {neno("two sums")}
+                sum=[i,o] acc=o[1]
+            }
+            elif op=="part" or op=="unbox" or op=="fmul" or op=="mul" or NE_INDEX[op]!=null {}
+            else {neno(op)}
+        } elif op=="vset" or op=="lset" {
+            if store!=null or i<to {neno("two stores")}
+            store=[i,o]
+        } elif i<from and (op=="bri" or op=="br") {
+            // Past the inner loop when it has nothing to do.
+            if skip!=null or ops[i+1][0]!="label" and i+1!=from or NE["inside"][irtarget(o)]!=to+1 {neno("branch")}
+            skip=o
+        }
+        elif op=="tag" and i>to or op=="fimm" and i<from or NE_INDEX[op]!=null {}
+        else {neno(op)}
+        i=i+1
+    }
+    if sum==null or store==null or len(reads)!=2 {neno("not a sum")}
+    var real=sum[1][0]=="fadd"
+    var begins=defs[str(acc)]
+    if len(begins)!=2 or begins[0][0]>from or begins[0][1][0]!=(real?"fimm":"imm") {neno("sum")}
+    if real {if begins[0][1][3]!=0.0 or str(begins[0][1][3]).starts_with("-") {neno("sum starts")}} elif begins[0][1][3]!=0 {neno("sum starts")}
+    var product=nedef(sum[1][2][1],sum[0])
+    if product[0]!=(real?"fmul":"mul") {neno("product")}
+    var value=store[1][2][4]
+    if real {if store[1][0]!="lset" or value!=acc {neno("stored")}}
+    else {
+        if store[1][0]!="vset" {neno("stored")}
+        var tagged=nedef(value,store[0]) if tagged[0]!="tag" or tagged[2][0]!=acc {neno("stored")}
+    }
+    // The two factors, in the order of the loop.
+    var rows=[]
+    for f in product[2] {
+        var g=nedef(f,to)
+        if real {if g[0]!="lget" {neno("factor")}}
+        else {
+            if g[0]!="part" and g[0]!="unbox" or IR_CLS[f]!=0 {neno("factor")}
+            g=nedef(g[2][0],to) if g[0]!="lrow" {neno("factor")}
+        }
+        rows.push(g)
+    }
+    if rows[0]==rows[1] and product[2][0]==product[2][1] {neno("square")}
+    for r in reads {if r[1]!=rows[0] and r[1]!=rows[1] {neno("another read")}}
+    // Nothing else may use what these make.
+    i=start+1
+    while i<end {
+        for a in ops[i][2] {
+            if a==acc and i!=sum[0] and ops[i]!=store[1] and ops[i][0]!="tag" {neno("sum used")}
+        }
+        i=i+1
+    }
+    var j=NE["index"]
+    NE["fixed"]={} NE["fixed"][str(j)]=[j,1,0] NE["fixed"][str(k)]=[irimm(ks[0][1][3]),0,1]
+    var lanes=neruns(j,NE["last"],1) neslow(lanes,"<",4)
+    var runs=neruns(NE["fixed"][str(k)][0],last,1)
+    var x=neline(rows[0][2][3],to,0) var y=neline(rows[1][2][3],to,0)
+    if x[1]!=0 {var swap=x x=y y=swap var other=rows[0] rows=[rows[1],other]}
+    if x[1]!=0 or y[1]!=1 {neno("columns")}
+    var z=neline(store[1][2][3],store[0],0)
+    if z[1]!=1 or z[2]!=0 {neno("target")}
+    var to2=store[1][2]
+    for one in rows {irput("br",null,[one[2][2],to2[2]],["==",NE["label"]])}
+    var pa=neaddress([rows[0][2][0],rows[0][2][1],rows[0][2][2]],x,lanes,runs)
+    var pb=neaddress([rows[1][2][0],rows[1][2][1],rows[1][2][2]],y,lanes,runs)
+    var pc=neaddress([to2[0],to2[1],to2[2]],z,lanes,runs)
+    var strides=irop("add",0,[nefactor(x[2]),irop("shli",0,[nefactor(y[2])],32)],0)
+    nedone(necall(real?"nestF":"nestI",[pa,pb,strides,runs,pc,lanes]))
+}
+func nefactor(f) {return f==0 or f==1?irimm(f):f[1]}
+
+// for c {t=a[c+x]+v  if t>b[c+y] {b[c+y]=t}}
+func nepick(ops) {
+    var start=NE["start"] var end=NE["end"] var test=null var store=null var reads=[] var i=start+1 var first=-1
+    while i<end {
+        var o=ops[i] var op=o[0]
+        if neplain(o) {i=i+1 continue}
+        if op=="vibr" {if test!=null {neno("two tests")} test=o first=i}
+        elif op=="lrow" {if test!=null {neno("late read")} reads.push(o)}
+        elif op=="vset" {if store!=null or test==null {neno("store")} store=[i,o]}
+        elif op=="jmp" {
+            // Over the empty other way.
+            var past=NE["inside"][o[3]] if past==null or past<i {neno("jump")}
+            var n=i+1 while n<past {if not neplain(ops[n]) {neno("other way")} n=n+1}
+        }
+        elif op=="tag" or op=="part" or op=="unbox" or NE_INDEX[op]!=null {}
+        else {neno(op)}
+        i=i+1
+    }
+    if test==null or store==null or len(reads)<1 or len(reads)>2 {neno("not a choice")}
+    var gone=NE["inside"][irtarget(test)]
+    if gone==null or gone<store[0] {neno("test")}
+    // Between the test and the store, and after it, only what belongs to them.
+    i=first+1
+    while i<end {
+        var b=ops[i]
+        if i>store[0] and b[1]!=null and b[1]!=NE["index"] {neno("after the store")}
+        if i<store[0] and b[1]!=null and b[0]!="tag" and NE_INDEX[b[0]]==null {neno("before the store")}
+        if i<gone and b[1]==NE["index"] {neno("step left out")}
+        i=i+1
+    }
+    // vibr jumps over when item<t is not so: [item,t] ["<",over,False].
+    var relation=test[3][0] if test[3][2] {neno("sense")}
+    if relation!="<" and relation!="<=" and relation!=">" and relation!=">=" {neno("relation")}
+    var t=test[2][1] var item=nedef(test[2][0],first)
+    if item[0]!="lrow" {neno("item")}
+    var tagged=nedef(store[1][2][4],store[0]) if tagged[0]!="tag" or tagged[2][0]!=t {neno("stored")}
+    var c=NE["index"] NE["fixed"]={} NE["fixed"][str(c)]=[c,1,0]
+    var runs=neruns(c,NE["last"],NE["step"]) neslow(runs,"<",8)
+    // The sum: something read and something that stays.
+    var made=nedef(t,first) var plus=irimm(0) var k=0
+    if made[0]=="add" {
+        var left=NE["defs"][str(made[2][0])]
+        plus=left==null?made[2][0]:made[2][1] if NE["defs"][str(plus)]!=null or IR_CLS[plus]!=0 {neno("added")}
+        made=nedef(left==null?made[2][1]:made[2][0],first)
+    } elif made[0]=="addi" {k=made[3] if not irsmall(k) {neno("added")} plus=irimm(k) made=nedef(made[2][0],first)}
+    if made[0]!="part" and made[0]!="unbox" {neno("sum")}
+    var source=nedef(made[2][0],first) if source[0]!="lrow" {neno("sum")}
+    for r in reads {if r!=source and r!=item {neno("another read")}}
+    neslow(plus,"<",-1000000000) neslow(plus,">",1000000000)
+    var to=store[1][2] var x=neline(source[2][3],first,0) var y=neline(item[2][3],first,0)
+    // The same place is tested and stored.
+    if item[2][0]!=to[0] or item[2][3]!=to[3] or x[1]!=1 or y[1]!=1 {neno("places")}
+    var from=nerun([source[2][0],source[2][1],source[2][2]],x,runs) var into=nerun([to[0],to[1],to[2]],y,runs)
+    var mode=(NE["step"]==1?0:1)+(relation.starts_with("<")?0:2)
+    nedone(necall("pickI",[into,from,irop("add",0,[plus,plus],0),runs,irimm(mode)]))
+}
+// As neaddress, for an index that may go down.
+func nerun(list,line,runs) {
+    if NE["step"]==1 {return neaddress(list,line,runs,runs)}
+    for v in list {if NE["defs"][str(v)]!=null {neno("list")}}
+    var lowest=irop("sub",0,[line[0],irop("addi",0,[runs],-1)],0)
+    neslow(lowest,"<",0) neslow(line[0],"<",0)
+    irput("br",null,[line[0],list[1]],[">=",NE["label"]])
+    return irop("add",0,[list[2],irop("shli",0,[line[0]],3)],0)
+}
+
+// The routines, for x64 with AVX2. Without it they answer 0.
+// nestI, nestF: rdi and rsi first places of a and b, rdx their steps from one k
+//   to the next, rcx how many k, r8 first place of c, r9 how many j.
+// pickI: rdi first place of b, rsi of a, rdx twice what is added, rcx how many,
+//   r8 1 when downwards, 2 for the smaller one.
+var NE_CODE={
+"nestI":["31c053415441554c63d249c1e20348c1fa204c8d1cd500000000bbffffffffc461f96efbc4427d59ffc4410d76f6c44105d4efc44115efee488d58084c39cb0f8fbf00000048",
+    "89fb4c8d24c64989cdc5f9efc0c5f1efc9c5c9eff60f1f440000c4e27d591bc4c165d4e7c5cdebf4c5e573d301c4c17e6f2c24c4c155d4e7c5cdebf4c5d573d501c4e25528eb",
+    "c5fdd4c5c4c17e6f6c2420c4c155d4e7c5cdebf4c5d573d501c4e25528ebc5f5d4cd4c01d34d01dc49ffcd75a7c4c27d17f50f85bf000000c5fdd4d0c5f5d4d9c5edefc0c5e5",
+    "efc9c5f5ebc0c5fd50d885db0f859f000000c4c16dfbd6c4c165fbdec4c17e7f14c0c4c17e7f5cc0204883c008e934ffffff488d58044c39cb7f764889fb4c8d24c64989cdc5",
+    "f9efc0c5c9eff690c4e27d591bc4c165d4e7c5cdebf4c5e573d301c4c17e6f2c24c4c155d4e7c5cdebf4c5d573d501c4e25528ebc5fdd4c54c01d34d01dc49ffcd75c5c4c27d",
+    "17f57521c5fdd4d0c5edefc0c5fd50d885db7511c4c16dfbd6c4c17e7f14c04883c004eb81c5f877415d415c5bc3"],
+"nestF":["31c053415441554c63d249c1e20348c1fa204c8d1cd500000000488d58104c39cb7f7c4889fb4c8d24c64989cdc5f957c0c5f157c9c5e957d2c5e157db0f1f00c4e27d1923c4",
+    "c15d592c24c5fd58c5c4c15d59742420c5f558cec4c15d596c2440c5ed58d5c4c15d59742460c5e558de4c01d34d01dc49ffcd75c5c4c17d1104c0c4c17d114cc020c4c17d11",
+    "54c040c4c17d115cc0604883c010e97bffffff488d58044c39cb7f3e4889fb4c8d24c64989cdc5f957c0662e0f1f840000000000c4e27d1923c4c15d592c24c5fd58c54c01d3",
+    "4d01dc49ffcd75e6c4c17d1104c04883c004ebb9c5f877415d415c5bc3"],
+"pickI":["31c04989f14929f941ba4000000041f6c001740e49f7da49f7d94883ef384883ee384d85c9790a4983f9c00f8f390100004883e9070f8e2f010000c461f96efac4427d59ff41",
+    "b90100000049c1e13ec441f96ef1c4427d59f641f6c0020f858d00000066662e0f1f8400000000006690c5fe6f06c5fe6f4e20c5fe6f17c5fe6f5f20c4c17dd4eec4c175d4f6",
+    "c5cdebedc5f5dbe0c5dddbe2c5dddbe3c5dd73f43fc5d5dfecc57d50cd4183f90f0f85b4000000c4c17dd4c7c4c175d4cfc4e27d37eac4e27537f3c4e36d4bd050c4e3654bd9",
+    "60c5fe7f17c5fe7f5f204c01d74c01d64883c0084839c87c85eb7a0f1f00c5fe6f06c5fe6f4e20c5fe6f17c5fe6f5f20c4c17dd4eec4c175d4f6c5cdebedc5f5dbe0c5dddbe2",
+    "c5dddbe3c5dd73f43fc5d5dfecc57d50cd4183f90f7538c4c17dd4c7c4c175d4cfc4e26d37e8c4e26537f1c4e36d4bd050c4e3654bd960c5fe7f17c5fe7f5f204c01d74c01d6",
+    "4883c0084839c87c89c5f877c3"]}
+func nestcode() {
+    for name in g_set_keys_sorted(NE_NEED) {
+        var go=xlabel()
+        msym("i:"+name) WI_CODE=True
+        ieg(139,0,mglobal("raw_v_W_wide")) x("83f801") xj(132,go)
+        x("5756525141504151") xcall("i:wide") x("41594158595a5e5f83f801") xj(132,go) x("31c0c3")
+        xpad(16) xmark(go)
+        for line in NE_CODE[name] {x(line)}
+    }
+    NE_NEED={}
+}

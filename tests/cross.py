@@ -146,7 +146,7 @@ def platforms():
         run(compiler,target,'init','-o',tmp/target,cwd=root/'examples/counter')
     expected={'dgn_app_'+k for k in 'init render event is_dirty tick platform_calls platform_result back set_media lifecycle last_error'.split()}
     assert pe((tmp/'windows/Native/dragon_lib.dll').read_bytes())[1]==expected
-    imports,_=pe((tmp/'windows/DragonDirect.exe').read_bytes(),sub=2)
+    imports,_=pe((tmp/'windows/DragonBasic.exe').read_bytes(),sub=2)
     assert {'GetMessageW','RegisterClassW','CreateWindowExW','DispatchMessageW'}<=imports
     for arch,cpu in [('x86_64',62),('arm64-v8a',183)]:
         b=(tmp/'android/app/src/main/jniLibs'/arch/'libdragon_lib.so').read_bytes()

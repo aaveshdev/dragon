@@ -177,7 +177,7 @@ func iri(e) {
     }
     if t=="Ternary" {return irchoose(e,"I")}
     if t=="GetAttr" {return irfield(e)}
-    if tdeclared(e)=="I" {return iri(e[3][0])}
+    if tdeclared(e)=="I" {return irany(e[3][0],"I",e[3][1][2])}
     var name=irbuiltin(e)
     if name==null {return ircall(e)}
     var arg=e[3][0]
@@ -226,7 +226,7 @@ func irf(e) {
     }
     if t=="Index" {return iritem(e)}
     if t=="GetAttr" {return irfield(e)}
-    if tdeclared(e)=="F" {return irf(e[3][0])}
+    if tdeclared(e)=="F" {return irany(e[3][0],"F",e[3][1][2])}
     var name=irbuiltin(e)
     if name==null {return ircall(e)}
     var first=irkind(e[3][0])
@@ -268,7 +268,17 @@ func irany(e,kind,name) {
     var have=irkind(e)
     if have==null {irno("unknown value: "+e[0])}
     if kind=="V" {return irboxed(e)}
-    if kind=="I" {return have=="I"?iri(e):irop("unbox",0,[irboxed(e)],name)}
+    // A fresh builtin fill cannot have escaped to an alias. When the
+    // destination is a packed float list, build that representation directly
+    // instead of filling tagged words, checking every element, then converting.
+    if kind=="L1" and lpacks() and e[0]=="Call" and e[2][0]=="Var" and e[2][2]=="fill_list" and len(e[3])==2 and not g_has_named_pack(e[3]) {
+        var key=g_mangle("fill_list")
+        if M_L[key]==null and M_G[key]==null and M_FUN[key]==null and M_HELP["b_fill_list"]!=null {
+            var count=irboxed(e[3][0]) var value=irboxed(e[3][1])
+            return irop("callr",2,[count,value,irtext(name ?? "value")],["fillFloats"])
+        }
+    }
+    if kind=="I" {return irwholly(e,name,True,True)}
     if kind=="F" {
         if have=="I" or have=="F" or have=="X" {return irf(e)}
         return irop("unbox",1,[irboxed(e)],name)
@@ -277,6 +287,33 @@ func irany(e,kind,name) {
     if have==kind {return irref(e)}
     if have=="0" and kind[0]=="C" {return irref(e)}
     return ircheck(irboxed(e),kind,name)
+}
+// An expression whose result has to be a whole number. Only numbers that are
+// whole themselves can add up to one, so the parts are taken apart at once and
+// the sum never has to be an ordinary value. `part` counts null as nothing, as
+// arithmetic does. A decimal anywhere makes the result one, which is an error. A
+// text only does where it would come out as one (`up`), otherwise it counts as
+// nothing, too.
+func irwholly(e,name,whole,up) {
+    var kind=irkind(e)
+    if kind==null {irno("unknown value: "+e[0])}
+    if kind=="I" {return iri(e)}
+    if e[0]=="Binary" and kind=="V" and tdeclared(e)==null {
+        var op=e[2] var a=irkind(e[3]) var b=irkind(e[4])
+        if (a=="I" or a=="V") and (b=="I" or b=="V") and not irtextual(e[3]) and not irtextual(e[4]) {
+            if op=="+" and up or op=="-" or op=="*" or op=="%" {
+                var x=irwholly(e[3],name,False,up and op!="-" and op!="%") var y=irwholly(e[4],name,False,op=="+")
+                if op=="%" {irput("nonzero",null,[y],1) return irop("rem",0,[x,y],0)}
+                return irop(IR_BIN[op],0,[x,y],0)
+            }
+            if op=="&" or op=="|" or op=="^" {
+                var p=a=="I"?iri(e[3]):irop("un",0,[irboxed(e[3])],0)
+                var q=b=="I"?iri(e[4]):irop("un",0,[irboxed(e[4])],0)
+                return irop(IR_BIN[op],0,[p,q],0)
+            }
+        }
+    }
+    return irop(whole?"unbox":"part",0,[irboxed(e)],whole?name:[name,up?"asPart":"asTerm"])
 }
 func irtagged(n) {return irop("imm",2,[],n*2+1)}
 func irtext(s) {return irop("text",2,[],s)}
@@ -298,7 +335,7 @@ func irboxed(e) {
     if t=="Ternary" and kind=="F" {return irchoose(e,"V")}
     var fixed=tliteral(e) if kind=="F" and t=="Number" {fixed=e[2]}
     if kind=="F" and fixed!=null {return irop("numlit",2,[],fixed)}
-    if kind=="F" {return irop("callr",2,[irf(e)],["number"])}
+    if kind=="F" {return irop("box",2,[irf(e)],0)}
     if kind=="B" and t!="Ternary" {
         var out=irnew(2) var no=xlabel()
         irput("imm",out,[],2) ircond(e,no,False)
@@ -328,14 +365,19 @@ func irboxed(e) {
     }
     if t=="GetAttr" {
         if ckind(e)!=null and kind!="V" {return irfield(e)}
-        if ckind(e)!=null {irno("field without a type")}
+        if ckind(e)!=null {
+            var spot=cplace(e) var whose=irref(e[2])
+            var held=irop("oldz",2,[irop("ofp",2,[whose],IR_SAFE[str(whose)]!=null),whose],spot[0])
+            // A function that is kept in a field belongs to the object.
+            return irop("bind",2,[held,whose],[e[3],mkeyhash(e[3])])
+        }
         var holder=irboxed(e[2])
         if M_HELP["t_"+e[3]]!=null {
             mneed("t_"+e[3])
             return irop("callr",2,[holder,irtext(e[3]),irop("code",2,[],"r:t_"+e[3])],["methodValue"])
         }
         if ironce() {return irop("callr",2,[holder,irtext(e[3]),irimm(mkeyhash(e[3]))],["memberKnown"])}
-        return irop("mget",2,[holder],irplaceof(e[3],1))
+        return irop("mget",2,[holder],irplaceof(e[3],3))
     }
     if (t=="Call" or t=="New") and irbuiltin(e)==null {
         return kind=="V"?ircall(e):irref(e)
@@ -349,7 +391,7 @@ func irboxed(e) {
 }
 func irwrap(v,kind) {
     if kind=="I" {return irop("tag",2,[v],0)}
-    if kind=="F" {return irop("callr",2,[v],["number"])}
+    if kind=="F" {return irop("box",2,[v],0)}
     return v
 }
 // Certainly a text?
@@ -390,6 +432,22 @@ func irmixed(e) {
     }
     var a=irboxed(e[3]) var b=irboxed(e[4])
     if op=="+" and M_LIB {return irop("callr",2,[a,b],["libAdd"])}
+    // Fuse only an actual builtin intText operation whose result is used
+    // here. The literal prefix cannot have effects or change its value.
+    if op=="+" and e[3][0]=="String" {
+        var made=IR_OPS[len(IR_OPS)-1]
+        if made[0]=="callr" and made[1]==b and made[3][0]=="intText" {
+            IR_OPS.pop()
+            // A few letters fit in one word, which is then ready to be stored.
+            var letters=bytes(e[3][2]) var n=len(letters)
+            if n>0 and n<8 and not letters.contains(0) and irable() {
+                var word=0 var i=n-1
+                while i>=0 {word=word*256+letters[i] i=i-1}
+                return irop("callr",2,[a,made[2][0],irop("imm",0,[],word),irop("imm",0,[],n*8)],["catShort"])
+            }
+            return irop("callr",2,[a,made[2][0]],["catInt"])
+        }
+    }
     if op=="+" and (irtextual(e[3]) or irtextual(e[4])) {return irop("callr",2,[a,b],["joinText"])}
     if ["+","-","*","&","|","^"].contains(op) {return irop("vop",2,[a,b],op)}
     return irop("callr",2,[a,b],[M_OP[op]])
@@ -422,6 +480,10 @@ func irchoose(e,kind) {
 func iritem(e) {
     var kind=irkind(e[2]) var list=irboxed(e[2])
     if irkind(e[3])!="I" {irno("list position")}
+    if irsure(e[2]) {
+        // Only the position can be wrong, and then there is null.
+        return irop("lrow",2,[list,irop("llen",0,[list],0),irop("ldata",2,[list],0),iri(e[3])],0)
+    }
     if kind=="L1" and M_PAR {irno("shared list")}
     if ironce() and kind=="V" {return irop("callr",2,[list,irboxed(e[3])],["index"])}
     var at=iri(e[3])
@@ -436,10 +498,13 @@ func irlength(e) {
     var kind=irkind(e)
     if kind==null {irno("length")}
     if e[0]=="Binary" and e[2]=="+" and not M_LIB {irno("length of joined text")}
+    if irsure(e) {return irop("llen",0,[irboxed(e)],0)}
     if ironce() and kind=="V" {return irop("callr",0,[irboxed(e)],["length"])}
     return irop("lsize",0,[irboxed(e)],0)
 }
 func irfield(e) {
+    var scalar=irsrSlot(e)
+    if scalar!=null {return scalar}
     var place=cplace(e) var object=irref(e[2])
     var number=place[1]=="F" or place[1]=="I"
     if number and IR_SAFE[str(object)]==null {irput("there",null,[object],[place[1],e[3]])}
@@ -481,7 +546,7 @@ func irspecclone(node,constants) {
     return result
 }
 func irspecial(e,original,fn) {
-    if ARM or IR_COMPACT or M_PAR or METAL or fn==null {return original}
+    if IR_COMPACT or M_PAR or METAL or fn==null {return original}
     var literals=False
     for arg in e[3] {if arg[0]=="Int" {literals=True break}}
     if not literals or irsize(fn[5],512)>=512 {return original}
@@ -525,6 +590,8 @@ func ircall(e) {
         return irop("call",0,args,irspecial(e,["s:"+c[2],null],S_FN[c[2]]))
     }
     if IR_PLAIN {irno("call")}
+    var maker=M_LIB?null:cmaker(e)
+    if maker!=null {return irmake(e,maker)}
     var sig=tsignature(e)
     if sig!=null {
         var risky=False
@@ -586,6 +653,33 @@ func ircall(e) {
     }
     args.push(irboxed(c))
     return irmany(["r:call","",0],args)
+}
+
+// A new object of a class that is known: room for it, and then its init.
+func irmake(e,maker) {
+    var args=[] var i=0 var risky=False var name=e[2][2]
+    for a in e[3] {
+        var kind=maker[0][i] ?? "V" var have=irkind(a)
+        if risky and teffect(a)>0 {irno("order of arguments")}
+        if kind!="V" and have!=kind and not (kind=="F" and (have=="I" or have=="X")) {risky=True}
+        args.push(irany(a,kind,g_param_name(maker[1][3][i][0]))) i=i+1
+    }
+    var from=irop("gref",2,[],mglobal(g_mangle(name)))
+    irput("method",null,[from],0)
+    var fields=cfields(name) var numbers=True
+    for f in fields {if f[1]!="I" and f[1]!="F" {numbers=False}}
+    var made=null
+    if len(fields)>60 {made=irop("callr",2,[from],["declared"])}
+    else {made=irop("make",2,[from],[8+len(fields)*8,numbers])}
+    IR_SAFE[str(made)]=1
+    if maker[1]!=null {
+        var owner=maker[2] var ps=[["this",owner]] var all=[made]
+        for p in maker[1][3] {ps.push(p)}
+        for v in args {all.push(v)}
+        var ret=tresult(maker[1][5]) var lab="k:"+owner+".init"
+        irop("call",ret==null?2:irclass(ret),all,[lab,[lab,ps,maker[1][5],{},owner,False]])
+    }
+    return made
 }
 
 // Conditions
@@ -663,6 +757,17 @@ func ircompare(e,to,sense) {
         irput("vfbr",null,[word,irf(e[4])],[op,to,sense])
         return null
     }
+    if a=="V" and b=="I" and tliteral(e[4])==null {
+        var item=irboxed(e[3])
+        irput("vibr",null,[item,iri(e[4])],[op,to,sense])
+        return null
+    }
+    if a=="I" and b=="V" and tliteral(e[3])==null {
+        var turned={"<":">","<=":">=",">":"<",">=":"<=","==":"==","!=":"!="}
+        var number=iri(e[3])
+        irput("vibr",null,[irboxed(e[4]),number],[turned[op],to,sense])
+        return null
+    }
     irput("vbr",null,[irboxed(e[3]),irboxed(e[4])],[op,to,sense])
 }
 
@@ -693,6 +798,7 @@ func irnone(e) {
         var to=e[2]
         if to[0]=="Var" {
             var key=g_mangle(to[2]) var kind=M_TY[key]
+            if IR_SR[key]!=null {irsrInit(IR_SR[key],e[1]) return null}
             if M_L[key]==null {
                 if M_G[key]==null or IR_PLAIN {irno("assignment to "+to[2])}
                 kind=M_GT[key] ?? "V"
@@ -758,16 +864,18 @@ func irnumlit(k) {
 }
 func irplaceof(name,words) {
     IR_PLACES=IR_PLACES+1
-    var first=mglobal("place:"+str(IR_PLACES)) var i=1
-    while i<words {mglobal("place:"+str(IR_PLACES)+":"+str(i)) i=i+1}
-    return [name,mkeyhash(name),first]
+    var first=mglobal("place:"+str(IR_PLACES)) var i=1 var place=[name,mkeyhash(name),first]
+    while i<words {place.push(mglobal("place:"+str(IR_PLACES)+":"+str(i))) i=i+1}
+    return place
 }
 func irstore(to,e) {
+    var scalar=irsrSlot(to)
+    if scalar!=null {irput("mov",scalar,[irany(e,ckind(to),to[3])],0) return null}
     var place=cplace(to)
     if place==null {
         var holder=irboxed(to[2]) var v2=irboxed(e)
         if ironce() {irop("callr",2,[holder,irtext(to[3]),v2,irimm(mkeyhash(to[3]))],["assignKnown"])}
-        else {irput("mset",null,[holder,v2],irplaceof(to[3],1))}
+        else {irput("mset",null,[holder,v2],irplaceof(to[3],3))}
         return null
     }
     var object=irref(to[2]) var v=irany(e,place[1],to[3])
@@ -827,7 +935,7 @@ func irnothing() {
 // Loops that only add up or mix numbers in a way that can be worked out in a few
 // steps. The loop itself stays, for short runs and values that do not fit.
 func iraffine(s,cond,body,step,done) {
-    if ARM or IR_WORDS or M_PAR or METAL {return null}
+    if IR_WORDS or M_PAR or METAL {return null}
     if s[0]!="While" and s[0]!="CFor" {return null}
     var shape=saffineShape(cond,body,step)
     if shape==null {return null}
@@ -888,7 +996,7 @@ func irloop(s) {
         if kind==null or irclass(kind)!=2 or s[3]!=null {irno("loop over something else")}
         if kind=="L1" and M_PAR {irno("shared list")}
         body=s[5] list=irnew(2) irput("mov",list,[irboxed(s[4])],0)
-        size=irop("lsize",0,[list],0) at=irnew(0) irput("imm",at,[],0)
+        size=irop(irsure(s[4])?"llen":"lsize",0,[list],0) at=irnew(0) irput("imm",at,[],0)
         item=g_mangle(s[2])
         if IR_VAR[item]==null {irno("loop variable")}
         irput("br",null,[at,size],[">=",done])
@@ -898,13 +1006,17 @@ func irloop(s) {
     irput("label",null,[],first)
     IR_JUMPS.push([again,done])
     if list!=null {
-        var one=irkind(s[4])=="L1"
-        var head=irop("lhead",2,[list],one?11:5)
-        var args=[list,irop("llen",0,[head],0),irop("ldata",2,[head],0),at]
+        var one=irkind(s[4])=="L1" var sure=irsure(s[4])
+        var head=sure?list:irop("lhead",2,[list],one?11:5)
+        var args=sure?[]:[list,irop("llen",0,[head],0),irop("ldata",2,[head],0),at]
         var to=irkind(["Var",0,s[2]])
         if one {
             var v=irop("lget",1,args,1)
             irset(item,to=="F"?v:irwrap(v,"F"))
+        } elif sure {
+            // The list only ever grows, so the item is there.
+            var v=irop("litem",2,[irop("ldata",2,[head],0),at,list],0)
+            irset(item,to=="V" or to=="C:"+IR_SURE[g_mangle(s[4][2])]?v:ircheck(v,to,s[2]))
         } else {
             var v=irop("lrow",2,args,1)
             if to=="I" or to=="F" {v=irop("unbox",irclass(to),[v],s[2])} else {v=ircheck(v,to,s[2])}
@@ -922,6 +1034,272 @@ func irloop(s) {
     else {ircond(cond,first,True)}
     irput("label",null,[],done)
     IR_JUMPS.pop() IR_LOOPS.push(first)
+}
+
+// Scalar replacement for a closed, numeric record class. The analysis is
+// deliberately conservative: a class may not be used as a value, extended,
+// augmented or rebound. A candidate local is constructed once syntactically
+// and is only used for declared field reads/writes in its block's suffix.
+var IR_SR_CLASSES={}
+var IR_SR={}
+func irsrClass(st) {
+    if st[3]!=null or T_CLS[st[2]]==null {return null}
+    if g_mangle(st[2])!="_v_"+st[2] or st[2].contains("_") {return null}
+    var fields={} var init=null
+    for one in st[4][2] {
+        if one[0]=="FuncDef" {
+            if one[2]=="init" {if init!=null {return null} init=one}
+            elif one[2]=="__fields" {return null}
+            continue
+        }
+        if one[0]!="Expr" {return null}
+        var e=one[2]
+        if e[0]!="Assign" or len(e)<7 or not e[6] or e[2][0]!="Var" {return null}
+        if e[5]!="int" and e[5]!="float" or fields[e[2][2]]!=null {return null}
+        fields[e[2][2]]=[e[5]=="int"?"I":"F",-1]
+    }
+    if len(fields)==0 or len(fields)>12 {return null}
+    var kinds=[]
+    if init!=null {
+        if init[4]!=len(init[3]) or init[6] or len(init[3])>12 {return null}
+        var params={}
+        for p in init[3] {
+            if p[1]!="int" and p[1]!="float" or p[0].starts_with("...") or p[0]!=g_param_name(p[0]) {return null}
+            if params[p[0]]!=null {return null}
+            params[p[0]]=len(kinds)
+            kinds.push([p[1]=="int"?"I":"F",p[0]])
+        }
+        for line in init[5][2] {
+            if line[0]!="Expr" {return null}
+            var a=line[2]
+            if a[0]!="Assign" or len(a)!=4 or a[2][0]!="GetAttr" or a[2][2][0]!="This" or a[3][0]!="Var" {return null}
+            var f=fields[a[2][3]] var i=params[a[3][2]]
+            if f==null or i==null or f[1]!=-1 or f[0]!=kinds[i][0] {return null}
+            f[1]=i
+        }
+    }
+    return [fields,kinds]
+}
+func irsrClasses(ast) {
+    IR_SR_CLASSES={}
+    if M_LIB or M_PAR or METAL or A32 or RV or S_DISABLE {return null}
+    for st in ast[2] {
+        if st[0]=="ClassDef" {
+            var info=irsrClass(st)
+            if info!=null {IR_SR_CLASSES[st[2]]=info}
+        }
+    }
+    if len(IR_SR_CLASSES)>0 {irsrClassUses(ast)}
+}
+func irsrClassUses(node) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if len(node)<2 or typeof(node[1])!="int" {for child in node {irsrClassUses(child)} return null}
+    var t=node[0]
+    if t=="Try" and node[3]!=null {if IR_SR_CLASSES[node[3]]!=null {IR_SR_CLASSES[node[3]]=null}}
+    if t=="Var" {if IR_SR_CLASSES[node[2]]!=null {IR_SR_CLASSES[node[2]]=null} return null}
+    if t=="Call" or t=="New" {
+        if node[2][0]!="Var" {irsrClassUses(node[2])}
+        for a in node[3] {irsrClassUses(a)}
+        return null
+    }
+    if t=="ClassDef" and node[3]!=null {if IR_SR_CLASSES[node[3]]!=null {IR_SR_CLASSES[node[3]]=null}}
+    if t=="Augment" {IR_SR_CLASSES={} return null}
+    if t=="ConstDecl" or t=="FuncDef" or t=="For" {
+        if typeof(node[2])=="string" and IR_SR_CLASSES[node[2]]!=null {IR_SR_CLASSES[node[2]]=null}
+        if t=="For" and node[3]!=null and IR_SR_CLASSES[node[3]]!=null {IR_SR_CLASSES[node[3]]=null}
+    }
+    if t=="ClassDef" {
+        // The class compiler already excludes repeated/mutated top-level
+        // definitions. A nested definition with the same name is not closed.
+        var n=0
+        for c in T_ALL {if c[0]==node[2] {n=n+1}}
+        if n!=1 and IR_SR_CLASSES[node[2]]!=null {IR_SR_CLASSES[node[2]]=null}
+    }
+    for child in node {irsrClassUses(child)}
+}
+// Count every mention (including special binders), so a candidate cannot be
+// used before its declaration, in a different block, or be redeclared.
+func irsrCount(node,key) {
+    if typeof(node)!="list" or len(node)==0 {return 0}
+    var t=node[0] var n=0
+    if len(node)<2 or typeof(node[1])!="int" {for child in node {n=n+irsrCount(child,key)} return n}
+    if t=="Try" and node[3]!=null and g_mangle(node[3])==key {n=n+1}
+    if t=="Var" {return g_mangle(node[2])==key?1:0}
+    if t=="For" or t=="ConstDecl" or t=="FuncDef" or t=="ClassDef" {
+        if typeof(node[2])=="string" and g_mangle(node[2])==key {n=n+1}
+        if t=="For" and node[3]!=null and g_mangle(node[3])==key {n=n+1}
+    }
+    for child in node {n=n+irsrCount(child,key)}
+    return n
+}
+// Only a direct declared-field access is allowed to consume a local.
+// Passing it, comparing it, storing it, method calls and captures refuse.
+func irsrUses(node,key,fields) {
+    if typeof(node)!="list" or len(node)==0 {return 0}
+    var t=node[0]
+    if len(node)<2 or typeof(node[1])!="int" {
+        var total=0
+        for child in node {var got=irsrUses(child,key,fields) if got<0 {return -1} total=total+got}
+        return total
+    }
+    if t=="Var" {return g_mangle(node[2])==key?-1:0}
+    if t=="GetAttr" and node[2][0]=="Var" and g_mangle(node[2][2])==key {return fields[node[3]]!=null?1:-1}
+    if t=="FuncExpr" or t=="FuncDef" or t=="ClassDef" {return irsrCount(node,key)==0?0:-1}
+    if t=="Call" and node[2][0]=="GetAttr" and node[2][2][0]=="Var" and g_mangle(node[2][2][2])==key {return -1}
+    var n=0
+    for child in node {
+        var got=irsrUses(child,key,fields)
+        if got<0 {return -1}
+        n=n+got
+    }
+    return n
+}
+func irsrCandidate(st,body,suffix,params) {
+    if st[0]!="Expr" {return null}
+    var a=st[2]
+    if a[0]!="Assign" or len(a)<5 or a[2][0]!="Var" {return null}
+    var key=g_mangle(a[2][2])
+    if M_L[key]==null or params[key]!=null or IR_SR[key]!=null {return null}
+    var call=a[3]
+    if tdeclared(call)!=null and tdeclared(call)[0]=="C" {call=call[3][0]}
+    if call[0]!="Call" or call[2][0]!="Var" or g_has_named_pack(call[3]) {return null}
+    var name=call[2][2] var info=IR_SR_CLASSES[name]
+    if info==null or M_TY[key]!="C:"+name or M_L[g_mangle(name)]!=null or M_G[g_mangle(name)]==null or M_FUN[g_mangle(name)]!=null {return null}
+    if len(call[3])!=len(info[1]) {return null}
+    var i=0
+    for arg in call[3] {
+        var have=irkind(arg) var need=info[1][i][0]
+        if have!=need and not (need=="F" and have=="I") {return null}
+        i=i+1
+    }
+    var count=irsrUses(suffix,key,info[0])
+    if count<=0 or irsrCount(body,key)!=count+1 {return null}
+    IR_SR[key]=[name,info,call,{}]
+}
+func irsrWalk(node,body,params) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if len(node)>=3 and typeof(node[1])=="int" and (node[0]=="Block" or node[0]=="Multi") {
+        var st=node[2] var i=0
+        for one in st {
+            // Avoid slicing every unrelated function statement.
+            if one[0]=="Expr" and one[2][0]=="Assign" and len(one[2])>=5 and one[2][2][0]=="Var" {
+                var ty=M_TY[g_mangle(one[2][2][2])]
+                if ty!=null and ty.starts_with("C:") and IR_SR_CLASSES[ty.substring(2,len(ty))]!=null {
+                    irsrCandidate(one,body,st.slice(i+1,len(st)),params)
+                }
+            }
+            i=i+1
+        }
+    }
+    for child in node {irsrWalk(child,body,params)}
+}
+func irsrSlot(e) {
+    if e[0]!="GetAttr" or e[2][0]!="Var" {return null}
+    var p=IR_SR[g_mangle(e[2][2])]
+    if p==null {return null}
+    return p[3][e[3]]
+}
+func irsrInit(p,line) {
+    // By proof all arguments already have exactly the parameter type (or
+    // an int accepted by a float parameter). Snapshot them in evaluation order.
+    var args=[] var i=0 var info=p[1]
+    for e in p[2][3] {
+        var kind=info[1][i][0]
+        args.push(irop("mov",irclass(kind),[irany(e,kind,info[1][i][1])],0))
+        i=i+1
+    }
+    // A call before the class statement still fails, after evaluating args.
+    irput("method",null,[irread(["Var",line,p[0]])],0)
+    for name in g_set_keys_sorted(info[0]) {
+        var field=info[0][name] var reg=p[3][name]
+        if field[1]<0 {irput(field[0]=="F"?"fimm":"imm",reg,[],field[0]=="F"?0.0:0)}
+        else {irput("mov",reg,[args[field[1]]],0)}
+    }
+}
+
+// A list that holds nothing but new objects of one declared class and never
+// leaves the function: made empty, then only pushed to with `Name(...)`, read
+// and returned. Its items need no check, and it is never null.
+var IR_SURE={}
+var IR_BODY=null
+func irsure(e) {return e[0]=="Var" and IR_SURE[g_mangle(e[2])]!=null}
+func irsureItem(e,of) {
+    return e[0]=="Call" and cmaker(e)!=null and cbelow(e[2][2],of)
+}
+// How often the list is mentioned here, or -1 when something else happens to it.
+func irsureUses(node,key,of) {
+    if typeof(node)!="list" or len(node)==0 {return 0}
+    var t=node[0] var n=0 var skip=null
+    if len(node)>1 and typeof(node[1])=="int" {
+        if t=="Var" {return g_mangle(node[2])==key?-1:0}
+        if t=="FuncExpr" or t=="FuncDef" or t=="ClassDef" {return irsrCount(node,key)==0?0:-1}
+        if (t=="Assign" and node[2][0]=="Index" or (t=="PostOp" or t=="PreOp") and node[3][0]=="Index") {
+            var into=node[t=="Assign"?2:3][2]
+            if into[0]=="Var" and g_mangle(into[2])==key {return -1}
+        }
+        if t=="Index" or t=="Return" {skip=node[2]}
+        elif t=="For" {skip=node[4]}
+        elif t=="Call" and irbuiltin(node)=="len" {skip=node[3][0]}
+        elif t=="Call" and node[2][0]=="GetAttr" and node[2][3]=="push" and len(node[3])==1 {
+            skip=node[2][2]
+            if skip[0]=="Var" and g_mangle(skip[2])==key and not irsureItem(node[3][0],of) {return -1}
+        }
+        if skip!=null and (skip[0]!="Var" or g_mangle(skip[2])!=key) {skip=null}
+        if skip!=null {n=1}
+        if skip!=null and t=="Call" {return irsureAdd(1,irsureUses(node[2][0]=="Var"?[]:node[3],key,of))}
+    }
+    for child in node {
+        if skip!=null and child==skip {continue}
+        n=irsureAdd(n,irsureUses(child,key,of))
+        if n<0 {return -1}
+    }
+    return n
+}
+func irsureAdd(a,b) {return a<0 or b<0?-1:a+b}
+// The same for a list without a type: what is pushed first says what it holds.
+func irguess(node,inner,params) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if len(node)>=3 and typeof(node[1])=="int" and (node[0]=="Block" or node[0]=="Multi") {
+        var st=node[2] var i=0
+        for one in st {
+            i=i+1
+            if one[0]!="Expr" or one[2][0]!="Assign" or len(one[2])!=5 or one[2][2][0]!="Var" or one[2][3][0]!="List" or len(one[2][3][2])>0 {continue}
+            var key=g_mangle(one[2][2][2])
+            if M_L[key]==null or params[key]!=null or inner[key]!=null {continue}
+            var of=irpushed(node,key)
+            if of==null or T_CLS[of]==null or len(cfields(of))==0 {continue}
+            var uses=irsureUses(st.slice(i,len(st)),key,of)
+            if uses>0 and irsrCount(IR_BODY,key)==uses+1 {inner[key]="K:"+of M_TY[key]=inner[key]}
+        }
+    }
+    for child in node {irguess(child,inner,params)}
+}
+func irpushed(node,key) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if node[0]=="Call" and len(node)==4 and node[2][0]=="GetAttr" and node[2][3]=="push" and len(node[3])==1 {
+        var to=node[2][2] var e=node[3][0]
+        if to[0]=="Var" and g_mangle(to[2])==key {return e[0]=="Call" and e[2][0]=="Var"?e[2][2]:null}
+    }
+    for child in node {var got=irpushed(child,key) if got!=null {return got}}
+    return null
+}
+func irsureWalk(node,body,params) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if len(node)>=3 and typeof(node[1])=="int" and (node[0]=="Block" or node[0]=="Multi") {
+        var st=node[2] var i=0
+        for one in st {
+            i=i+1
+            if one[0]!="Expr" or one[2][0]!="Assign" or len(one[2])<5 or one[2][2][0]!="Var" {continue}
+            var key=g_mangle(one[2][2][2]) var kind=M_TY[key]
+            if kind==null or kind[0]!="K" or M_L[key]==null or params[key]!=null or IR_SURE[key]!=null {continue}
+            var of=kind.substring(2,len(kind)) var first=one[2][3]
+            if tdeclared(first)!=null {first=first[3][0]}
+            if first[0]!="List" or len(first[2])>0 or len(cfields(of))==0 {continue}
+            var uses=irsureUses(st.slice(i,len(st)),key,of)
+            if uses>0 and irsrCount(body,key)==uses+1 {IR_SURE[key]=of}
+        }
+    }
+    for child in node {irsureWalk(child,body,params)}
 }
 
 // Building
@@ -985,7 +1363,16 @@ func irready(lab,info) {
     IR_BUSY[lab]=1 IR_SELF=lab
     try {
         irbuild(info[1],info[2])
-        irinline()
+        var guard=null
+        if IR_PLAIN {guard=irguard(lab) if not iragain(lab,guard) {guard=null}}
+        var whole=null
+        if guard!=null and len(IR_OPS)<=40 {
+            var kinds=[] for one in IR_CLS {kinds.push(one)}
+            whole={"ops":IR_OPS,"cls":kinds,"params":IR_PARAMS,"loops":IR_LOOPS}
+        }
+        irinline(whole,False)
+        // One step of the recursion is in place now. Its calls ask first.
+        if guard!=null {irinline(guard,True)}
         irtidy()
         result={"ops":IR_OPS,"cls":IR_CLS,"params":IR_PARAMS,"ret":IR_RET,"plain":IR_PLAIN or IR_WORDS,"loops":IR_LOOPS,"live":IR_LIVE,"blocks":IR_BLOCKS}
     } catch(reason) {
@@ -1016,7 +1403,7 @@ func irsize(node,most) {
 }
 func irbuild(ps,body) {
     IR_LARGE=irsize(body,400)>=400
-    IR_OPS=[] IR_CLS=[] IR_VAR={} IR_LOOPS=[] IR_JUMPS=[] IR_SAFE={} IR_PARAMS=[] IR_EARLY=[]
+    IR_OPS=[] IR_CLS=[] IR_VAR={} IR_LOOPS=[] IR_JUMPS=[] IR_SAFE={} IR_PARAMS=[] IR_EARLY=[] IR_SR={} IR_SURE={}
     if IR_WORDS {irwords(ps,body) return null}
     var inner={} var params={} var ints=0 var floats=0
     if not IR_PLAIN {tdecls(body,inner)}
@@ -1040,7 +1427,10 @@ func irbuild(ps,body) {
         if M_G[key3]!=null and own[key3]==null {continue}
         M_L[key3]=1
     }
+    if not IR_PLAIN and T_FRESH and T_FIELDS and not M_LIB {IR_BODY=body irguess(body,inner,params)}
     irinfer(body,inner,params)
+    if not IR_PLAIN and len(IR_SR_CLASSES)>0 {irsrWalk(body,body,params)}
+    if not IR_PLAIN and T_FRESH and T_FIELDS and not M_LIB {irsureWalk(body,body,params)}
     for p2 in ps {
         var key4=g_mangle(g_param_name(p2[0])) var kind2=params[key4]
         var v=irnew(irclass(kind2))
@@ -1058,6 +1448,13 @@ func irbuild(ps,body) {
         // an ordinary one is null. Others must be set before they are read.
         if inner[key5]!=null or irclass(kind3)==2 {irput(kind3=="F"?"fimm":"imm",v2,[],kind3=="F"?0.0:0)}
         else {IR_EARLY.push(v2)}
+    }
+    for key in g_set_keys_sorted(IR_SR) {
+        var one=IR_SR[key]
+        for name in g_set_keys_sorted(one[1][0]) {
+            var slot=irnew(irclass(one[1][0][name][0]))
+            one[3][name]=slot IR_EARLY.push(slot)
+        }
     }
     IR_BASE=len(IR_CLS)
     for p3 in ps {
@@ -1077,14 +1474,14 @@ func irbuild(ps,body) {
 // values and labels of its own.
 var IR_BUSY={}
 var IR_SELF=""
-func irinline() {
-    var had=IR_OPS var out=[] var any=False var own=null
-    if len(had)<=40 and len(IR_LOOPS)==0 {
+func irinline(own,only) {
+    var had=IR_OPS var out=[] var any=False var loops=[]
+    if own==null and len(had)<=40 and len(IR_LOOPS)==0 {
         var kinds=[] for one in IR_CLS {kinds.push(one)}
         own={"ops":had,"cls":kinds,"params":IR_PARAMS}
     }
     for o in had {
-        var inner=len(had)+len(out)<4000?irwhole(o):null
+        var inner=not only and len(had)+len(out)<4000?irwhole(o):null
         // A short function that calls itself does two steps at a time.
         if inner==null and own!=null and o[0]=="call" and o[3][0]==IR_SELF {inner=own}
         if inner==null {out.push(o) continue}
@@ -1120,7 +1517,9 @@ func irinline() {
             out.push([q[0],q[1]==null?null:at[q[1]],args,k])
         }
         out.push(["label",null,[],end])
+        for turn in inner["loops"] ?? [] {if labels[str(turn)]!=null {loops.push(labels[str(turn)])}}
     }
+    if len(loops)>0 {for turn2 in IR_LOOPS {loops.push(turn2)} IR_LOOPS=loops}
     if any {IR_OPS=out}
 }
 // What a call can be replaced with, if that is worth it.
@@ -1141,7 +1540,9 @@ func irwhole(o) {
     if IR_BUSY[lab]!=null {return null}
     if not irknown(lab,info) {return null}
     var built=IR_DONE[lab]
-    if len(built["loops"])>0 or len(built["ops"])>(lab.starts_with("r:")?IR_SMALL:80) {return null}
+    // One with a loop only when it is short: the loop outweighs the call soon.
+    if len(built["ops"])>(lab.starts_with("r:")?IR_SMALL:80) {return null}
+    if len(built["loops"])>0 and (IR_COMPACT or lab.starts_with("r:") or len(built["loops"])>1 or len(built["ops"])>40) {return null}
     if len(built["params"])!=len(o[2]) {return null}
     var words=lab.starts_with("r:")
     for q in built["ops"] {
@@ -1153,7 +1554,7 @@ func irwhole(o) {
 }
 var IR_SMALL=28
 // Written by hand in x64.dgn.
-var IR_HAND={"integer":1,"un":1,"kind":1,"param":1,"index":1,"assign":1,"length":1,"maphash":1,"indexKnown":1,
+var IR_HAND={"integer":1,"un":1,"kind":1,"param":1,"index":1,"assign":1,"length":1,"indexKnown":1,
     "assignKnown":1,"memberKnown":1,"div":1,"mod":1,"b_floor_int":1,"methodKnown":1,"add":1,"sub":1,"mul":1,"equal":1,"less":1,
     "metalNumber":1,"poll":1}
 
@@ -1165,7 +1566,7 @@ var IR_HAND={"integer":1,"un":1,"kind":1,"param":1,"index":1,"assign":1,"length"
 var IR_SIDE={}       // functions that may end up in the collector
 var IR_READ={"load":"ld8","octet":"ld1","u32":"ld4","signed32":"ld4s"}
 var IR_PUT={"store":"st8","poke":"st1","store32":"st4"}
-var IR_REAL={"dadd":"fadd","dsub":"fsub","dmul":"fmul","ddiv":"fdiv"}
+var IR_REALOP={"dadd":"fadd","dsub":"fsub","dmul":"fmul","ddiv":"fdiv"}
 var IR_HOLD=False
 // Functions of the C library that need no preparation.
 var IR_DIRECT={"C_strcmp":1,"C_strncmp":1,"C_strlen":1,"C_memcpy":1,"C_memmove":1,"C_memset":1,"C_memcmp":1,"C_calloc":1,"C_free":1,"C_strstr":1,"C_memchr":1}
@@ -1173,6 +1574,83 @@ func irhold() {
     if not IR_HOLD {return null}
     var all=[] for key in IR_VAR.keys() {all.push(IR_VAR[key])}
     irput("hold",null,all,0)
+}
+// `return x+self(...)` and `return self(...)` in a function of whole numbers go
+// round again instead of calling, with what has been added up so far in a value
+// of its own. Sums wrap around, so their order does not matter.
+func iragain(lab,guard) {
+    var some=False var sums=False var i=0 var n=len(IR_OPS) var kinds=fill_list(n,0)
+    while i<n {
+        var o=IR_OPS[i]
+        if o[0]=="call" and o[3][0]==lab and len(o[2])==len(IR_PARAMS) {
+            var a=i+1<n?IR_OPS[i+1]:null var b=i+2<n?IR_OPS[i+2]:null
+            if a!=null and a[0]=="ret" and a[2][0]==o[1] {kinds[i]=1 some=True}
+            elif b!=null and a[0]=="add" and b[0]=="ret" and b[2][0]==a[1] and (a[2][0]==o[1])!=(a[2][1]==o[1]) {kinds[i]=2 some=True sums=True}
+        }
+        i=i+1
+    }
+    if not some {return False}
+    var had=IR_OPS var sum=irnew(0) var start=xlabel()
+    IR_OPS=[]
+    if sums {irput("imm",sum,[],0)}
+    irput("label",null,[],start)
+    i=0
+    while i<n {
+        var o=had[i]
+        if kinds[i]>0 {
+            if kinds[i]==2 {
+                var add=had[i+1]
+                irput("add",sum,[sum,add[2][0]==o[1]?add[2][1]:add[2][0]],0)
+            }
+            var held=[] for v in o[2] {held.push(len(o[2])==1?v:irop("mov",0,[v],0))}
+            var j=0 for p in IR_PARAMS {irput("mov",p,[held[j]],0) j=j+1}
+            // The question whether to go on, asked right here.
+            if guard!=null {
+                var fresh={}
+                for q in guard["ask"] {
+                    var args=[] for v in q[2] {args.push(fresh[str(v)] ?? v)}
+                    // Variables begin again with what they are declared with.
+                    if q[1]!=null {fresh[str(q[1])]=q[1]<IR_BASE?q[1]:irnew(IR_CLS[q[1]])}
+                    irput(q[0],q[1]==null?null:fresh[str(q[1])],args,q[3])
+                }
+            }
+            irput("jmp",null,[],start)
+            i=i+1+kinds[i] continue
+        }
+        if o[0]=="ret" and sums {irput("ret",null,[irop("add",0,[sum,o[2][0]],0)],0)}
+        else {IR_OPS.push(o)}
+        i=i+1
+    }
+    if guard!=null {IR_LOOPS.push(guard["ask"][len(guard["ask"])-1][3][1])}
+    IR_LOOPS.push(start)
+    return True
+}
+// A function that begins with `if n < 2 { return n }` can be asked that where it
+// is called. This is such a function: the same beginning, then the call.
+func irguard(lab) {
+    var ops=[] var ask=[] var rest=[] var to=null var i=0
+    while i<len(IR_OPS) and i<9 {
+        var o=IR_OPS[i] var next=irtarget(o)
+        if next!=null and o[0]!="br" {return null}
+        if IR_FLAT[o[0]]==null or o[0]=="label" or o[0]=="jmp" or next!=null and to!=null {return null}
+        if to==null {ask.push(o)} else {rest.push(o)}
+        if next!=null {to=next}
+        ops.push(o) i=i+1
+        if o[0]=="ret" {break}
+    }
+    while i<len(IR_OPS) and IR_OPS[i][0]=="jmp" {i=i+1}
+    if to==null or i>=len(IR_OPS) or IR_OPS[i][0]!="label" or IR_OPS[i][3]!=to or ops[len(ops)-1][0]!="ret" {return null}
+    var kinds=[] for one in IR_CLS {kinds.push(one)}
+    var call=null
+    for c in IR_OPS {if c[0]=="call" and c[3][0]==lab {call=c}}
+    if call==null {return null}
+    kinds.push(0)
+    // The call comes first, so that its result need not outlive it.
+    var last=ask[len(ask)-1] var out=ask.slice(0,len(ask)-1) var base=xlabel()
+    out.push(["br",null,last[2],[IR_NOT[last[3][0]],base]])
+    out.push(["call",len(kinds)-1,IR_PARAMS,call[3]]) out.push(["ret",null,[len(kinds)-1],0])
+    out.push(["label",null,[],base]) for o2 in rest {out.push(o2)}
+    return {"ops":out,"cls":kinds,"params":IR_PARAMS,"ask":ask}
 }
 func irwords(ps,body) {
     if len(ps)>6 {irno("many parameters")}
@@ -1253,9 +1731,9 @@ func irwcall(name,args,e) {
         var to=irw(args[0]) irput(IR_PUT[name],null,[to,irw(args[1])],0)
         return irimm(0)
     }
-    if IR_REAL[name]!=null {
+    if IR_REALOP[name]!=null {
         var x=irwf(args[0])
-        return irop("fword",0,[irop(IR_REAL[name],1,[x,irwf(args[1])],0)],0)
+        return irop("fword",0,[irop(IR_REALOP[name],1,[x,irwf(args[1])],0)],0)
     }
     if name=="dlt" or name=="deq" {return irtruth2(e)}
     if name=="i2d" {return irop("fword",0,[irop("i2f",1,[irw(args[0])],0)],0)}
@@ -1263,7 +1741,7 @@ func irwcall(name,args,e) {
     if name=="F_sqrt" {return irop("fword",0,[irop("fsqrt",1,[irwf(args[0])],0)],0)}
     if name=="F_fabs" {return irop("fword",0,[irop("fabs",1,[irwf(args[0])],0)],0)}
     if name=="string" {return irop("tagtext",0,[],args[0][2])}
-    if ["address","binding","frame","stackTop","scratchWords","ptr","countChars","nativeCall","invoke","narrowFloat","widenFloat"].contains(name) or name.starts_with("P_cairo_") {irno(name)}
+    if ["address","binding","frame","stackTop","scratchWords","ptr","countChars","nativeCall","invoke","narrowFloat","widenFloat","C_madvise"].contains(name) or name.starts_with("P_cairo_") {irno(name)}
     if n==0 or name=="code" or name=="caseTable" {
         if M_HELP[name]==null and not name.starts_with("C_") {return irop("same",0,[],[name,args])}
     }
@@ -1320,22 +1798,220 @@ var IR_CONST={"add":"addi","mul":"muli","and":"andi","or":"ori","xor":"xori","sh
 // Operations that only depend on their arguments. 2 also reads the head of a
 // list, 3 the fields of an object, 4 the items of an ordinary list, 5 the
 // numbers of a packed one and 6 a global, which something may change.
-var IR_PURE={"affine":1,"add":1,"sub":1,"mul":1,"and":1,"or":1,"xor":1,"shl":1,"sar":1,"addi":1,"muli":1,"andi":1,"ori":1,"xori":1,"shli":1,"sari":1,
-    "neg":1,"iabs":1,"imin":1,"imax":1,"rem":1,"remi":1,"qfloor":1,"qfloori":1,"qtrunc":1,"qtrunci":1,"qint":1,"i2f":1,"f2i":1,"ffloor":1,"quot":1,
+var IR_PURE={"affine":1,"sel":1,"add":1,"sub":1,"mul":1,"and":1,"or":1,"xor":1,"shl":1,"sar":1,"addi":1,"muli":1,"andi":1,"ori":1,"xori":1,"shli":1,"sari":1,
+    "neg":1,"iabs":1,"imin":1,"imax":1,"rem":1,"remi":1,"qfloor":1,"qfloori":1,"qboundi":1,"qtrunc":1,"qtrunci":1,"qint":1,"i2f":1,"f2i":1,"ffloor":1,"quot":1,
     "fadd":1,"fsub":1,"fmul":1,"fdiv":1,"fneg":1,"fabs":1,"fsqrt":1,"fmin":1,"fmax":1,"fimm":1,"imm":1,"text":1,"code":1,"numlit":1,"tag":7,
-    "fbits":1,"fword":1,"cut":1,"set":1,"tagtext":1,"lhead":2,"llen":2,"ldata":2,"ofp":2,"old":3,"oldz":3,"gref":6}
+    "fbits":1,"fword":1,"cut":1,"set":1,"tagtext":1,"box":1,"litem":4,"lfast":5,"lhead":2,"llen":2,"ldata":2,"ofp":2,"old":3,"oldz":3,"gref":6}
 // Checks: once passed, the same check passes again. Reads that can fail.
-var IR_CHECK={"nonzero":1,"fnonzero":1,"there":1,"method":1,"chk":1,"unbox":1,"whole":1,"lget":5,"lrow":4,"lsize":2,"mget":8,"dbl":1}
+var IR_CHECK={"nonzero":1,"fnonzero":1,"there":1,"method":1,"chk":1,"unbox":1,"part":1,"un":1,"whole":1,"lget":5,"lrow":4,"lsize":2,"mget":8,"dbl":1}
 // Helpers that make a value but change nothing anybody could see.
 var IR_QUIET={"number":1,"integer":1,"add":1,"sub":1,"mul":1,"div":1,"mod":1,"neg":1,"eq":1,"ne":1,"lt":1,"gt":1,"le":1,"ge":1,"band":1,"bor":1,"bxor":1,
-    "shl":1,"shr":1,"joinText":1,"intText":1,"toStr":1,"equalText":1,"length":1,"inside":1,"list":1,"mapSized":1,"index":1,"memberKnown":1,"methodValue":1}
+    "shl":1,"shr":1,"joinText":1,"catInt":1,"catShort":1,"intText":1,"toStr":1,"equalText":1,"length":1,"inside":1,"list":1,"declared":1,"mapSized":1,"index":1,"memberKnown":1,"methodValue":1}
 // Work that may leave a loop, and how much one loop may keep ready.
 var IR_MOVE={"add":1,"sub":1,"mul":1,"muli":1,"shli":1,"and":1,"xor":1,"or":1,"remi":1,"i2f":1,"fadd":1,"fsub":1,"fmul":1,"fdiv":1,"fneg":1,"fsqrt":1,"fimm":1,"fbits":1,"lhead":2,"llen":2,"ldata":2,"ofp":2,"gref":6}
+
+// Version a counted loop with a range guard. Only the guarded copy uses raw
+// slots; the original retains every negative-index, type and bounds fallback.
+// A small signed interval for each arithmetic intermediate proves that the
+// endpoint calculations themselves and the recurrence cannot wrap.
+func irrange32(v,slow) {
+    irput("bri",null,[v],["<",slow,-2147483648])
+    irput("bri",null,[v],[">",slow,2147483647])
+}
+func irrangevalue(v,index,ends,defs,at,slow,cache,depth) {
+    if depth>12 {return null}
+    if v==index {return ends}
+    var key=str(v)
+    if cache[key]!=null {return cache[key]}
+    var def=defs[v]
+    if def==null {
+        if IR_CLS[v]!=0 {return null}
+        irrange32(v,slow)
+        cache[key]=[v,v] return cache[key]
+    }
+    if def[0]<0 or def[0]>=at {return null}
+    var o=def[1] var op=o[0] var a=o[2] var k=o[3]
+    if op=="imm" {
+        if not irsmall(k) {return null}
+        var z=irimm(k) cache[key]=[z,z] return cache[key]
+    }
+    if op=="mov" {return irrangevalue(a[0],index,ends,defs,def[0],slow,cache,depth+1)}
+    if not ["add","addi","sub","mul","muli","shli"].contains(op) {return null}
+    var x=irrangevalue(a[0],index,ends,defs,def[0],slow,cache,depth+1)
+    if x==null {return null}
+    var y=null
+    if len(a)==2 {y=irrangevalue(a[1],index,ends,defs,def[0],slow,cache,depth+1)}
+    else {
+        if op=="shli" {if k<0 or k>30 {return null} k=1<<k}
+        if not irsmall(k) {return null}
+        var c=irimm(k) y=[c,c]
+    }
+    if y==null {return null}
+    var lo=null var hi=null
+    if op=="add" or op=="addi" {lo=irop("add",0,[x[0],y[0]],0) hi=irop("add",0,[x[1],y[1]],0)}
+    elif op=="sub" {lo=irop("sub",0,[x[0],y[1]],0) hi=irop("sub",0,[x[1],y[0]],0)}
+    else {
+        // Nonnegative operands cover array strides. Negative products and
+        // larger intermediate values simply take the original loop.
+        irput("bri",null,[x[0]],["<",slow,0])
+        irput("bri",null,[y[0]],["<",slow,0])
+        lo=irop("mul",0,[x[0],y[0]],0) hi=irop("mul",0,[x[1],y[1]],0)
+    }
+    irrange32(lo,slow) irrange32(hi,slow)
+    cache[key]=[lo,hi]
+    return cache[key]
+}
+func irrangeop(op) {return op=="lget" or op=="lrow" or op=="lset" or op=="vset"}
+
+// The slice has a single entry and no nested backedges. All accesses must
+// qualify, including stores: a slow store might change a packed list's shape
+// or even call an object method. No arbitrary calls or list conversions.
+func irrangeversion(label) {
+    var old=IR_OPS var start=-1 var end=-1 var i=0
+    for o in old {
+        if o[0]=="label" and o[3]==label {start=i}
+        if irtarget(o)==label {end=i}
+        i=i+1
+    }
+    if start<0 or end<=start or end-start>110 {return False}
+    var tail=old[end]
+    if tail[0]!="br" and tail[0]!="bri" {return False}
+    var cc=tail[3][0]
+    if not ["<","<=",">",">="].contains(cc) {return False}
+    var index=tail[2][0] var ascending=cc=="<" or cc=="<="
+    if IR_CLS[index]!=0 {return False}
+    var defs=fill_list(len(IR_CLS),null) var places={} var accesses=[] var split=end var reads=False
+    i=start
+    while i<=end {
+        var q=old[i] var op=q[0] var d=q[1]
+        if d!=null {defs[d]=defs[d]==null?[i,q]:[-1,q]}
+        if irtarget(q)!=null and i<split {split=i}
+        if op=="label" {places[str(q[3])]=i}
+        elif irrangeop(op) {accesses.push(i) if op=="lrow" or op=="lget" {reads=True}}
+        elif op=="chk" {if q[3][0][0]=="L" {return False}}
+        elif op=="mget" or op=="method" or op=="lsize" {return False}
+        elif not (op=="mov" or op=="poll" or op=="hold" or op=="jmp" or op=="br" or op=="bri" or op=="fbr" or op=="vbr" or op=="vbri" or op=="vibr" or op=="vtrue" or op=="ret" or IR_PURE[op]!=null or IR_CHECK[op]!=null) {return False}
+        i=i+1
+    }
+    if len(accesses)==0 or len(accesses)>12 {return False}
+    var inc=defs[index]
+    if inc==null or inc[0]<0 {return False}
+    var step=inc[1]
+    var stride=null
+    if step[0]=="addi" {
+        if step[2][0]!=index or (ascending?step[3]<=0:step[3]>=0) or not irsmall(step[3]) {return False}
+    } elif step[0]=="add" and ascending {
+        if step[2][0]==index {stride=step[2][1]}
+        elif step[2][1]==index {stride=step[2][0]}
+        else {return False}
+    } elif step[0]=="sub" and not ascending and step[2][0]==index {stride=step[2][1]}
+    else {return False}
+    if stride!=null and (defs[stride]!=null or IR_CLS[stride]!=0) {return False}
+    // A unit-stride store-only initialization usually has too little work to
+    // pay for a second loop and its added register pressure elsewhere.
+    if not reads and stride==null and (step[3]==1 or step[3]==-1) {return False}
+    // A label entered from outside or any nested backedge defeats the proof.
+    var outside=fill_list(len(IR_CLS),False)
+    for arg in IR_PARAMS {outside[arg]=True}
+    i=0
+    for q2 in old {
+        if i<start or i>end {
+            if q2[1]!=null {outside[q2[1]]=True}
+            for x in q2[2] {outside[x]=True}
+        }
+        var target=irtarget(q2) var pos=target==null?null:places[str(target)]
+        if pos!=null {
+            if i<start or i>end {return False}
+            if pos<=i and i!=end {return False}
+        }
+        // No branch may skip the induction update and then take the backedge.
+        if i>=start and i<inc[0] and pos!=null and pos>inc[0] {return False}
+        i=i+1
+    }
+    if tail[0]=="br" and defs[tail[2][1]]!=null {return False}
+    for p in accesses {
+        var a=old[p][2]
+        if p>=inc[0] or len(a)<4 or defs[a[0]]!=null or defs[a[1]]!=null or defs[a[2]]!=null {return False}
+    }
+    var slow=label var fast=xlabel() var join=xlabel()
+    var saved=len(IR_CLS) IR_OPS=[]
+    var limit=tail[0]=="br"?tail[2][1]:irimm(tail[3][2])
+    irrange32(index,slow) irrange32(limit,slow)
+    if stride!=null {
+        irput("bri",null,[stride],["<=",slow,0])
+        irput("bri",null,[stride],[">",slow,2147483647])
+    }
+    irput("br",null,[index,limit],[IR_NOT[cc],slow])
+    var edge=limit
+    if cc=="<" {edge=irop("addi",0,[limit],-1)}
+    if cc==">" {edge=irop("addi",0,[limit],1)}
+    var ends=ascending?[index,edge]:[edge,index]
+    var cache={} var checked={}
+    for p2 in accesses {
+        var aa=old[p2][2]
+        var bounds=irrangevalue(aa[3],index,ends,defs,p2<split?p2:split,slow,cache,0)
+        if bounds==null {IR_OPS=old while len(IR_CLS)>saved {IR_CLS.pop()} return False}
+        var name=str(aa[3])+":"+str(aa[1])
+        if checked[name]==null {
+            irput("bri",null,[bounds[0]],["<",slow,0])
+            irput("br",null,[bounds[1],aa[1]],[">=",slow])
+            checked[name]=1
+        }
+    }
+    var guard=IR_OPS var fresh={} var temps={}
+    // Separate loop-local temporaries in the two paths so the linear-scan
+    // allocator need not keep their registers reserved across both loops.
+    i=0
+    while i<len(outside) {
+        if defs[i]!=null and not outside[i] {temps[str(i)]=irnew(IR_CLS[i])}
+        i=i+1
+    }
+    for k2 in places.keys() {fresh[k2]=k2==str(label)?fast:xlabel()}
+    IR_OPS=[]
+    i=0
+    while i<start {IR_OPS.push(old[i]) i=i+1}
+    for g in guard {IR_OPS.push(g)}
+    while i<=end {
+        var r=old[i] var a2=[] var op2=r[0] var k3=r[3]
+        for a3 in r[2] {a2.push(temps[str(a3)] ?? a3)}
+        var dest=r[1]==null?null:(temps[str(r[1])] ?? r[1])
+        if op2=="label" {k3=fresh[str(k3)]}
+        else {
+            var to=irtarget(r)
+            if to!=null and fresh[str(to)]!=null {
+                if op2=="jmp" {k3=fresh[str(to)]}
+                else {
+                    var copy=[] for item in k3 {copy.push(item)}
+                    copy[op2=="vtrue"?0:1]=fresh[str(to)] k3=copy
+                }
+            }
+        }
+        if op2=="lrow" {irput("litem",dest,[a2[2],a2[3],a2[0]],0)}
+        elif op2=="lget" {irput("lfast",dest,[a2[2],a2[3],a2[0]],0)}
+        elif op2=="vset" or op2=="lset" {irput(op2=="vset"?"lstore":"lstoref",null,[a2[2],a2[3],a2[4],a2[0]],0)}
+        else {irput(op2,dest,a2,k3)}
+        i=i+1
+    }
+    irput("jmp",null,[],join)
+    i=start
+    while i<=end {IR_OPS.push(old[i]) i=i+1}
+    irput("label",null,[],join)
+    while i<len(old) {IR_OPS.push(old[i]) i=i+1}
+    // The original loop is cold after the guard; liveness still sees every
+    // backedge, but the allocator and alignment heuristics favour the copy.
+    var hot=[] for l in IR_LOOPS {if l!=label {hot.push(l)}}
+    hot.push(fast) IR_LOOPS=hot
+    return True
+}
 
 func irtidy() {
     IR_OPS=irreachable(IR_OPS)
     var once=irsingle(IR_OPS)
     IR_OPS=irsimple(IR_OPS,once)
+    if not IR_PLAIN and not IR_WORDS and irapart() {
+        IR_OPS=irstraight(IR_OPS)
+        IR_OPS=irsimple(IR_OPS,irsingle(IR_OPS))
+    }
     var moved=False
     for label in IR_LOOPS {if irhoist(label) {moved=True}}
     if moved {IR_OPS=irsimple(IR_OPS,irsingle(IR_OPS))}
@@ -1352,9 +2028,150 @@ func irreachable(ops) {
     for o in ops {
         if o[0]=="label" {dead=False}
         if not dead {out.push(o)}
-        if o[0]=="jmp" or o[0]=="ret" {dead=True}
+        if o[0]=="jmp" or o[0]=="ret" or o[0]=="tail" {dead=True}
     }
     return out
+}
+// A jump to the next operation is none, and a label nobody jumps to only ends
+// what is known before it.
+func irstraight(ops) {
+    var again=True
+    while again {
+        again=False
+        var used={} for o in ops {var to=irtarget(o) if to!=null {used[to]=1}}
+        for l in IR_LOOPS {used[l]=1}
+        var out=[]
+        for o2 in ops {
+            if o2[0]=="label" {
+                if len(out)>0 and out[len(out)-1][0]=="jmp" and out[len(out)-1][3]==o2[3] {out.pop() again=True}
+                if used[o2[3]]==null {again=True continue}
+            }
+            out.push(o2)
+        }
+        ops=out
+    }
+    return ops
+}
+// Objects that are never seen outside the function need not exist: each field
+// becomes a value of its own. That is so when an object is only made, asked for
+// its fields and given to other variables here. When several variables may hold
+// the same one, its fields must all have been set before.
+func irapart() {
+    var any=False
+    for o in IR_OPS {if o[0]=="make" {any=True}}
+    if not any {return False}
+    IR_OPS=irstraight(IR_OPS) irlive()
+    var turns=0 while turns<3 and irdead() {turns=turns+1}
+    var ops=IR_OPS var n=len(IR_CLS) var holds=fill_list(n,null) var defs=fill_list(n,0) var i=0
+    var global={}
+    for o2 in ops {if o2[0]=="gref" {global[str(o2[1])]=o2[3]}}
+    for p in IR_PARAMS {defs[p]=99}
+    // holds: [class, size] of the objects a variable may have.
+    for o3 in ops {
+        var d=o3[1]
+        if d==null {continue}
+        defs[d]=defs[d]+1
+        if o3[0]=="make" and global[str(o3[2][0])]!=null and o3[3][0]<=136 {holds[d]=[global[str(o3[2][0])],o3[3][0]]}
+    }
+    var again=True
+    while again {
+        again=False
+        for o4 in ops {
+            if (o4[0]=="mov" or o4[0]=="chk" and irkindis(o4[3][0],holds[o4[2][0]])) and holds[o4[1]]==null and holds[o4[2][0]]!=null and IR_CLS[o4[1]]==2 {
+                holds[o4[1]]=holds[o4[2][0]] again=True
+            }
+        }
+    }
+    var rows={}      // where the fields begin: the object
+    for o5 in ops {if o5[0]=="ofp" and holds[o5[2][0]]!=null {rows[str(o5[1])]=o5[2][0]}}
+    // Take out those that anything else is done with, until nothing changes.
+    again=True
+    while again {
+        again=False
+        for o6 in ops {
+            var op=o6[0] var d2=o6[1] var a=o6[2] var j=0
+            if d2!=null and holds[d2]!=null {
+                var good=op=="make" or (op=="mov" or op=="chk") and holds[a[0]]!=null and holds[a[0]][0]==holds[d2][0] and (op=="mov" or irkindis(o6[3][0],holds[d2]))
+                if not good or defs[d2]>=99 {holds[d2]=null again=True}
+            }
+            for v in a {
+                if holds[v]!=null {
+                    var fine=op=="ofp" or op=="there" or op=="method" or op=="ost" and j==2 or (op=="old" or op=="oldz") and j==1
+                    if (op=="mov" or op=="chk") and holds[d2]!=null {fine=True}
+                    if fine and op=="ofp" and rows[str(d2)]==null {fine=False}
+                    if not fine {holds[v]=null again=True}
+                }
+                var of=rows[str(v)]
+                if of!=null and not (j==0 and (op=="old" or op=="oldz" or op=="ost") and holds[a[op=="ost"?2:1]]!=null) {
+                    if holds[of]!=null {holds[of]=null again=True}
+                    rows[str(v)]=null
+                }
+                j=j+1
+            }
+        }
+    }
+    // Copies of an object that changes later would have to change as well.
+    var team=fill_list(n,0) for (var v2=0;v2<n;v2++) {team[v2]=v2}
+    again=True
+    while again {
+        again=False
+        for o7 in ops {
+            if (o7[0]=="mov" or o7[0]=="chk") and holds[o7[1]]!=null {
+                var x=team[o7[1]] var y=team[o7[2][0]]
+                if x<y {team[o7[2][0]]=x again=True} elif y<x {team[o7[1]]=y again=True}
+            }
+        }
+    }
+    var copied={} var lost={} var ready={} var kinds={}
+    for o8 in ops {if (o8[0]=="mov" or o8[0]=="chk") and holds[o8[1]]!=null {copied[str(team[o8[1]])]=1}}
+    for o9 in ops {
+        var op9=o9[0] var a9=o9[2]
+        if op9=="label" and IR_LOOPS.contains(o9[3]) {ready={}}
+        if op9=="make" and holds[o9[1]]!=null {ready[str(o9[1])]=defs[o9[1]]==1}
+        if (op9=="mov" or op9=="chk") and holds[o9[1]]!=null {ready[str(a9[0])]=False}
+        if op9=="ost" and holds[a9[2]]!=null and copied[str(team[a9[2]])]!=null and ready[str(a9[2])]!=True {lost[str(team[a9[2]])]=1}
+        // Every field has one kind of value.
+        var field=null var cls=0
+        if op9=="ost" and holds[a9[2]]!=null {field=str(team[a9[2]])+"."+str(o9[3][0]) cls=IR_CLS[a9[1]]}
+        if (op9=="old" or op9=="oldz") and holds[a9[1]]!=null {field=str(team[a9[1]])+"."+str(o9[3]) cls=op9=="oldz"?2:IR_CLS[o9[1]]}
+        if field!=null {
+            if kinds[field]!=null and kinds[field]!=cls {lost[field.substring(0,field.index_of("."))]=1}
+            kinds[field]=cls
+        }
+    }
+    var some=False var place={} var out=[]
+    for (var v3=0;v3<n;v3++) {
+        if holds[v3]==null {continue}
+        if lost[str(team[v3])]!=null {holds[v3]=null continue}
+        some=True
+        var slots=[] var count=(holds[v3][1]-8)/8
+        for (var s=0;s<count;s++) {
+            var kind=kinds[str(team[v3])+"."+str(s)]
+            slots.push(kind==null?null:irnew(kind))
+        }
+        place[str(v3)]=slots
+    }
+    if not some {return False}
+    for q in ops {
+        var op1=q[0] var a1=q[2]
+        if op1=="make" and holds[q[1]]!=null {
+            for slot in place[str(q[1])] {if slot!=null {out.push(IR_CLS[slot]==1?["fimm",slot,[],0.0]:["imm",slot,[],0])}}
+        }
+        elif (op1=="mov" or op1=="chk") and holds[q[1]]!=null {
+            var to=place[str(q[1])] var from=place[str(a1[0])] var s2=0
+            if to==from {continue}
+            while s2<len(to) {if to[s2]!=null {out.push(["mov",to[s2],[from[s2]],0])} s2=s2+1}
+        }
+        elif op1=="ost" and holds[a1[2]]!=null {out.push(["mov",place[str(a1[2])][q[3][0]],[a1[1]],0])}
+        elif (op1=="old" or op1=="oldz") and holds[a1[1]]!=null {out.push(["mov",q[1],[place[str(a1[1])][q[3]]],0])}
+        elif (op1=="ofp" or op1=="there" or op1=="method") and holds[a1[0]]!=null {}
+        else {out.push(q)}
+    }
+    IR_OPS=out
+    return True
+}
+func irkindis(kind,hold) {
+    return hold!=null and kind.starts_with("C:") and mglobal(g_mangle(kind.substring(2,len(kind))))==hold[0]
 }
 // The constant operation behind each value that is only set once.
 func irsingle(ops) {
@@ -1389,6 +2206,9 @@ func irsimple(ops,once) {
     var here=fill_list(n,-1) var asked=fill_list(n,0)
     // The operation behind each value: [name, version, arguments, theirs, k]
     var made=fill_list(n,null)
+    // A versioned, path-local proof of a nonnegative 31-bit value. Unlike
+    // an inferred type, this is invalidated on writes and control-flow joins.
+    var bounded=fill_list(n,null)
     var seen={} var out=[] var clock=[0,0,0,0,0,0,0,0,0] var field={}
     // Facts are kept with the place where they were found. A label ends those
     // found on the way there that others may not have taken.
@@ -1423,6 +2243,11 @@ func irsimple(ops,once) {
         }
         if c0!=null and c1!=null and irfold(op,c0,c1)!=null and len(args)==2 and d!=null {
             k=irfold(op,c0,c1) op="imm" args=[]
+        } elif (op=="qfloor" or op=="qint" or op=="qtrunc") and c1!=null and c1>0 and c1<=2147483647 and irbounded(bounded,args[0],ver) {
+            // Exact reciprocal multiplication for a proven 0..2^31-1.
+            // This includes int(a/b), since the decimal quotient cannot
+            // round across an integer boundary in this range.
+            op="qboundi" k=c1 args=[args[0]]
         } elif op=="sub" and c1!=null and irsmall(0-c1) {op="addi" k=0-c1 args=[args[0]]}
         elif op=="qint" and c1!=null and c1!=0 {
             // Exact below 2^53. Above, the helper is asked, as for a variable.
@@ -1457,7 +2282,9 @@ func irsimple(ops,once) {
             if value!=null and IR_CLS[d]!=1 {op="imm" args=[] k=value}
             elif IR_CLS[d]==1 and once[src]!=null {op="fimm" args=[] k=once[src][3]}
             else {
+                var small=irbounded(bounded,src,ver)
                 ver[d]=ver[d]+1 known[d]=null
+                bounded[d]=small?[ver[d],i]:null
                 copy[d]=[src,ver[src],i]
                 out.push([op,d,args,0]) continue
             }
@@ -1466,11 +2293,6 @@ func irsimple(ops,once) {
         if op=="there" or op=="method" {
             if here[args[0]]==ver[args[0]] and alive[asked[args[0]]] {continue}
             here[args[0]]=ver[args[0]] asked[args[0]]=i
-        }
-        elif op=="mget" or op=="mset" or op=="mcall" {
-            // One that had a field once is a map or an object for good.
-            if here[args[0]]==ver[args[0]]+1000000 and alive[asked[args[0]]] {k=[k[0],k[1],k[2],1]}
-            elif op!="mcall" {here[args[0]]=ver[args[0]]+1000000 asked[args[0]]=i}
         }
         elif op=="ofp" and not k and here[args[0]]==ver[args[0]] and alive[asked[args[0]]] {k=True}
         elif op=="ost" and not k[1] and here[args[2]]==ver[args[2]] and alive[asked[args[2]]] {k=[k[0],True]}
@@ -1481,13 +2303,17 @@ func irsimple(ops,once) {
             if pure==1 {pure=0}
             key=op+(op=="mget"?k[0]:str(k))+":"+str(clock[pure])
             if op=="lhead" and k==11 {key=key+"/"+str(clock[7])}
+            // The length of a map or an object changes with its fields.
+            if op=="lsize" {key=key+"/"+str(clock[8])}
             if pure==3 {key=key+"/"+str(field[str(k)] ?? 0)}
             for a2 in args {key=key+","+str(a2)+"."+str(ver[a2])}
             var before=seen[key]
             if before!=null and alive[before[2]] {
                 if d==null {continue}
                 if ver[before[0]]==before[1] {
+                    var small=irbounded(bounded,before[0],ver)
                     ver[d]=ver[d]+1 known[d]=null copy[d]=null
+                    bounded[d]=small?[ver[d],i]:null
                     if before[0]!=d {
                         copy[d]=[before[0],before[1],i]
                         out.push(["mov",d,[before[0]],0])
@@ -1499,6 +2325,7 @@ func irsimple(ops,once) {
         var theirs=[] for a4 in args {theirs.push(ver[a4])}
         if d!=null {
             ver[d]=ver[d]+1 copy[d]=null
+            bounded[d]=(op=="andi" and k>=0 and k<=2147483647 or op=="imm" and k>=0 and k<=2147483647 or op=="qboundi")?[ver[d],i]:null
             made[d]=null
             if ["addi","add","shli","fbits","fword"].contains(op) {
                 var same=False for a5 in args {if a5==d {same=True}}
@@ -1508,6 +2335,7 @@ func irsimple(ops,once) {
             if key!=null {
                 var self=False for a3 in args {if a3==d {self=True}}
                 if not self {seen[key]=[d,ver[d],i]}
+                if op=="litem" {here[d]=ver[d] asked[d]=i}
             }
         } elif key!=null {seen[key]=[0,0,i]}
         out.push([op,d,args,k])
@@ -1523,10 +2351,10 @@ func irsimple(ops,once) {
 }
 // What an operation may have changed.
 func ireffect(op,k,clock,field) {
-    if op=="lset" or op=="vset" {
+    if op=="lset" or op=="vset" or op=="lstore" or op=="lstoref" {
         // The same list can be known by another name and as another kind.
         clock[4]=clock[4]+1 clock[5]=clock[5]+1
-        if op=="vset" {clock[7]=clock[7]+1 clock[8]=clock[8]+1}
+        if op=="vset" or op=="lstore" {clock[7]=clock[7]+1 clock[8]=clock[8]+1}
     }
     elif op=="gset" {clock[6]=clock[6]+1}
     elif op=="mset" {
@@ -1614,6 +2442,10 @@ func iraddress(op,args,made,ver) {
     if index!=null {out.push(index)}
     return [out,[far,scale,index!=null]]
 }
+func irbounded(bounds,v,ver) {
+    var proof=bounds[v]
+    return proof!=null and proof[0]==ver[v] and IR_ALIVE[proof[1]]
+}
 func irvalue(v,known,once) {
     if IR_CLS[v]==1 {return null}
     if known[v]!=null and IR_ALIVE[known[v][1]] {return known[v][0]}
@@ -1652,12 +2484,16 @@ func irhoist(label) {
         }
         i=i+1
     }
+    var kept={} i=start
+    while i<=end {if IR_OPS[i][0]=="vset" {kept[str(IR_OPS[i][2][4])]=1} i=i+1}
     var out=[] var moved=[] var taken={} var room=[9,9,9] var again=True
     while again {
         again=False
         i=start
         while i<=end {
             var o3=IR_OPS[i] var d=o3[1] var kind=IR_MOVE[o3[0]]
+            // What is written into a list again and again waits in a register.
+            if o3[0]=="imm" and kept[str(d)]!=null {kind=1}
             if taken[str(i)]==null and kind!=null and free[kind] and d!=null and total[d]==1 and room[IR_CLS[d]]>0 {
                 var fixed=packed or o3[0]!="lhead" or o3[3]!=11
                 for a in o3[2] {if set[a]>0 {fixed=False}}
@@ -1684,7 +2520,7 @@ func irhoist(label) {
 func irtarget(o) {
     var op=o[0]
     if op=="jmp" {return o[3]}
-    if op=="br" or op=="bri" or op=="fbr" or op=="mbr" or op=="vbr" or op=="vbri" or op=="vfbr" {return o[3][1]}
+    if op=="br" or op=="bri" or op=="fbr" or op=="mbr" or op=="vbr" or op=="vbri" or op=="vfbr" or op=="tbr" or op=="lbr" or op=="vibr" {return o[3][1]}
     if op=="vtrue" {return o[3][0]}
     return null
 }
@@ -1698,7 +2534,7 @@ func irblocks() {
         var o=IR_OPS[i]
         if o[0]=="label" and i>start {IR_BLOCKS.push([start,i-1,[]]) start=i}
         if o[0]=="label" {at[o[3]]=len(IR_BLOCKS)}
-        if irtarget(o)!=null or o[0]=="ret" {IR_BLOCKS.push([start,i,[]]) start=i+1}
+        if irtarget(o)!=null or o[0]=="ret" or o[0]=="tail" {IR_BLOCKS.push([start,i,[]]) start=i+1}
         i=i+1
     }
     if start<n {IR_BLOCKS.push([start,n-1,[]])}
@@ -1706,7 +2542,7 @@ func irblocks() {
     for b in IR_BLOCKS {
         var last=IR_OPS[b[1]] var to=irtarget(last)
         if to!=null {b[2].push(at[to])}
-        if last[0]!="jmp" and last[0]!="ret" and i+1<len(IR_BLOCKS) {b[2].push(i+1)}
+        if last[0]!="jmp" and last[0]!="ret" and last[0]!="tail" and i+1<len(IR_BLOCKS) {b[2].push(i+1)}
         i=i+1
     }
 }
@@ -1802,7 +2638,7 @@ func ircalls(o) {
 func irplace() {
     var n=len(IR_CLS) var weight=fill_list(n,0.0) var hint=fill_list(n,null) var used=fill_list(n,0)
     IR_FROM=fill_list(n,-9) IR_TO=fill_list(n,-9) IR_WHERE=fill_list(n,null) IR_KEEP={}
-    var heat=irheat() IR_HEAT=heat var i=0 var calls=[]
+    var heat=irheat() IR_HEAT=heat var i=0 var calls=[] var first=[]
     // All arguments are there before the first operation, each in its own place.
     for p in IR_PARAMS {IR_FROM[p]=-1 IR_TO[p]=-1}
     for o in IR_OPS {
@@ -1812,13 +2648,15 @@ func irplace() {
             // The list itself is only for the helper.
             var cold=j==0 and (o[0]=="lget" or o[0]=="lset" or o[0]=="lrow" or o[0]=="vset")
             // An object is only kept because its fields may be part of it.
-            if o[0]=="ost" and j==2 or (o[0]=="old" or o[0]=="oldz") and j==1 {cold=True}
+            if (o[0]=="ost" or o[0]=="litem" or o[0]=="lfast") and j==2 or (o[0]=="lstore" or o[0]=="lstoref") and j==3 or (o[0]=="old" or o[0]=="oldz") and j==1 {cold=True}
             used[a]=1
             weight[a]=weight[a]+(cold?w*0.02:w)
             irspan(a,i*2) j=j+1
         }
         if o[1]!=null {weight[o[1]]=weight[o[1]]+w irspan(o[1],i*2+1)}
         if ircalls(o) {calls.push(i*2)}
+        // The first to go when registers are short. See wide.dgn.
+        if o[0]=="vtmp" {first.push(o[1])}
         // An operation that changes its first argument in place saves a move.
         if o[1]!=null and len(o[2])>0 and hint[o[1]]==null and IR_CLS[o[2][0]]==1==(IR_CLS[o[1]]==1) {
             hint[o[1]]=o[2][0]
@@ -1832,6 +2670,8 @@ func irplace() {
         for v2 in irout(b).keys() {irspan(int(v2),IR_BLOCKS[b][1]*2+1)}
         b=b+1
     }
+    var over=irover(calls)
+    for v0 in first {weight[v0]=0.001}
     var v3=0
     var order=[]
     // What nobody reads needs no place.
@@ -1847,7 +2687,7 @@ func irplace() {
             if IR_TO[a2]>IR_FROM[v4] {still.push(a2) if IR_CLS[a2]==1==(IR_CLS[v4]==1) {busy[str(IR_WHERE[a2])]=a2}}
         }
         active=still
-        var pool=[] var crosses=ircrosses(v4,calls)
+        var pool=[] var crosses=ircrosses(v4,calls) and (over==null or over[str(v4)]!=null)
         if IR_CLS[v4]==1 {if not crosses {pool=IR_REAL}}
         elif crosses {pool=IR_HIGH} else {pool=IR_ANY}
         var got=null var near=hint[v4]
@@ -1869,6 +2709,29 @@ func irplace() {
         IR_WHERE[v4]=got active.push(v4)
         if IR_CLS[v4]!=1 and IR_HIGH.contains(got) and IR_KEEP[str(got)]==null {IR_KEEP[str(got)]=mslot(1)}
     }
+}
+// The values that are read again after a call without being set in between. From
+// its first to its last place a value may pass a call it has nothing to do with,
+// on another way through the function. Null when there are too many to look at.
+func irover(calls) {
+    if len(calls)==0 or len(calls)>40 or len(IR_OPS)>600 {return null}
+    var over={} var b=0
+    while b<len(IR_BLOCKS) {
+        var i=IR_BLOCKS[b][1] var first=IR_BLOCKS[b][0] var any=False var j=first
+        while j<=i {if ircalls(IR_OPS[j]) {any=True} j=j+1}
+        if any {
+            var live=irout(b)
+            while i>=first {
+                var o=IR_OPS[i]
+                if o[1]!=null {live.remove(str(o[1]))}
+                if ircalls(o) {for v in live.keys() {over[v]=1}}
+                for a in o[2] {live[str(a)]=1}
+                i=i-1
+            }
+        }
+        b=b+1
+    }
+    return over
 }
 func irspill(v) {IR_WHERE[v]=mslot(1)}
 func irworth(v,weight) {return weight[v]/(IR_TO[v]-IR_FROM[v]+4)}
@@ -2221,9 +3084,30 @@ func irunpack(regs) {
         n=n+1
     }
 }
+// `if x > 10.0 {...}` in a loop is mostly a limit that is seldom reached. The
+// loop is shorter when what happens then stands behind it. The place of the
+// label where the way goes on, or 0 when it should stay.
+func irrare(at) {
+    if IR_COMPACT or IR_WORDS {return 0}
+    var o=IR_OPS[at] var to=o[3][1] var i=at+1 var fixed=False
+    while i<len(IR_OPS) and i<at+24 {
+        var next=IR_OPS[i]
+        if next[0]=="label" {
+            if next[3]!=to or i<at+3 {return 0}
+            break
+        }
+        if next[0]=="ret" or next[0]=="tail" or next[0]=="poll" or next[0]!="jmp" and irtarget(next)!=null or ircalls(next) {return 0}
+        i=i+1
+    }
+    if i>=len(IR_OPS) or IR_OPS[i][0]!="label" {return 0}
+    for one in IR_OPS {
+        if one[1]!=null and (one[1]==o[2][0] or one[1]==o[2][1]) and one[0]=="fimm" {fixed=True}
+    }
+    return fixed?i:0
+}
 func iremit(lab,built) {
     IR_OPS=built["ops"] IR_CLS=built["cls"] IR_PARAMS=built["params"] IR_LOOPS=built["loops"] IR_RET=built["ret"]
-    IR_COLD=[] IR_LIVE=built["live"] IR_BLOCKS=built["blocks"]
+    IR_COLD=[] IR_AFTER=[] IR_LIVE=built["live"] IR_BLOCKS=built["blocks"]
     var out=[] for v in IR_PARAMS {out.push(IR_CLS[v])}
     var regs=irpassed(out)
     if ARM {arentry(lab,regs,out)}
@@ -2258,7 +3142,7 @@ func iremit(lab,built) {
     }
     irmoves(moves)
     IR_NOW=0 IR_NEAR=[]
-    var at=0 var next=0
+    var at=0 var next=0 var aside=[]
     while at<len(IR_OPS) {
         IR_NOW=at*2
         // The values that are around at this place, for whatever has to put
@@ -2268,9 +3152,28 @@ func iremit(lab,built) {
             var near=[] for v in IR_NEAR {if IR_TO[v]>=IR_NOW {near.push(v)}}
             IR_NEAR=near
         }
+        var past=IR_OPS[at][0]=="fbr" and IR_HEAT[at]>=10?irrare(at):0
+        if past>0 {
+            var o=IR_OPS[at] var away=xlabel()
+            if ARM {ardecide(argetf(o[2][0],16),argetf(o[2][1],17),o[3][0],away,not o[3][2])}
+            else {irdecide(irgetf(o[2][0],0),irgetf(o[2][1],1),o[3][0],away,not o[3][2])}
+            aside.push([away,at+1,past,o[3][1]])
+            at=past continue
+        }
         if ARM {arwrite(IR_OPS[at])} else {irwrite(IR_OPS[at])}
         at=at+1
     }
+    for part in aside {
+        xmark(part[0]) at=part[1]
+        while at<part[2] {
+            IR_NOW=at*2 IR_NEAR=[]
+            for v2 in IR_LINE {if IR_FROM[v2]<=IR_NOW and IR_TO[v2]>=IR_NOW {IR_NEAR.push(v2)}}
+            if ARM {arwrite(IR_OPS[at])} else {irwrite(IR_OPS[at])}
+            at=at+1
+        }
+        if ARM {abranch(0x14000000,part[3])} else {xjmp(part[3])}
+    }
+    irafterput()
     if ARM {armixedput() arcoldput()} else {irmixedput() ircoldput()}
     if IR_BARE {return null}
     if ARM {arfinish(fix) return null}
@@ -2284,21 +3187,52 @@ func iremit(lab,built) {
 // place. rcx may hold the object.
 func irfind(v,k,miss) {
     var o=irget(v,1)
-    if len(k)<4 {
-        var fine=xlabel()
-        ie(0,True,[133],o,o) xj(132,miss)
-        iebits(o,7) xj(133,miss)
-        iem(0,True,[139],0,o,0) x("83f809") xj(132,fine) x("83f806") xj(133,miss) xmark(fine)
-    }
+    var fine=xlabel() var other=xlabel() var found=xlabel()
+    ie(0,True,[133],o,o) xj(132,miss)
+    iebits(o,7) xj(133,miss)
+    iem(0,True,[139],0,o,0) ieg(59,0,k[3]) xj(133,other)
+    ieg(139,0,k[4]) ie(0,True,[3],0,o) xjmp(found)
+    xmark(other) x("83f809") xj(132,fine) x("83f806") xj(133,miss) xmark(fine)
     ieg(139,0,k[2]) iem(0,True,[59],0,o,8) xj(131,miss)
     x("48c1e004") iem(0,True,[3],0,o,24)
     x("488d15") xstr(k[0])
     x("483910") xj(133,miss)
+    xmark(found)
 }
 // A helper in the middle of an operation that is not listed as a call: what
 // lives on in registers is put away first. The argument is in rdi already.
 // Call a helper with the decimal in xmm1. Every register in use has to survive
 // that, so all of them are put away before the first argument is loaded.
+// The decimal in xmm1 (d17) as an ordinary value: the next 16 bytes of the run
+// for numbers, see `number` in rt.dgn. When it is used up the helper is called,
+// further down, with everything put away that is in use here.
+var IR_AFTER=[]
+func irfresh(d) {
+    var slow=xlabel() var done=xlabel()
+    IR_AFTER.push([slow,d,IR_NOW,IR_NEAR,done])
+    if ARM {
+        arglobal(9,mglobal("raw_v_W_free")) if M_LIB {arcmpk(9,0) arjump(0,slow)}
+        arload(10,9,5248) arload(13,9,5256) x32(0x91004000+10*32+14)
+        arcmp(14,13) arjump(8,slow) arstore(14,9,5248)
+        aim(9,3) arstore(9,10,0) arreal(False,17,10,8)
+        if IR_WHERE[d]!=null {armove(IR_WHERE[d],10)}
+        xmark(done) return null
+    }
+    ieg(139,0,mglobal("raw_v_W_free")) if M_LIB {x("4885c0") xj(132,slow)}
+    iem(0,True,[139],1,0,5248) iem(0,True,[141],2,1,16)
+    iem(0,True,[59],2,0,5256) xj(135,slow)
+    iem(0,True,[137],2,0,5248) iem(0,True,[199],0,1,0) x32(3)
+    iem(242,False,[15,17],1,1,8)
+    if IR_WHERE[d]!=null {irmove(IR_WHERE[d],1)}
+    xmark(done)
+}
+func irafterput() {
+    for one in IR_AFTER {
+        xmark(one[0]) IR_NOW=one[2] IR_NEAR=one[3]
+        if ARM {arkeepnumber(one[1]) abranch(0x14000000,one[4])} else {irkeepcall("number",one[1]) xjmp(one[4])}
+    }
+    IR_AFTER=[]
+}
 func irkeepcall(name,d) {
     var top=M_TOP var saved=[]
     for v in IR_NEAR {
@@ -2322,15 +3256,305 @@ func irfollows(label) {
     }
     return False
 }
+// if c {x=a} else {x=b} with little work on both sides: do both and pick one.
+// A processor cannot guess such a jump when the data decides it.
+var IR_LIGHT={"add":1,"addi":1,"sub":1,"mul":1,"muli":1,"shli":1,"sari":1,"and":1,"andi":1,"or":1,"ori":1,"xor":1,"xori":1,"neg":1,"mov":1,"imm":1}
+func irselect() {
+    var some=False var i=0
+    while i<len(IR_OPS) {
+        if (IR_OPS[i][0]=="bri" or IR_OPS[i][0]=="br") and irselectat(i) {some=True}
+        i=i+1
+    }
+    return some
+}
+// The light operations from a place on, to the first one that is none.
+func irlight(from,out) {
+    var i=from
+    while i<len(IR_OPS) and (IR_LIGHT[IR_OPS[i][0]]!=null or IR_OPS[i][0]=="poll") {
+        if IR_OPS[i][0]!="poll" {out.push(IR_OPS[i])}
+        i=i+1
+    }
+    return i
+}
+func irselectat(at) {
+    var test=IR_OPS[at] var yes=[] var no=[]
+    var mid=irlight(at+1,yes)
+    if len(yes)==0 or len(yes)>3 or mid+1>=len(IR_OPS) or IR_OPS[mid][0]!="jmp" or IR_OPS[mid+1][0]!="label" or IR_OPS[mid+1][3]!=test[3][1] {return False}
+    var end=irlight(mid+2,no)
+    if len(no)==0 or len(yes)+len(no)>4 or end>=len(IR_OPS) or IR_OPS[end][0]!="label" or IR_OPS[end][3]!=IR_OPS[mid][3] {return False}
+    var x=yes[len(yes)-1][1]
+    if no[len(no)-1][1]!=x or IR_CLS[x]!=0 {return False}
+    // Nobody else comes to the two labels, and what is made on the way is only
+    // for there.
+    var n=0 var to1=0
+    for o in IR_OPS {
+        if irtarget(o)==test[3][1] {to1=to1+1}
+        if n<=at or n>=end {
+            for one in [yes,no] {
+                var k=0
+                while k<len(one)-1 {
+                    if o[1]==one[k][1] or o[2].contains(one[k][1]) {return False}
+                    k=k+1
+                }
+            }
+        }
+        n=n+1
+    }
+    if to1!=1 {return False}
+    for v in test[2] {if IR_CLS[v]!=0 {return False}}
+    var made=[] var ends=[]
+    for side in [yes,no] {
+        var names={} var j=0
+        for o2 in side {
+            var args=[] for a in o2[2] {if IR_CLS[a]!=0 {return False} args.push(names[str(a)] ?? a)}
+            if IR_CLS[o2[1]]!=0 {return False}
+            var t=irnew(0) names[str(o2[1])]=t made.push([o2[0],t,args,o2[3]]) j=j+1
+        }
+        ends.push(names[str(x)])
+    }
+    // The jump was taken for the second side.
+    var picks=["sel",x,[],[test[3][0],null,null]]
+    var before=at>0?IR_OPS[at-1]:null var k3=test[3]
+    if test[0]=="bri" {
+        picks[3][1]=k3[2] picks[2]=[test[2][0],ends[1],ends[0]]
+        if before!=null and before[0]=="remi" and before[1]==test[2][0] and k3[2]==0 and (k3[0]=="==" or k3[0]=="!=") and before[3]>1 and (before[3] & (before[3]-1))==0 and irsmall(before[3]) {
+            picks[3][2]=before[3]-1 picks[2][0]=before[2][0]
+        }
+    } else {picks[2]=[test[2][0],test[2][1],ends[1],ends[0]]}
+    var out=[] n=0
+    for o3 in IR_OPS {
+        if n==at {for m in made {out.push(m)} out.push(picks)}
+        if n<at or n>=end {out.push(o3)}
+        n=n+1
+    }
+    IR_OPS=out
+    return True
+}
+// `while a[j-1]>v {a[j]=a[j-1] j=j-1}` reads each item twice: to decide about the
+// next round, and at the beginning of it. Where the end of a loop has already
+// worked out what its first operations ask for, the value is handed on.
+var IR_AHEAD={"add":1,"addi":1,"sub":1,"mul":1,"muli":1,"shli":1,"lrow":2,"lget":2,"litem":2}
+func irahead() {
+    var some=False
+    for label in IR_LOOPS {
+        var turns=0
+        while turns<4 and iraheadone(label) {some=True turns=turns+1}
+    }
+    return some
+}
+func iraheadone(label) {
+    var ops=IR_OPS var start=-1 var end=-1 var i=0 var aims={}
+    for o in ops {
+        var to=irtarget(o)
+        if o[0]=="label" and o[3]==label {start=i}
+        if to!=null {
+            aims[to]=1
+            if to==label {if end>=0 {return False} end=i}
+        }
+        i=i+1
+    }
+    if start<1 or end<=start or ops[end][0]=="jmp" or ops[start-1][0]=="jmp" {return False}
+    // The operations a round begins with.
+    i=start+1
+    while i<end and i<start+6 {
+        var h=ops[i]
+        if h[0]=="poll" or h[0]=="hold" or h[0]=="label" and aims[h[3]]==null {i=i+1 continue}
+        if IR_AHEAD[h[0]]==null {return False}
+        var d=h[1] var fine=not h[2].contains(d) and not IR_PARAMS.contains(d) and not ops[end][2].contains(d) var n=0
+        for o2 in ops {
+            if o2[1]==d and n!=i {fine=False}
+            if (n<start or n>end) and o2[2].contains(d) {fine=False}
+            // Not while what it is made of is still being changed.
+            if n>start and n<i and o2[1]!=null and h[2].contains(o2[1]) {fine=False}
+            n=n+1
+        }
+        var late=fine?iraheadlike(h,start,end,aims):null
+        if late!=null {
+            var early=iraheadlike(h,0,start,aims) var out=[] var m=0
+            for o3 in ops {
+                if m==start {out.push(early==null?h:["mov",d,[early],0])}
+                if m==end {out.push(["mov",d,[late],0])}
+                if m!=i {out.push(o3)}
+                m=m+1
+            }
+            IR_OPS=out
+            return True
+        }
+        i=i+1
+    }
+    return False
+}
+// Something that is, at the place `end`, what the operation h would give.
+func iraheadlike(h,start,end,aims) {
+    // last: where each value was set for the last time on the way to the end.
+    var last={} var copies={} var i=end-1 var top=end var found=[]
+    while i>start {
+        var o=IR_OPS[i] var op=o[0]
+        if op=="label" and aims[o[3]]!=null or op=="jmp" or op=="ret" {break}
+        if o[1]!=null and last[str(o[1])]==null {
+            last[str(o[1])]=i
+            if op=="mov" {copies[str(o[1])]=[o[2][0],i]}
+        }
+        top=i i=i-1
+    }
+    i=end-1
+    while i>=top {
+        var o2=IR_OPS[i] var op2=o2[0]
+        if op2==h[0] and o2[3]==h[3] and o2[1]!=null and last[str(o2[1])]==i and len(o2[2])==len(h[2]) {
+            var good=True var j=0
+            for want in h[2] {
+                var has=o2[2][j] var since=i
+                if want!=has {
+                    var c=copies[str(want)]
+                    if c==null or c[0]!=has {good=False} elif c[1]<i {since=c[1]}
+                }
+                if (last[str(has)] ?? -1)>=since and last[str(has)]!=null {good=False}
+                j=j+1
+            }
+            if good {return o2[1]}
+        }
+        // Reads only count as long as nothing is written after them.
+        if IR_AHEAD[h[0]]==2 and (op2=="lset" or op2=="vset" or op2=="lstore" or op2=="lstoref" or ircalls(o2) or op2=="ost" or op2=="mset" or op2.starts_with("st")) {return null}
+        i=i-1
+    }
+    return null
+}
+// A value that is only made to be compared with a constant needs no register.
+// tbr looks at some bits of a word, lbr at a word in memory.
+func irwidened(built) {
+    IR_OPS=built["ops"] IR_CLS=built["cls"] IR_LOOPS=built["loops"] IR_PARAMS=built["params"]
+    IR_LIVE=built["live"] IR_BLOCKS=built["blocks"]
+    var kinds=[] for c in IR_CLS {kinds.push(c)} IR_CLS=kinds
+    // First pairs of loops and tables, then loops of their own. What was done
+    // wide needs no second version of what is left; all others may get one.
+    var ahead=not built["plain"] and not IR_COMPACT and irahead()
+    if not IR_COMPACT and not A32 and not RV and not METAL and irselect() {ahead=True}
+    var nested=nests() var wide=irwide() var some=nested or wide or ahead
+    if IR_RANGE_ENABLED and not (built["plain"] or IR_COMPACT or M_PAR or M_LIB or METAL or A32 or RV) {
+        var candidates=[] for l in IR_LOOPS {if WI_DONE[l]==null {candidates.push(l)}}
+        var loops=[] for l2 in IR_LOOPS {loops.push(l2)} IR_LOOPS=loops
+        for label in candidates {
+            if irrangeversion(label) {
+                some=True
+                if IR_RANGE_TRACE {showln("range guard:",M_HINT,label)}
+            }
+        }
+    }
+    if not some {return built}
+    irlive()
+    var round=0 while round<3 and irdead() {round=round+1}
+    var fresh={} for key in built.keys() {fresh[key]=built[key]}
+    fresh["ops"]=IR_OPS fresh["cls"]=IR_CLS fresh["loops"]=IR_LOOPS fresh["live"]=IR_LIVE fresh["blocks"]=IR_BLOCKS
+    return fresh
+}
+func irfused(built) {
+    var ops=built["ops"] var uses=fill_list(len(built["cls"]),0) var i=0 var out=[] var last=null var some=False
+    for o in ops {for a in o[2] {uses[a]=uses[a]+1}}
+    for o2 in ops {
+        if o2[0]=="bri" and last!=null and last[1]==o2[2][0] and uses[last[1]]==1 {
+            var k=o2[3] var made=null
+            if last[0]=="andi" and k[2]==0 and (k[0]=="==" or k[0]=="!=") and last[3]>0 and irsmall(last[3]) and (not ARM or (last[3] & (last[3]+1))==0) {
+                made=["tbr",null,last[2],[k[0],k[1],last[3]]]
+            }
+            // x%8==0 only asks for the lowest bits, whatever the sign.
+            elif last[0]=="remi" and k[2]==0 and (k[0]=="==" or k[0]=="!=") and last[3]>1 and (last[3] & (last[3]-1))==0 and irsmall(last[3]) {
+                made=["tbr",null,last[2],[k[0],k[1],last[3]-1]]
+            }
+            elif last[0]=="ld8" and not ARM and irsmall(k[2]) and (last[3]==0 or not last[3][2]) {
+                made=["lbr",null,last[2],[k[0],k[1],last[3]==0?0:last[3][0],k[2]]]
+            }
+            if made!=null {out.pop() out.push(made) some=True last=null continue}
+        }
+        out.push(o2) last=o2
+    }
+    if not some {return built}
+    var fresh={} for key in built.keys() {fresh[key]=built[key]}
+    IR_OPS=out IR_CLS=built["cls"] irlive()
+    fresh["ops"]=out fresh["live"]=IR_LIVE fresh["blocks"]=IR_BLOCKS
+    return fresh
+}
+// `return f(x)` leaves nothing to come back for: the function jumps to the other
+// one, and one that only calls like this needs no frame.
+func irtails(built) {
+    var ops=built["ops"] var i=0 var some=False var at={} var held=False var from={}
+    for p in built["params"] {from[str(p)]=1}
+    for o in ops {
+        // Something may point into the frame.
+        if o[0]=="same" and o[3][0]!="code" {return built}
+        if o[0]=="label" {at[o[3]]=i}
+        if o[0]=="hold" {held=True}
+        i=i+1
+    }
+    if held {
+        // Only values that keep themselves alive. A place within a block does not.
+        for o2 in ops {
+            if o2[1]!=null and o2[0]!="callr" and o2[0]!="imm" and o2[0]!="text" and o2[0]!="tagtext" and o2[0]!="gref" {from[str(o2[1])]=0}
+        }
+    }
+    var out=[] var gone=False i=0
+    for o3 in ops {
+        i=i+1
+        if o3[0]=="label" {gone=False}
+        if gone {continue}
+        if o3[0]=="callr" or o3[0]=="call" {
+            var value=o3[1] var j=i var turns=0 var ends=False
+            var good=value!=null and built["cls"][value]!=1 and len(o3[2])<=(WIN?4:6)
+            for a in o3[2] {if built["cls"][a]==1 and o3[0]=="callr" or held and from[str(a)]==0 {good=False}}
+            while good and turns<12 and j<len(ops) {
+                var next=ops[j]
+                if next[0]=="ret" {ends=next[2][0]==value break}
+                if next[0]=="mov" and next[2][0]==value {value=next[1] if built["cls"][value]==1 {break}}
+                elif next[0]=="jmp" {j=at[next[3]]}
+                elif next[0]!="label" and next[0]!="hold" {break}
+                j=j+1 turns=turns+1
+            }
+            if ends and o3[0]=="call" {ends=len(o3[3])==2 and (o3[3][1]==null or irknown(o3[3][0],o3[3][1]))}
+            if ends {
+                out.push(["tail",null,o3[2],[o3[0],o3[3]]]) gone=True some=True
+                continue
+            }
+        }
+        out.push(o3)
+    }
+    if not some {return built}
+    var made={} for key in built.keys() {made[key]=built[key]}
+    IR_OPS=irreachable(out) IR_CLS=built["cls"] irlive()
+    made["ops"]=IR_OPS made["live"]=IR_LIVE made["blocks"]=IR_BLOCKS
+    return made
+}
+func irtail(a,k) {
+    var regs=irpassed(irkinds(a)) var moves=[] var i=0 var to=null
+    for v in a {moves.push([regs[i],irat(v),IR_CLS[v]==1]) i=i+1}
+    if k[0]=="callr" {
+        mneed(k[1][0]) to="r:"+k[1][0]
+    } else {
+        var info=k[1][1]
+        if info!=null and T_QUEUED[k[1][0]]==null {T_QUEUED[k[1][0]]=1 M_QUEUE.push(info)}
+        to=info==null or k[1][0].starts_with("s:")?k[1][0]:"i"+k[1][0]
+    }
+    irmoves(moves)
+    if ARM {
+        if not IR_BARE {
+            for g in IR_KEEP.keys() {arload(int(g),29,IR_KEEP[g])}
+            x32(0x910003bf) x32(0xa8c17bfd)
+        }
+        abranch(0x14000000,to) return null
+    }
+    if not IR_BARE {
+        for g2 in IR_KEEP.keys() {irmove(int(g2),IR_KEEP[g2])}
+        x("c9")
+    }
+    xjmp(to)
+}
 // Can this function do without a frame? Only when nothing in it calls or has
 // to put something away.
 var IR_BARE=False
-var IR_FLAT={"affine":1,"label":1,"jmp":1,"br":1,"bri":1,"fbr":1,"mov":1,"imm":1,"fimm":1,"ret":1,"set":1,"add":1,"sub":1,"mul":1,"and":1,"or":1,"xor":1,"shl":1,"sar":1,
-    "addi":1,"muli":1,"andi":1,"ori":1,"xori":1,"shli":1,"sari":1,"neg":1,"remi":1,"qfloori":1,"qtrunci":1,"i2f":1,"fadd":1,"fsub":1,"fmul":1,"fdiv":1,
-    "fneg":1,"fsqrt":1,"fmin":1,"fmax":1,"fbits":1,"fword":1,"text":1,"code":1,"tagtext":1,"gref":1,"gset":1,"old":1,"llen":1,"ldata":1,
-    "ld8":1,"ld4":1,"ld4s":1,"ld1":1,"st8":1,"st4":1,"st1":1}
+var IR_FLAT={"affine":1,"sel":1,"label":1,"jmp":1,"br":1,"bri":1,"fbr":1,"mov":1,"imm":1,"fimm":1,"ret":1,"set":1,"add":1,"sub":1,"mul":1,"and":1,"or":1,"xor":1,"shl":1,"sar":1,
+    "addi":1,"muli":1,"andi":1,"ori":1,"xori":1,"shli":1,"sari":1,"neg":1,"remi":1,"qfloori":1,"qboundi":1,"qtrunci":1,"i2f":1,"fadd":1,"fsub":1,"fmul":1,"fdiv":1,
+    "fneg":1,"fsqrt":1,"fmin":1,"fmax":1,"fbits":1,"fword":1,"text":1,"code":1,"tagtext":1,"gref":1,"gset":1,"old":1,"litem":1,"llen":1,"ldata":1,
+    "ld8":1,"ld4":1,"ld4s":1,"ld1":1,"st8":1,"st4":1,"st1":1,"tbr":1,"lbr":1}
 func irbare() {
-    for o in IR_OPS {if IR_FLAT[o[0]]==null {return False}}
+    for o in IR_OPS {if IR_FLAT[o[0]]==null and o[0]!="tail" and o[0]!="hold" {return False}}
     M_TOP=0 M_LOW=0 M_TRY=[] M_LOOP=[] M_L={} M_BOX={} M_TY={} M_RET=null M_PLAIN=False
     return True
 }
@@ -2400,9 +3624,16 @@ func irroutines() {
         if name=="mget" or name=="mset" {
             var fine=xlabel()
             x("504885c9") xj(132,miss) x("f6c107") xj(133,miss)
+            // An object whose class declares its fields: the class it had the
+            // last time, and where the field was. See memberFound.
+            var other=xlabel() var found=xlabel()
+            x("52488b542408488b01483b4208") xj(133,other)
+            x("488b42104801c85a") xjmp(found)
+            xmark(other) x("4889d05a")
             x("833909") xj(132,fine) x("833906") xj(133,miss) xmark(fine)
             // The number of the row, the row, its key.
             x("488b00483b4108") xj(131,miss) x("48c1e00448034118483910") xj(133,miss)
+            xmark(found)
             if name=="mset" {x("488b54241048895008")}
             else {
                 var plain=xlabel()
@@ -2520,16 +3751,49 @@ func iraffinewrite(d,a,k) {
     x("415b415a415941585e")
     irdone(d,0)
 }
+// A loop without another one inside starts at a multiple of 32.
+func irinnermost(label) {
+    var i=int(IR_NOW/2)+1 var other=len(IR_OPS)
+    while i<len(IR_OPS) {
+        var o=IR_OPS[i]
+        if o[0]=="label" {if other==len(IR_OPS) and IR_LOOPS.contains(o[3]) {other=i}}
+        elif irtarget(o)==label and i>other {return False}
+        i=i+1
+    }
+    return True
+}
+func irmark(k) {
+    if not IR_COMPACT and not IR_WORDS and IR_LOOPS.contains(k) and (M_HINT.starts_with("s:") or irinnermost(k)) {irpad()}
+    xmark(k)
+}
+func irpad() {
+    if ARM {
+        while (len(X_B) & 31)!=0 {x32(0xd503201f)}
+        return null
+    }
+    var left=(32-(len(X_B) & 31)) & 31
+    var forms=["","90","6690","0f1f00","0f1f4000","0f1f440000","660f1f440000","0f1f8000000000","0f1f840000000000"]
+    while left>0 {
+        var n=left>8?8:left
+        x(forms[n]) left=left-n
+    }
+}
 func irwrite(o) {
     var op=o[0] var d=o[1] var a=o[2] var k=o[3]
     if IR_SHORT[op]!=null and IR_HEAT[int(IR_NOW/2)]<(IR_COMPACT?11:2) and irshort(op,d,a,k) {return null}
-    if op=="label" {xmark(k) return null}
+    if op=="label" {irmark(k) return null}
     if op=="jmp" {if not irfollows(k) {xjmp(k)} return null}
     if d!=null and IR_WHERE[d]==null and IR_PURE[op]!=null {return null}
     if op=="mov" {
         if IR_CLS[d]==1 {irmovef(IR_WHERE[d],irat(a[0]))} else {irmove(IR_WHERE[d],irat(a[0]))}
     }
     elif op=="affine" {iraffinewrite(d,a,k)}
+    elif op=="sel" {
+        var l=irget(a[0],0) var n=len(a)
+        if k[2]!=null {iebits(l,k[2])} elif k[1]!=null {iei(7,l,k[1])} else {ie(0,True,[59],l,irat(a[1]))}
+        // Moving does not change the flags.
+        irmove(0,irat(a[n-1])) ie(0,True,[15,IR_CC[k[0]]-64],0,irat(a[n-2])) irdone(d,0)
+    }
     elif op=="imm" {
         var to=irtarget0(d,0) irload(to,k) irdone(d,to)
     }
@@ -2574,6 +3838,7 @@ func irwrite(o) {
         ie(0,True,[59],w,0) ie(0,True,[15,op=="imin"?76:79],0,w) irdone(d,0)
     }
     elif op=="rem" or op=="qfloor" or op=="qtrunc" or op=="qint" {irdivide(op,d,a,k)}
+    elif op=="qboundi" {irdivideBound(d,a[0],k)}
     elif op=="remi" or op=="qfloori" or op=="qtrunci" {irdividek(op,d,a[0],k)}
     elif op=="fbits" {
         if IR_WHERE[d]!=null {
@@ -2592,12 +3857,25 @@ func irwrite(o) {
     }
     elif op=="tagtext" {mtag(k) irdone(d,0)}
     elif (op.starts_with("ld") or op.starts_with("st")) and op!="ldata" {irmemory(op,d,a,k)}
-    elif op=="hold" {}
+    elif op=="hold" or op=="vtmp" {}
+    elif op=="vec" {widewrite(d,a,k)}
+    elif op=="vecsum" {widesum(d,a,k)}
+    elif op=="tail" {irtail(a,k)}
+    elif op=="box" {irmovef(1,irat(a[0])) irfresh(d)}
+    elif op=="make" {
+        // The next block of the run for this size, as in carve.
+        var back0=xlabel() var none0=ircold("declared",[["v",a[0]]],d,back0)
+        var size=k[0]<16?16:k[0] var run=size*4+(k[1]?5184:0)
+        ieg(139,0,mglobal("raw_v_W_free")) iem(0,True,[139],1,0,run)
+        iem(0,True,[141],2,1,size) iem(0,True,[59],2,0,run+8) xj(135,none0)
+        iem(0,True,[137],2,0,run) iem(0,True,[137],irget(a[0],2),1,0)
+        irdone(d,1) xmark(back0)
+    }
     elif op=="numlit" {
         irnumlit(k) irdone(d,0)
     }
     elif op=="mget" {
-        var back12=xlabel() var miss=ircold("memberCached",[["v",a[0]],["s",k[0]],["k",k[1]],["p",k[2]]],d,back12)
+        var back12=xlabel() var miss=ircold("memberFound",[["v",a[0]],["s",k[0]],["k",k[1]],["p",k[2]]],d,back12)
         irfind(a[0],k,miss)
         x("488b4008")
         // A function may have to be bound to its object.
@@ -2606,7 +3884,7 @@ func irwrite(o) {
         xmark(plain) irdone(d,0) xmark(back12)
     }
     elif op=="mset" {
-        var back13=xlabel() var miss2=ircold("assignCached",[["v",a[0]],["s",k[0]],["v",a[1]],["k",k[1]],["p",k[2]]],null,back13)
+        var back13=xlabel() var miss2=ircold("assignFound",[["v",a[0]],["s",k[0]],["v",a[1]],["k",k[1]],["p",k[2]]],null,back13)
         irfind(a[0],k,miss2)
         iem(0,True,[137],irget(a[1],2),0,8) xmark(back13)
     }
@@ -2643,7 +3921,7 @@ func irwrite(o) {
         if op=="vfbr" {irdecide(1,irgetf(a[1],0),k[0],k[1],k[2])}
         else {
             ie(242,False,[15,88],1,irat(a[1]))
-            irkeepcall("number",d)
+            irfresh(d)
         }
         xmark(back15)
     }
@@ -2720,6 +3998,17 @@ func irwrite(o) {
     }
     elif op=="bri" {
         if k[2]==0 and irat(a[0])>=0 {ie(0,True,[133],irat(a[0]),irat(a[0]))} else {iei(7,irat(a[0]),k[2])}
+        xj(IR_CC[k[0]],k[1])
+    }
+    elif op=="tbr" {
+        var on9=irget(a[0],0)
+        if k[2]<128 {ie(0,False,[246],0,on9) if on9>3 and on9<8 {X_B.insert(len(X_B)-2,64)} X_B.push(k[2])} else {iebits(on9,k[2])}
+        xj(IR_CC[k[0]],k[1])
+    }
+    elif op=="lbr" {
+        var small9=k[3]>=-128 and k[3]<128
+        iem(0,True,[small9?131:129],7,irget(a[0],0),k[2])
+        if small9 {X_B.push(k[3] & 255)} else {x32(k[3])}
         xj(IR_CC[k[0]],k[1])
     }
     elif op=="fbr" {irdecide(irgetf(a[0],0),irgetf(a[1],1),k[0],k[1],k[2])}
@@ -2805,6 +4094,13 @@ func irarithk(op,d,a,k) {
 func irdivide(op,d,a,k) {
     var usual=xlabel() var end=xlabel()
     irmove(1,irat(a[1])) irmove(0,irat(a[0]))
+    // Two numbers from 0 to 2^32 divide faster as such. The signs agree then.
+    var large=xlabel()
+    x("4889c24809ca48c1ea20") xj(133,large)
+    // rdx is 0 already, but this way the division need not wait for it.
+    x("31d2f7f1")
+    irdone(d,op=="rem"?2:0) xjmp(end)
+    xmark(large)
     if op=="qint" {
         // The quotient of two decimals, cut off, is this one below 2^53.
         x("4889c248c1fa3548ffc24883fa01")
@@ -2824,6 +4120,48 @@ func irdivide(op,d,a,k) {
     }
     xmark(end)
 }
+// For n in [0,2^31), d positive, let s=31+ceil(log2 d).
+// m=ceil(2^s/d). Then n*m/2^s differs from n/d by less than 1/d,
+// so truncating it gives the exact quotient. The product fits 63 bits.
+func irbound(k,bits) {
+    var scale=1<<(31+bits)
+    var m=floor_int(scale/k)
+    // The compiler's / may round near a large integer. Check using
+    // integer multiplication, correcting before taking the ceiling.
+    while m*k>scale {m=m-1}
+    while (m+1)*k<=scale {m=m+1}
+    return m*k==scale?m:m+1
+}
+func irdivideBound(d,a,k) {
+    var bits=0
+    while (1<<bits)<k {bits=bits+1}
+    var to=irtarget0(d,0)
+    if (1<<bits)==k {
+        irmove(to,irat(a))
+        if bits>0 {ie(0,True,[193],5,to) X_B.push(bits)}
+    } else {
+        var m=irbound(k,bits)
+        if m<=2147483647 {ie(0,True,[105],to,irat(a)) x32(m)}
+        else {
+            // RAX/RCX/RDX are scratch registers, not allocated values.
+            irload(0,m)
+            ie(0,True,[15,175],0,irat(a))
+            if to!=0 {irmove(to,0)}
+        }
+        ie(0,True,[193],5,to) X_B.push(31+bits)
+    }
+    irdone(d,to)
+}
+// What to multiply with instead of dividing by k, less 2^64.
+func irmagic(k,bits) {
+    var q=0 var r=1 var left=63+bits
+    while left>0 {
+        q=q<<1 r=r<<1
+        if r>=k {r=r-k q=q+1}
+        left=left-1
+    }
+    return q+1
+}
 // Division by a positive constant without dividing, see srem.
 func irdividek(op,d,a,k) {
     var bits=0
@@ -2839,14 +4177,8 @@ func irdividek(op,d,a,k) {
         }
         irdone(d,0) return null
     }
-    var q=0 var r=1 var left=63+bits
-    while left>0 {
-        q=q<<1 r=r<<1
-        if r>=k {r=r-k q=q+1}
-        left=left-1
-    }
     // rcx: the number, rdx: its quotient towards zero
-    x("4889c148b8") x64(q+1)
+    x("4889c148b8") x64(irmagic(k,bits))
     x("48f7e94801ca48c1fa") X_B.push(bits-1)
     x("4889c848c1f83f4829c2")
     if op=="qtrunci" {irdone(d,2) return null}
@@ -2895,7 +4227,7 @@ func irmakes() {
     }
     while start<=end {
         var q=IR_OPS[start]
-        if q[0]=="call" or q[0]=="calla" or q[0]=="mcall" or q[0]=="vaddf" or q[0]=="callr" and not q[3][0].starts_with("bits_") {return True}
+        if q[0]=="call" or q[0]=="calla" or q[0]=="mcall" or q[0]=="vaddf" or q[0]=="box" or q[0]=="make" or q[0]=="callr" and not q[3][0].starts_with("bits_") {return True}
         start=start+1
     }
     return False
@@ -2972,6 +4304,19 @@ func irobject(op,d,a,k) {
         var h=irget(a[0],0) var to=irtarget0(d,0)
         iem(0,True,[139],to,h,op=="llen"?8:24) irdone(d,to)
     }
+    elif op=="litem" {
+        var to0=irtarget0(d,0) var at0=irget(a[1],0)
+        iex(0,True,[139],to0,irget(a[0],1),at0) irdone(d,to0)
+    }
+    elif op=="lfast" {
+        var f=irtarget0(d,0) var ix=irget(a[1],0)
+        iex(242,False,[15,16],f,irget(a[0],1),ix) irdonef(d,f)
+    }
+    elif op=="lstore" or op=="lstoref" {
+        var ix2=irget(a[1],0) var base=irget(a[0],1)
+        if op=="lstoref" {iex(242,False,[15,17],irgetf(a[2],0),base,ix2)}
+        else {iex(0,True,[137],irget(a[2],2),base,ix2)}
+    }
     elif op=="lget" or op=="lrow" {
         var back=xlabel() var at=irget(a[3],0)
         ie(0,True,[59],at,irat(a[1]))
@@ -3007,10 +4352,10 @@ func irobject(op,d,a,k) {
     elif op=="ofp" {
         var o=irget(a[0],1)
         if k {
-            var to4=irtarget0(d,0) iem(0,True,[139],to4,o,24) irdone(d,to4)
+            var to4=irtarget0(d,0) iem(0,True,[141],to4,o,8) irdone(d,to4)
         } else {
             var gone=xlabel()
-            irmove(0,o) x("4885c0") xj(132,gone) iem(0,True,[139],0,o,24)
+            irmove(0,o) x("4885c0") xj(132,gone) iem(0,True,[141],0,o,8)
             xmark(gone) irdone(d,0)
         }
     }
@@ -3023,19 +4368,26 @@ func irobject(op,d,a,k) {
     }
     elif op=="old" {
         var rows=irget(a[0],1)
-        if IR_CLS[d]==1 {var tf=irtarget0(d,0) iem(242,False,[15,16],tf,rows,k*16+8) irdonef(d,tf)}
-        else {var ti=irtarget0(d,0) iem(0,True,[139],ti,rows,k*16+8) irdone(d,ti)}
+        if IR_CLS[d]==1 {var tf=irtarget0(d,0) iem(242,False,[15,16],tf,rows,k*8) irdonef(d,tf)}
+        else {var ti=irtarget0(d,0) iem(0,True,[139],ti,rows,k*8) irdone(d,ti)}
     }
     elif op=="oldz" {
         var empty=xlabel() var rows2=irget(a[0],1)
-        irmove(0,rows2) x("4885c0") xj(132,empty) iem(0,True,[139],0,rows2,k*16+8)
+        irmove(0,rows2) x("4885c0") xj(132,empty) iem(0,True,[139],0,rows2,k*8)
         xmark(empty) irdone(d,0)
+    }
+    elif op=="bind" {
+        var back17=xlabel() var free17=xlabel() var from17=irget(a[0],0)
+        var bound17=ircold("memberKnown",[["v",a[1]],["s",k[0]],["k",k[1]]],d,back17)
+        ie(0,True,[133],from17,from17) xj(132,free17) iebits(from17,7) xj(133,free17)
+        iem(0,True,[131],7,from17,0) X_B.push(7) xj(132,bound17)
+        xmark(free17) irdone(d,from17) xmark(back17)
     }
     elif op=="ost" {
         var skip=xlabel() var rows3=irget(a[0],1)
         if not k[1] {ie(0,True,[133],rows3,rows3) xj(132,skip)}
-        if IR_CLS[a[1]]==1 {iem(242,False,[15,17],irgetf(a[1],0),rows3,k[0]*16+8)}
-        else {iem(0,True,[137],irget(a[1],0),rows3,k[0]*16+8)}
+        if IR_CLS[a[1]]==1 {iem(242,False,[15,17],irgetf(a[1],0),rows3,k[0]*8)}
+        else {iem(0,True,[137],irget(a[1],0),rows3,k[0]*8)}
         xmark(skip)
     }
     elif op=="chk" {irlook(d,a[0],k)}
@@ -3062,6 +4414,17 @@ func irobject(op,d,a,k) {
         var back11=xlabel() var on=irget(a[0],0) iebits(on,1) xj(132,ircold("kind",[["v",a[0]]],d,back11))
         irload(0,2) irdone(d,0) xmark(back11)
     }
+    elif op=="part" {
+        var back16=xlabel() var held16=irget(a[0],0)
+        iebits(held16,1) xj(132,ircold(k[1],[["v",a[0]],["s",k[0]]],d,back16))
+        var to16=irtarget0(d,0) irmove(to16,held16) ie(0,True,[209],7,to16) irdone(d,to16) xmark(back16)
+    }
+    elif op=="vibr" {
+        var end16=xlabel() var item16=irget(a[0],0)
+        iebits(item16,1) xj(132,ircold("whole_"+irword(k[0]),[["v",a[0]],["v",a[1]]],null,[k[1],k[2],end16]))
+        irmove(0,item16) x("48d1f8") ie(0,True,[59],0,irat(a[1]))
+        xj(IR_CC[k[2]?k[0]:IR_NOT[k[0]]],k[1]) xmark(end16)
+    }
     elif op=="unbox" {
         var back7=xlabel() var slow=ircold(IR_CLS[d]==1?"asFloat":"asInt",[["v",a[0]],["s",k]],d,back7)
         irmove(0,irat(a[0])) x("a801")
@@ -3072,7 +4435,7 @@ func irobject(op,d,a,k) {
         xmark(other) x("4885c0") xj(132,slow) x("a807") xj(133,slow) x("48833803") xj(133,slow)
         iem(242,False,[15,16],t8,0,8) irdonef(d,t8) xmark(back7)
     }
-    elif op=="gref" {ieg(139,0,k) irdone(d,0)}
+    elif op=="gref" {var tg=irtarget0(d,0) ieg(139,tg,k) irdone(d,tg)}
     elif op=="gset" {ieg(137,irget(a[0],0),k)}
     elif op=="vtrue" {
         var end=xlabel()
@@ -3131,8 +4494,9 @@ func irlook(d,v,k) {
         var from=irget(v,1)
         ie(0,True,[133],from,from) xj(132,fine)
         iebits(from,7) xj(133,ask)
-        iem(0,True,[131],7,from,0) X_B.push(len(cfields(name))>0?12:9) xj(133,ask)
-        iem(0,True,[139],0,from,40) ieg(59,0,mglobal(g_mangle(name))) xj(133,ask)
+        var fixed=len(cfields(name))>0
+        if not fixed {iem(0,True,[131],7,from,0) X_B.push(9) xj(133,ask)}
+        iem(0,True,[139],0,from,fixed?0:40) ieg(59,0,mglobal(g_mangle(name))) xj(133,ask)
     } else {
         var depth=kind[0]=="L"?floor_int(float(kind.substring(1,len(kind)))):0
         var ask2=depth==0?ircold("toList",[["v",v],["s",k[1]]],d,back):ircold("toFloats",[["v",v],["s",k[1]],["k",depth],["k",lpacks()?1:0]],d,back)
@@ -3157,10 +4521,10 @@ func irknown(lab,info) {
     }
     // A cache hit never changes the current IR; avoid allocating a saved state.
     if irable() and (info[3]==null or len(info[3])==0) and IR_DONE[lab]!=null {return IR_DONE[lab]!=False}
-    var self=IR_SELF
+    var self=IR_SELF var scalar=IR_SR var sure=IR_SURE
     var kept=[IR_WORDS,IR_OPS,IR_CLS,IR_VAR,IR_LOOPS,IR_JUMPS,IR_RET,IR_BASE,IR_SAFE,IR_PLAIN,IR_PARAMS,IR_EARLY,IR_LIVE,IR_BLOCKS]
     var found=irready(lab,info)
-    IR_WORDS=kept[0] IR_SELF=self
+    IR_WORDS=kept[0] IR_SELF=self IR_SR=scalar IR_SURE=sure
     IR_OPS=kept[1] IR_CLS=kept[2] IR_VAR=kept[3] IR_LOOPS=kept[4] IR_JUMPS=kept[5] IR_RET=kept[6] IR_BASE=kept[7]
     IR_SAFE=kept[8] IR_PLAIN=kept[9] IR_PARAMS=kept[10] IR_EARLY=kept[11] IR_LIVE=kept[12] IR_BLOCKS=kept[13]
     return found!=False
@@ -3199,12 +4563,12 @@ func irfn(info) {
     if not built["plain"] {
         if METAL {IR_POLL=2}
         if M_PAR {IR_POLL=1}
-        for o in built["ops"] {if ircalls(o) {IR_POLL=1}}
+        for o in built["ops"] {if ircalls(o) or o[0]=="make" or o[0]=="box" or o[0]=="vaddf" {IR_POLL=1}}
     }
     var kept=S_ACTIVE
     M_CLASS=info[4] M_RAW=False M_ENTRY=False M_HINT=lab S_ACTIVE=False
     IR_WORDS=lab.starts_with("r:") M_SCRATCH=0
-    iremit(lab,built)
+    iremit(lab,irtails(irfused(irwidened(built))))
     IR_WORDS=False
     S_ACTIVE=kept
     return True
@@ -3263,8 +4627,13 @@ func irdecimals(node) {
     return False
 }
 var IR_FORWARDED={}
+var IR_RANGE_ENABLED=True
+var IR_RANGE_TRACE=False
 func irprogram(ast) {
+    IR_RANGE_ENABLED=os.getenv("DRAGON_BOUNDS")!="0"
+    IR_RANGE_TRACE=os.getenv("DRAGON_BOUNDS_TRACE")=="1"
     irspecreset()
+    irsrClasses(ast)
     irbanks() IR_DONE={} IR_NUMS={} IR_PLACES=0 IR_SIDE={} IR_BUSY={} IR_MATH={} IR_FORWARDED={} IR_NONE=False
     var changed={} g_collect_all_mutated(ast,changed)
     for st in ast[2] {
@@ -3276,7 +4645,7 @@ func irprogram(ast) {
 }
 // An empty list for lhead.
 func irfinish() {
-    irroutines() iropeners()
+    irroutines() iropeners() nestcode() widecode()
     for name in g_set_keys_sorted(IR_NUMS) {
         xpad(8) xmark(IR_NUMS[name][0]) x64(3)
         var bits=net.f64_bytes(IR_NUMS[name][1]) var i=7

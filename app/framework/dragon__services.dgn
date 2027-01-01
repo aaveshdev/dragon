@@ -582,7 +582,7 @@ class AppEvents {
     }
 }
 
-// ---------------------------------------------------------------- secure storage
+// Secure storage
 // Android Keystore, iOS Keychain or the Windows Credential Manager. Use it for tokens, not Prefs.
 func x_done(done) { return func(r) { if (done != null) { done(r != null and r.ok == True) } } }
 func x_value(callback) { return func(r) { callback(r == null ? null : r.value) } }
@@ -594,7 +594,7 @@ class SecureStore {
     func remove(key, done = null) { Platform.invoke("secure.remove", {key: key}, x_done(done)) }
 }
 
-// ---------------------------------------------------------------- connectivity
+// connectivity
 CONNECTIVITY_TIMER = null
 CONNECTIVITY_LAST = null
 func x_status(callback) {
@@ -629,7 +629,7 @@ class Connectivity {
     }
 }
 
-// ---------------------------------------------------------------- fingerprint and face unlock
+// Fingerprint and face unlock
 func x_available(callback) { return func(r) { callback(r != null and r.available == True) } }
 func x_unlocked(callback) {
     return func(r) {
@@ -644,7 +644,7 @@ class Biometrics {
     func authenticate(reason, callback) { Platform.invoke("biometric.auth", {reason: reason}, x_unlocked(callback)) }
 }
 
-// ---------------------------------------------------------------- deep links
+// Deep links
 // A link such as com.example.myapp://open/42 (the scheme is the app's package name) opens the app.
 // Treat the text as untrusted input: any app or web page can send one.
 DEEP_LINK = null
@@ -670,7 +670,7 @@ class DeepLinks {
     }
 }
 
-// ---------------------------------------------------------------- motion sensors
+// Motion sensors
 // accel is in m/s^2 and includes gravity (about 9.8 on z when the phone lies face up); gyro is in rad/s.
 MOTION_TIMER = null
 MOTION_RUN = 0
@@ -702,7 +702,7 @@ class Motion {
     }
 }
 
-// ---------------------------------------------------------------- logging and crash reports
+// Logging and crash reports
 // Log lines are kept in a file in the app's data folder. Do not log passwords or tokens.
 LOG_LAST = null
 LOG_REPORT = null
@@ -779,7 +779,7 @@ class Log {
     func testCrash() { Platform.invoke("crash.test", {}) }
 }
 
-// ---------------------------------------------------------------- sign-in with OAuth
+// sign-in with OAuth
 // The authorization code flow with PKCE, for public clients (no client secret in the app).
 OAUTH_PENDING = null
 func url_encode(text) {

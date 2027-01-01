@@ -1521,9 +1521,45 @@ func cprogram(ast) {
             if len(own)>0 {raise "class "+st[2]+" declares fields, so its name cannot be used for anything else"}
             continue
         }
-        T_CLS[st[2]]={"parent":st[3],"own":own,"methods":cmethods(st),"all":null}
+        var given=[]
+        for s in st[4][0]=="Block"?st[4][2]:[] {if s[0]!="FuncDef" {g_collect_field_defaults(s,given)}}
+        T_CLS[st[2]]={"parent":st[3],"own":own,"methods":cmethods(st),"all":null,"given":len(given)>0}
     }
+    T_FRESH=not cmeddles(ast) T_FIELDS=False
+    for name2 in T_CLS.keys() {if len(cfields(name2))>0 {T_FIELDS=True}}
     for name in T_CLS.keys() {cfields(name)}
+}
+// Could the program give a class another `init` or default fields later on? The
+// names have to be in it somewhere for that, as an assignment or as a text.
+var T_FRESH=False
+var T_FIELDS=False   // is there a class with declared fields?
+func cmeddles(node) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if node[0]=="String" {return node[2]=="init" or node[2]=="__fields"}
+    if node[0]=="Assign" and node[2][0]=="GetAttr" and (node[2][3]=="init" or node[2][3]=="__fields") {return True}
+    for child in node {if cmeddles(child) {return True}}
+    return False
+}
+// What `Name(...)` does when nothing about it is open: [kinds of the
+// parameters, definition of init, its class], with nulls when there is no init.
+func cmaker(e) {
+    if not T_FRESH or not tused() or e[2][0]!="Var" or g_has_named_pack(e[3]) {return null}
+    var name=e[2][2] var at=name var guard=0
+    if T_CLS[name]==null or M_L[g_mangle(name)]!=null {return null}
+    while at!=null {
+        var c=T_CLS[at]
+        if c==null or len(cfields(at))==0 or c["given"] or c["methods"]["__fields"]!=null or guard>99 {return null}
+        at=c["parent"] guard=guard+1
+    }
+    var owner=cfind(name,"init")
+    if owner==null {return len(e[3])==0?[[],null,null]:null}
+    var st=T_CLS[owner]["methods"]["init"] var kinds=[]
+    if st[6] or st[4]!=len(st[3]) or len(st[3])!=len(e[3]) or tdefines(st[5]) {return null}
+    for p in st[3] {
+        if p[0].starts_with("...") {return null}
+        kinds.push(tkind(p[1]))
+    }
+    return [kinds,st,owner]
 }
 func ctop(node,out) {
     for st in node[2] {
@@ -1668,16 +1704,17 @@ func ccheck(name,what) {
     var fine=xlabel() var ask=xlabel()
     mi("test") xj(132,fine)
     if tused() {
-        var kind=9
-        if len(cfields(name))>0 {kind=12}
+        var fixed=len(cfields(name))>0
         mi("testBits") xj(133,ask)
         if ARM {
-            amemoff(True,12,9,0) aim(10,kind) afastCmp(12,10) acond(1,ask)
-            amemoff(True,3,9,40)
-        } else {
-            x("488338") X_B.push(kind) xj(133,ask)
-            x("488b4828")
+            if fixed {amemoff(True,3,9,0)}
+            else {
+                amemoff(True,12,9,0) aim(10,9) afastCmp(12,10) acond(1,ask)
+                amemoff(True,3,9,40)
+            }
         }
+        elif fixed {x("488b08")}
+        else {x("48833809") xj(133,ask) x("488b4828")}
         mmem(59,1,mglobal(g_mangle(name))) xj(132,fine)
     }
     xmark(ask)
@@ -1699,10 +1736,10 @@ func cload(held,at,none) {
     mmem(139,1,held)
     if ARM {
         afastZero(3) acond(0,none)
-        amemoff(True,10,3,24) amemoff(True,9,10,at*16+8)
+        amemoff(True,9,3,8+at*8)
     } else {
         x("4885c9") xj(132,none)
-        x("488b4918488b81") x32(at*16+8)
+        x("488b81") x32(8+at*8)
     }
 }
 func cnumber(e) {
@@ -1768,10 +1805,10 @@ func cwrite(t,v,inc,post) {
     mmem(139,1,held)
     if ARM {
         afastZero(3) acond(0,none)
-        amemoff(True,10,3,24) amemoff(False,9,10,place[0]*16+8)
+        amemoff(False,9,3,8+place[0]*8)
     } else {
         x("4885c9") xj(132,none)
-        x("488b4918488981") x32(place[0]*16+8)
+        x("488981") x32(8+place[0]*8)
     }
     xmark(none)
     if drop {return True}

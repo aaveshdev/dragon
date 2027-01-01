@@ -1,4 +1,4 @@
-"""C-to-AVR regressions (r18): compile real C with Dragon's own front end and run the HEX in
+"""C-to-AVR checks: compile real C with Dragon's own front end and run the HEX in
 qemu-system-avr (Arduino Uno model), comparing the serial output with the golden files in tests/avrc/.
 Skipped when qemu-system-avr is not installed.  Golden files were cross-checked against the host C
 compiler on every line that does not depend on sizeof(int)/struct padding.

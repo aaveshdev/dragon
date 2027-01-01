@@ -49,7 +49,7 @@ class DragonPlatform(private val activity: ComponentActivity, private val reply:
         DragonPlugins.create(PluginContext(activity, main, File(activity.filesDir, "dragon_docs")))
     }
 
-    // ---- sound: SoundPool for short effects, one looping MediaPlayer for music; both read assets/<file> (copied to the cache once)
+    // sound: SoundPool for short effects, one looping MediaPlayer for music; both read assets/<file> (copied to the cache once)
     private var pool: SoundPool? = null
     private val sfxIds = HashMap<String, Int>()
     private val sfxReady = HashSet<Int>()
@@ -71,7 +71,7 @@ class DragonPlatform(private val activity: ComponentActivity, private val reply:
     }
 
 
-    // ---- gyro aiming: gyro.start / gyro.read / gyro.stop. read returns {yaw, pitch} in radians since the last read, already in game directions
+    // Gyro aiming: gyro.start / gyro.read / gyro.stop. read returns {yaw, pitch} in radians since the last read, already in game directions
     // (yaw: + turns right, pitch: + looks up). The accelerometer gives "up", so turning the phone about the real vertical always turns the view,
     // and the sign of the screen-right axis is taken from which landscape side is up (so both landscape directions work).
     private var sensors: android.hardware.SensorManager? = null

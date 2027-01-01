@@ -37,7 +37,7 @@ namespace DragonRuntime
 
             string[] lines = value.Split('\n');
 
-            // ---- coloured text (behind)
+            // Coloured text (behind)
             var shown = new TextBlock { FontFamily = fam, FontSize = size, Foreground = textBrush, IsHitTestVisible = false, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
             var spans = n.Arr("spans");
             for (int i = 0; i < lines.Length; i++)
@@ -75,7 +75,7 @@ namespace DragonRuntime
                 if (!done) shown.Inlines.Add(new Run(ln));
             }
 
-            // ---- the real field (front, text invisible)
+            // The real field (front, text invisible)
             var tb = new TextBox
             {
                 Text = value,
@@ -101,7 +101,7 @@ namespace DragonRuntime
 
             double lineH = new FormattedText("Mg", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(fam, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), size, Brushes.Black, 1.0).Height;
 
-            // ---- active line band
+            // Active line band
             var band = new System.Windows.Shapes.Rectangle { Fill = activeBrush ?? Brushes.Transparent, Height = lineH, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
             int caretLine = 0;
             int caret0 = Math.Min(c.State.CaretStart, value.Length);
@@ -126,14 +126,14 @@ namespace DragonRuntime
                 catch { }
             };
 
-            // ---- gutter
+            // gutter
             var gutterText = new TextBlock { FontFamily = fam, FontSize = size, Foreground = gutterBrush, TextAlignment = TextAlignment.Right, IsHitTestVisible = false };
             var sbn = new StringBuilder();
             for (int i = 0; i < lines.Length; i++) { if (i > 0) sbn.Append('\n'); sbn.Append(i + 1); }
             gutterText.Text = sbn.ToString();
             var gutter = new Border { Child = gutterText, Padding = new Thickness(10, 8, 10, 40), Background = bg, MinWidth = 36, Visibility = showGutter ? Visibility.Visible : Visibility.Collapsed };
 
-            // ---- scrolling: horizontal for long lines (code only), vertical for everything
+            // scrolling: horizontal for long lines (code only), vertical for everything
             var hsv = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = codeGrid };
             var layout = new Grid();
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -150,7 +150,7 @@ namespace DragonRuntime
             vsv.ScrollChanged += (s, e) => { if (!c.State.Rebuilding) c.State.ScrollOffsets[vKey] = vsv.VerticalOffset; };
             hsv.ScrollChanged += (s, e) => { if (!c.State.Rebuilding) c.State.ScrollOffsets[hKey] = hsv.HorizontalOffset; };
 
-            // ---- events
+            // events
             tb.TextChanged += (s, e) =>
             {
                 if (c.State.Rebuilding || tb.Text == value) return;

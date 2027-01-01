@@ -14,7 +14,7 @@
 // The virtual size is scaled to fit the screen (letterboxed), so a game plays the same on a phone and a desktop window.
 import "math"
 
-// ---------------------------------------------------------------- math helpers
+// Math helpers
 func clamp(v, lo, hi) {
     if (v < lo) { return lo }
     if (v > hi) { return hi }
@@ -40,7 +40,7 @@ func circles_hit(ax, ay, ar, bx, by, br) {
     return dx * dx + dy * dy <= rr * rr
 }
 
-// ---------------------------------------------------------------- game base class
+// Game base class
 class Game {
     func init(width = 360, height = 640, background = null) {
         this.width = width

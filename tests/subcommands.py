@@ -1,5 +1,5 @@
 """Subcommands and flags: dragon windows|ios init|build, --simulator, --watch rebuild loop and
-the flags Direct accepts but has no use for."""
+the flags Dragon accepts but has no use for."""
 import os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
@@ -19,7 +19,7 @@ def main():
         out = t / 'prog'
         r = run('-c', 'lib/main.dgn', '--app', '--keep-c', '--android-api', '30', '--ios-min', '15', '--aot', '--web', '-o', str(out))
         assert r.returncode == 0 and 'no C to keep' in r.stdout and 'ignored' in r.stdout, r.stdout + r.stderr
-        r = run('--embed', 'x'); assert r.returncode != 0 and 'not supported' in r.stdout + r.stderr
+        r = run('--embed-dir', 'x'); assert r.returncode != 0 and 'not supported' in r.stdout + r.stderr
         # --watch: a stub Gradle and adb let the loop run end to end
         bin = t / 'bin'; bin.mkdir()
         (bin / 'gradle').write_text('#!/bin/sh\n[ "$1" = "-v" ] && exit 0\nif [ "$1" = wrapper ]; then printf \'mkdir -p app/build/outputs/apk/debug\\ntouch app/build/outputs/apk/debug/app-debug.apk\\n\' > gradlew; fi\n')

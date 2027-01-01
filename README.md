@@ -78,7 +78,8 @@ curl -fsSL https://dragon-lang.org/install.sh | bash
 ```
 
 It goes to `~/.dragon`. On Windows, unpack the archive and add its folder to `PATH`; keep the `app` folder next to
-`dragon.exe`. Archives are on [dragon-lang.org](https://dragon-lang.org/downloads) for x86-64 and ARM64. Linux needs glibc.
+`dragon.exe`. Archives are on [dragon-lang.org](https://dragon-lang.org/downloads) and under
+[Releases](https://github.com/aaveshdev/dragon/releases) for x86-64 and ARM64. Linux needs glibc.
 
 ## Running
 
@@ -146,45 +147,82 @@ Declare the variables of inner loops, the fields of classes with many objects, a
 
 ## Benchmarks
 
-Ten small programs with declared types, against the same programs in other languages. Seconds, lower is better, the best of
-at least five runs.
+Eighteen small programs with declared types, against the same programs in other languages. Seconds, lower is better, the best
+of 10 to 18 runs.
 
-| Program | Dragon | C | Rust | Go | Node | Python |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| fib: recursive calls, fib(35) | 0.039 | 0.027 | 0.028 | 0.053 | 0.126 | 1.24 |
-| divide: 100 million divisions | 0.593 | 0.619 | 0.521 | 0.619 | 1.927 | 13.17 |
-| spring: 100 million decimal steps | 0.508 | 0.508 | 0.510 | 0.485 | 0.510 | 4.03 |
-| sieve: primes below 10 million, whole numbers | 0.294 | 0.278 | 0.282 | 0.284 | 0.253 | 1.78 |
-| sieve_float: the same with decimals | 0.324 | 0.286 | 0.290 | 0.287 | 0.331 | 1.86 |
-| balls: 100 million method calls on objects | 0.261 | 0.127 | 0.127 | 0.158 | 0.265 | 9.16 |
-| words: 3 million updates of a map | 0.317 | 0.308 | 0.218 | 0.176 | 0.197 | 0.62 |
-| objects: make 1 million objects | 0.223 | 0.029 | 0.043 | 0.131 | 0.177 | 0.41 |
-| texts: make 1 million texts | 0.083 | 0.081 | 0.100 | 0.168 | 0.160 | 0.14 |
-| mix: 300 million steps of one formula | 0.002 | 0.382 | 0.115 | 0.371 | 0.523 | 20.08 |
+| Program | Dragon | C | Rust | Blood | Go | Node | Python |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib: recursive calls, fib(35) | 0.020 | 0.015 | 0.020 | 0.033 | 0.039 | 0.093 | 0.98 |
+| divide: 100 million divisions by 7 | 0.257 | 0.255 | 0.248 | 0.233 | 0.262 | 1.551 | 8.77 |
+| divide_by: the same, the 7 is read when the program starts | 0.445 | 0.549 | 0.439 | 0.441 | 0.533 | 1.546 | 9.04 |
+| spring: 100 million decimal steps | 0.315 | 0.314 | 0.315 | 0.315 | 0.317 | 0.338 | 3.28 |
+| sieve: primes below 10 million, whole numbers | 0.215 | 0.174 | 0.169 | 0.158 | 0.167 | 0.125 | 1.73 |
+| sieve_float: the same with decimals | 0.180 | 0.156 | 0.163 | 0.149 | 0.155 | 0.235 | 1.67 |
+| balls: 100 million method calls on objects | 0.112 | 0.116 | 0.109 | 0.114 | 0.132 | 0.209 | 6.45 |
+| words: 3 million updates of a map | 0.072 | 0.216 | 0.159 | 0.100 | 0.134 | 0.145 | 0.56 |
+| objects: make 1 million objects | 0.024 | 0.020 | 0.033 | 0.037 | 0.129 | 0.189 | 0.30 |
+| texts: make 1 million texts | 0.024 | 0.056 | 0.065 | 0.026 | 0.133 | 0.156 | 0.09 |
+| add_lists: `a[i] = b[i] + c[i] * k`, 300 million times | 0.037 | 0.050 | 0.041 | 0.030 | 0.103 | 0.265 | 8.07 |
+| total: add up 300 million whole numbers from a list | 0.026 | 0.080 | 0.017 | 0.080 | 0.080 | 0.265 | 5.03 |
+| shell: sort 1 million whole numbers (Shell sort) | 0.173 | 0.152 | 0.147 | 0.138 | 0.156 | 0.272 | 8.43 |
+| knap: knapsack with 400 things, a table of 200,000 | 0.023 | 0.029 | 0.046 | 0.034 | 0.055 | 0.176 | 4.99 |
+| matmul: multiply two 400x400 tables of whole numbers | 0.017 | 0.035 | 0.034 | 0.044 | 0.087 | 0.153 | 4.18 |
+| gcds: 20 million greatest common divisors | 0.113 | 0.186 | 0.112 | 0.113 | 0.189 | 0.105 | 2.34 |
+| vecs: 100 million short-lived vectors | 0.048 | 0.040 | 0.048 | 0.049 | 0.049 | 0.643 | - |
+| mix: 300 million steps of one formula | 0.001 | 0.313 | 0.067 | 0.034 | 0.314 | 0.420 | 13.31 |
 
-Dragon is close to C in loops, arithmetic and text. Method calls on objects take about twice as long, and making many objects
-is the weakest point. Over the first nine programs Dragon takes about 1.4 times as long as C or Rust (geometric mean). `mix` is
-left out of that figure: the compiler recognises this kind of formula and works out the result without running the loop, so it
-says nothing about ordinary loops.
+Leaving out `mix`, Dragon takes 0.80 times as long as C, 0.86 times as long as Rust, 0.85 times as long as Blood and
+0.56 times as long as Go (geometric mean). For `mix` the compiler recognises the formula and works out the result without
+running the loop, so it says nothing about ordinary loops. For `knap` and `matmul` it does several steps at once with AVX2 where
+the others, built like this, do one; the same can be written by hand in C and Rust. Dragon is behind in both sieves and `shell`, and behind Rust in `total`.
+Differences below 5% are noise.
 
-Peak memory in MB, where it is more than a few:
+Thirteen everyday programs (`tests/speed/everyday.dgn` and `everyday.rs`), seconds and MB:
 
-| Program | Dragon | C | Rust | Go | Node | Python |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sieve | 78 | 78 | 78 | 79 | 78 | 87 |
-| objects | 108 | 40 | 40 | 48 | 174 | 110 |
-| texts | 35 | 40 | 56 | 76 | 123 | 65 |
+| Program | Dragon | Rust |
+| --- | ---: | ---: |
+| trees: make and count trees of objects | 0.033 / 45.2 | 0.040 / 19.1 |
+| nbody: five planets, a million steps | 0.051 / 1.7 | 0.035 / 2.1 |
+| mandel: Mandelbrot set | 0.084 / 2.2 | 0.068 / 2.1 |
+| fannkuch: turning over cards | 0.021 / 1.6 | 0.014 / 2.1 |
+| queens: 11 queens | 0.002 / 1.8 | 0.002 / 2.1 |
+| intmap: 5 million updates of a map with numbers | 0.218 / 16.7 | 0.100 / 10.6 |
+| split: take a line apart 500,000 times | 0.081 / 2.0 | 0.110 / 2.1 |
+| build: a text of 3 million pieces | 0.040 / 28.3 | 0.023 / 14.3 |
+| sorting: `sort()` of a million numbers | 0.031 / 17.0 | 0.027 / 17.4 |
+| collatz: the 3n+1 problem below a million | 0.145 / 1.6 | 0.146 / 2.1 |
+| floyd: shortest ways between 400 places | 0.017 / 2.8 | 0.024 / 3.3 |
+| insertion: insertion sort of 20,000 numbers | 0.080 / 1.8 | 0.055 / 2.3 |
+| matf: multiply two 400x400 tables of decimals | 0.013 / 5.2 | 0.035 / 5.9 |
 
-Size of the program with all ten benchmarks, without debug information:
+Here Dragon and Rust are about even: Dragon takes 1.09 times as long and 1.04 times the memory (geometric mean), with large differences both ways.
 
-| Dragon | C | Rust | Go |
-| ---: | ---: | ---: | ---: |
-| 72 KB | 14 KB | 388 KB | 1.4 MB |
+Most memory in use, in MB:
 
-Measured on one Linux x86-64 machine, a virtual Intel Xeon at 2.6 GHz with two cores, on 28 December 2026: Dragon 1.0.9,
-GCC 13.3 `-O2`, Rust 1.97 `-O`, Go 1.24, Node 22 and Python 3.13. Python ran once. Times include starting the program. C has no
-map of its own, so `words` uses a small one written for the test. Node's whole-number `sieve` uses 32-bit numbers. Other
-machines will give other numbers: `python3 tests/speed.py` measures Dragon on yours, and Rust next to it when `rustc` is installed.
+| Program | Dragon | C | Rust | Blood | Go | Node | Python |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| balls | 1.6 | 1.7 | 2.1 | 1.8 | 2.1 | 42.3 | 11.8 |
+| sieve | 77.9 | 77.6 | 78.4 | 78.1 | 78.7 | 77.7 | 88.1 |
+| words | 2.1 | 1.7 | 2.2 | 1.9 | 7.1 | 42.4 | 11.9 |
+| objects | 40.8 | 39.3 | 40.4 | 40.8 | 46.9 | 175.0 | 111.1 |
+| texts | 24.9 | 39.8 | 55.5 | 24.7 | 76.4 | 123.3 | 65.1 |
+| shell | 9.4 | 9.0 | 9.7 | 9.4 | 9.9 | 59.8 | 49.9 |
+
+Size of the program with all benchmarks, without debug information:
+
+| Dragon | C | Rust | Blood | Go |
+| ---: | ---: | ---: | ---: | ---: |
+| 93 KB | 18 KB | 382 KB | 170 KB | 1.4 MB |
+
+Measured on one Linux x86-64 machine, a virtual Intel Xeon at 2.3 GHz with two cores, on 1 January 2027: Dragon 1.9.1,
+GCC 13.3 `-O2`, Rust 1.97 `-O`, Blood 0.0.28 `blood build`, Go 1.24, Node 22 and Python 3.13. Node had 4 runs, Python one, and
+none for `vecs`. Times include starting the program. The languages do not do exactly the same work: Blood stops when a whole number overflows and
+builds for processors with AVX2, Dragon looks for AVX2 when the program runs, C and Rust are built for any x86-64 processor.
+C has no map of its own, so `words` uses a small one written for the test. Blood is an early pre-alpha, so its numbers may
+change soon. Other machines will give other numbers.
+
+The programs are in `tests/speed`. `python3 tests/speed.py` measures Dragon on your machine, and Rust next to it when `rustc` is
+installed.
 
 ## Standard library
 
@@ -262,8 +300,8 @@ dragon run --platform android myapp --watch            # Install, start, and rep
 | Linux | GTK 3, or the browser | nothing or GTK 3 | runs on Ubuntu 24.04 |
 
 The framework also has file, picture and date pickers, the camera, saved settings (`Prefs`), secure storage, notifications,
-location and permissions. Android Studio has a plugin in `tools/android-studio-plugin`. Samples are in `examples/`: `counter`,
-`components`, `controls`, `selection`, `map` and `scanner`. `dragon migrate` renames code from before the 2.0 vocabulary.
+location and permissions. Samples are in `examples/`: `counter`, `components`, `controls`, `selection`, `map`, `scanner` and `new_widgets`. [Dragon Studio](https://github.com/aaveshdev/DragonStudio) is an Android IDE written in
+Dragon. `dragon migrate` renames code from before the 2.0 vocabulary.
 
 ## Packages
 
@@ -310,20 +348,39 @@ small whole-number programs. This output has been run in simulators, not on boar
 
 ## Building the compiler
 
-The compiler is built with an earlier `dragon`. Python 3 runs the scripts.
+Dragon is written in Dragon, so it takes a Dragon to build it. Python 3 runs the scripts.
 
 ```bash
 git clone https://github.com/aaveshdev/dragon.git
 cd dragon
-python3 tools/rebuild.py --test    # Build until two results are identical, install, test
+python3 tools/rebuild.py --test    # Build until two results are identical, write ./dragon, test
 python3 tests/check.py             # Every test, skipping what is not installed
 python3 tools/release.py           # The above, the other compilers, and the archives in release/
 ```
 
-`rebuild.py` keeps the previous compiler as `dragon.old`.
+The first time, `rebuild.py` downloads the release it is built with. After that it uses `./dragon`, and keeps the one before as
+`dragon.old`. On Linux x86-64 the compiler builds itself in about 20 seconds.
 
-macOS programs have to be linked on a Mac, so `release.py` alone leaves those archives out. The `Release` workflow in
-`.github/workflows` builds all six, installs and runs each on its own system, and makes a draft release.
+### Making a release
+
+Set the version in `machine/cli.dgn` and `install.sh`, commit, and push a tag with the same number:
+
+```bash
+git tag v1.9.1
+git push origin v1.9.1
+```
+
+The workflow in `.github/workflows/release.yml` builds and tests the compilers, links the two for macOS on a Mac, packs all six
+systems, installs and uses every archive on its own system, and publishes them:
+
+| System | Files |
+| --- | --- |
+| Linux x86-64, ARM64 | `.tar.gz` and `.zip` |
+| macOS Intel, Apple silicon | `.tar.gz` and `.zip` |
+| Windows x86-64, ARM64 | `.zip` |
+| All | `install.sh`, `SHA256SUMS.txt` |
+
+Started by hand under Actions, it leaves the archives there to download, and makes a draft release when asked to.
 
 ## Project structure
 
@@ -334,7 +391,7 @@ app/            UI framework, platform hosts, packages, browser preview
 avr-include/    headers and drivers for AVR
 examples/       sample programs and apps
 tests/          test suites and reference programs
-tools/          build and release scripts, Android Studio plugin
+tools/          build and release scripts
 assets/         logo and mascot
 ```
 

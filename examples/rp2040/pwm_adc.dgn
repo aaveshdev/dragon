@@ -1,4 +1,4 @@
-// Direct PWM and ADC; debugger-loaded RP2040 with clocks configured.
+// PWM and ADC; debugger-loaded RP2040 with clocks configured.
 if pwm_begin(2,16,4095) {
  while True {
   var sample=adc_read(26)

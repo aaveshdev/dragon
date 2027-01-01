@@ -53,7 +53,7 @@ class Emu:
         self.calls = 0
         self.load()
 
-    # -------------------------------------------------------------- loader
+    # loader
     def load(self):
         d = self.data
         assert d[:2] == b'MZ'
@@ -139,7 +139,7 @@ class Emu:
             at += 20
         return out
 
-    # ------------------------------------------------------------ helpers
+    # helpers
     def x(self, n):
         return self.uc.reg_read(UC_ARM64_REG_X0 + n)
 
@@ -246,11 +246,11 @@ class Emu:
             return 'inf' if val > 0 else '-inf'
         return spec % val
 
-    # ---------------------------------------------------------------- run
+    # run
     def on_exit(self, uc, addr, size, user):
         raise Done(('return', self.x(0) & 0xffffffff))
 
-    # ------------------------------------------------------- threads
+    # threads
     # CreateThread starts a context that runs when the current one blocks (lock,
     # condition wait, Sleep, SwitchToThread) or finishes. Threads switch only at
     # those calls; SRW locks are tracked so a lock holder is never overtaken.
@@ -378,7 +378,7 @@ class Emu:
             self.code = ('emulation fault: %s at pc=%x' % (e, uc.reg_read(UC_ARM64_REG_PC)), 1)
         return self.code
 
-    # ----------------------------------------------------------- msvcrt
+    # msvcrt
     def c_getmainargs(self):
         argv = [b'prog.exe'] + [a.encode() for a in self.args]
         ptrs = []
@@ -415,7 +415,7 @@ class Emu:
         return p
 
 
-    # ------------------------------------------------------------ sqlite
+    # sqlite
     # winsqlite3.dll stand-in for the emulator: Python's sqlite3 runs the SQL, the
     # program's calls arrive with Windows ARM64 argument registers (x0..x7, d0).
     def sq(self):
@@ -611,6 +611,10 @@ class Emu:
         i = self.cstr(self.x(0)).find(self.cstr(self.x(1)))
         return 0 if i < 0 else self.x(0) + i
 
+    def c_strspn(self):
+        s, allowed = self.cstr(self.x(0)), self.cstr(self.x(1))
+        return len(s) - len(s.lstrip(allowed))
+
     def c_strcspn(self):
         s, rej = self.cstr(self.x(0)), self.cstr(self.x(1))
         for i, ch in enumerate(s):
@@ -672,7 +676,7 @@ class Emu:
         return DATA_BASE + 0xa000
 
 
-    # ---- files and process environment (mapped onto the host file system)
+    # Files and process environment (mapped onto the host file system)
     def c_getenv(self):
         import os
         v = os.environ.get(self.cstr(self.x(0)).decode())

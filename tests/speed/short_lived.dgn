@@ -1,0 +1,16 @@
+// Non-escaping records: the result depends on both fields of every instance.
+class Point {
+    x: int
+    y: int
+    func init(a: int,b: int) {this.x=a this.y=b}
+}
+func calculate(n: int) -> int {
+    var sum: int=0
+    for (var i: int=0;i<n;i++) {
+        var p=Point(i,3)
+        p.y=p.y+i
+        sum=sum+p.x+p.y
+    }
+    return sum
+}
+showln(calculate(10000000))

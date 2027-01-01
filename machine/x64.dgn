@@ -213,6 +213,8 @@ func mword(name,args) {
     if name=="ptrBytes" {if A32 {mnum(4)} else {mnum(8)} return null}
     if name=="platformFamily" {if WIN {mtag("windows")} else {mtag("unix")} return null}
     if name=="direntOffset" {if APPLE {mnum(21)} elif A32 and not ANDROID {mnum(11)} else {mnum(19)} return null}
+    // Only on Linux do pages given back this way read as zero again.
+    if name=="C_madvise" and (PLATFORM!="linux" or METAL or A32) {mnum(0) return null}
     if name=="nativeWindows" {if WIN {mnum(1)} else {mnum(0)} return null}
     if name=="androidTarget" {if ANDROID {mnum(1)} else {mnum(0)} return null}
     if name=="darwinTarget" {if APPLE {mnum(1)} else {mnum(0)} return null}
@@ -485,12 +487,6 @@ func xleaf(lab) {
             if lab=="r:index" {x("488b04c8c3")}
             else {x("488914c84889d0c3")}
         }
-    } elif lab=="r:maphash" {
-        var loop=xlabel() var done=xlabel()
-        x("4883c708b805150000")
-        xmark(loop) x("0fb60f85c9") xj(132,done)
-        x("486bc0214801c848ffc7") xjmp(loop)
-        xmark(done) x("c3")
     } elif lab=="r:indexKnown" or lab=="r:assignKnown" or lab=="r:memberKnown" {
         var table=xlabel()
         x("4885ff")
@@ -525,10 +521,10 @@ func xleaf(lab) {
     } elif lab=="r:methodAt" {
         // rdi=row with the object first, rsi=count, rdx=name, rcx=what this place
         // remembers: class, W_epoch then, its environment and code.
-        var known=xlabel()
+        var have=xlabel()
         x("488b07") x("4885c0") xj(132,miss) x("a807") xj(133,miss)
-        x("833809") xj(132,known) x("83380c") xj(133,miss) xmark(known)
-        x("488b4028483b01") xj(133,miss)
+        x("4c8b004c3b01") xj(132,have) x("4983f809") xj(133,miss)
+        x("488b4028483b01") xj(133,miss) xmark(have)
         mmem(139,0,mglobal("raw_v_W_epoch")) x("483b4108") xj(133,miss)
         x("488b5110ff6118")
     } elif lab=="r:div" or lab=="r:mod" {

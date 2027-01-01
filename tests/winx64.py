@@ -141,7 +141,7 @@ class Emu:
             if rs:
                 uc.mem_write(im.base + va, im.data[rp:rp + min(rs, max(vs, rs))])
 
-    # ------------------------------------------------------------ helpers
+    # helpers
     def rd(self, addr, n):
         return bytes(self.uc.mem_read(addr, n))
 
@@ -227,7 +227,7 @@ class Emu:
         uc.reg_write(UC_X86_REG_RSP, sp + 8)
         uc.reg_write(UC_X86_REG_RIP, ra)
 
-    # ------------------------------------------------------------ hooks
+    # hooks
     def on_exit(self, uc, addr, size, ud):
         raise Done(self.reg(UC_X86_REG_RAX) & 0xffffffff)
 
@@ -350,6 +350,10 @@ class Emu:
         while n < len(a) and a[n:n + 1] not in [bytes([c]) for c in rej]:
             n += 1
         self.ret(n)
+
+    def api_strspn(self):
+        a, allowed = self.cstr(self.arg(0)), self.cstr(self.arg(1))
+        self.ret(len(a) - len(a.lstrip(allowed)))
 
     def api_strstr(self):
         a, b = self.cstr(self.arg(0)), self.cstr(self.arg(1))

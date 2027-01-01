@@ -1,0 +1,257 @@
+// The same measurements as speed.dgn, for comparison.
+namespace speed
+
+fn fib(n: i64) -> i64 {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn mix(n: i64) -> i64 {
+    let s: i64 = 1
+    for i in 0..n { s = (s * 31 + i) & 65535 }
+    s
+}
+
+fn divide(n: i64, d: i64) -> i64 {
+    let a: i64 = 5
+    for i in 0..n {
+        a = (a * 31 + i) & 2147483647
+        a -= a / d
+    }
+    a
+}
+
+fn spring(n: i64) -> f64 {
+    let x: f64 = 0.0
+    let v: f64 = 1.0
+    for _ in 0..n {
+        v -= x * 0.01
+        x += v * 0.01
+    }
+    x
+}
+
+fn sieve(n: u64) -> i64 {
+    let a: Vec<i64> = Vec.filled(n + 1, 0)
+    let found: i64 = 0
+    for i in 2..=n {
+        if a[i] == 0 {
+            found += 1
+            let j = i + i
+            while j <= n {
+                a[j] = 1
+                j += i
+            }
+        }
+    }
+    found
+}
+
+fn sieve_float(n: u64) -> i64 {
+    let a: Vec<f64> = Vec.filled(n + 1, 0.0)
+    let found: i64 = 0
+    for i in 2..=n {
+        if a[i] == 0.0 {
+            found += 1
+            let j = i + i
+            while j <= n {
+                a[j] = 1.0
+                j += i
+            }
+        }
+    }
+    found
+}
+
+pub struct Ball {
+    x: f64
+    v: f64
+    hits: i64 = 0
+}
+
+fn Ball.step(mut b: Ball, dt: f64) {
+    b.x += b.v * dt
+    if b.x > 10.0 {
+        b.v = -b.v
+        b.hits += 1
+    }
+    if b.x < 0.0 {
+        b.v = -b.v
+        b.hits += 1
+    }
+}
+
+fn balls(n: i64) -> i64 {
+    let all: Vec<Ball> = []
+    for i in 0..50 {
+        all.push(Ball { x: i.to_f64() / 5.0, v: 1.0 + i.to_f64() })
+    }
+    for _ in 0..n {
+        for b in mut all { b.step(0.01) }
+    }
+    let hits: i64 = 0
+    for b in all { hits += b.hits }
+    hits
+}
+
+fn words(n: i64) -> u64 {
+    let seen: Map<str, i64> = Map.new()
+    for i in 0..n {
+        let _ = seen.update_or_insert("k${i % 500}", { => 0 }, { v => v += i })
+    }
+    seen.len()
+}
+
+fn objects(n: i64) -> u64 {
+    let all: Vec<Box<Ball>> = []
+    for i in 0..n { all.push(Box.new(Ball { x: i.to_f64(), v: 0.5 })) }
+    all.len()
+}
+
+fn texts(n: i64) -> u64 {
+    let all: Vec<str> = []
+    for i in 0..n { all.push("k$i") }
+    all.len()
+}
+
+fn add_lists(n: u64, k: f64) -> f64 {
+    let a: Vec<f64> = Vec.filled(1000, 0.0)
+    let b: Vec<f64> = Vec.filled(1000, 1.5)
+    let c: Vec<f64> = Vec.filled(1000, 0.25)
+    for r in 0..n {
+        b[r % 1000] = r.to_f64()
+        for i in 0..1000 { a[i] = b[i] + c[i] * k }
+    }
+    a[7]
+}
+
+fn total(n: u64) -> i64 {
+    let a: Vec<i64> = Vec.filled(1000, 3)
+    let t: i64 = 0
+    for r in 0..n {
+        a[r % 1000] = r.to_i64()
+        for x in a { t += x }
+    }
+    t
+}
+
+fn shell(n: u64) -> i64 {
+    let a: Vec<i64> = Vec.filled(n, 0)
+    let x: i64 = 12345
+    for i in 0..n {
+        x = x * 48271 % 2147483647
+        a[i] = x
+    }
+    let gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let v = a[i]
+            let j = i
+            while j >= gap && a[j - gap] > v {
+                a[j] = a[j - gap]
+                j -= gap
+            }
+            a[j] = v
+        }
+        gap /= 2
+    }
+    a[n / 2]
+}
+
+fn knap(items: u64, cap: u64) -> i64 {
+    let best: Vec<i64> = Vec.filled(cap + 1, 0)
+    for i in 1..=items {
+        let w = i * 7 % 91 + 5
+        let v: i64 = (i * 13 % 83 + 1).to_i64()
+        let c = cap
+        while c >= w {
+            let t = best[c - w] + v
+            if t > best[c] { best[c] = t }
+            c -= 1
+        }
+    }
+    best[cap]
+}
+
+fn matmul(n: u64) -> i64 {
+    let a: Vec<i64> = Vec.filled(n * n, 0)
+    let b: Vec<i64> = Vec.filled(n * n, 0)
+    let c: Vec<i64> = Vec.filled(n * n, 0)
+    for i in 0..n * n {
+        a[i] = (i % 17).to_i64()
+        b[i] = (i % 13).to_i64()
+    }
+    for i in 0..n {
+        for j in 0..n {
+            let s: i64 = 0
+            for k in 0..n { s += a[i * n + k] * b[k * n + j] }
+            c[i * n + j] = s
+        }
+    }
+    c[n * n - 5]
+}
+
+fn gcd(x: i64, y: i64) -> i64 {
+    let a = x
+    let b = y
+    while b != 0 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    a
+}
+
+fn gcds(n: i64) -> i64 {
+    let s: i64 = 0
+    for i in 1..=n { s += gcd(i & 1023, 36) }
+    s
+}
+
+@derive(Copy)
+pub struct Vec3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+fn Vec3.plus(a: Vec3, o: Vec3) -> Vec3 { Vec3 { x: a.x + o.x, y: a.y + o.y, z: a.z + o.z } }
+fn Vec3.times(a: Vec3, k: f64) -> Vec3 { Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+fn Vec3.dot(a: Vec3, o: Vec3) -> f64 { a.x * o.x + a.y * o.y + a.z * o.z }
+
+fn vecs(n: i64) -> f64 {
+    let p = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let v = Vec3 { x: 1.0, y: 0.5, z: 0.25 }
+    let s: f64 = 0.0
+    for _ in 0..n {
+        p = p.plus(v.times(0.001))
+        s += p.dot(v)
+    }
+    s
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let name = std.sys.Env.var("BENCH") ?? ""
+    let by = std.num.parse_i64(std.sys.Env.var("BY") ?? "7") ?? 7
+    let line = match name {
+        "fib" => "${fib(35)}",
+        "mix" => "${mix(300000000)}",
+        "divide" => "${divide(100000000, 7)}",
+        "divide_by" => "${divide(100000000, by)}",
+        "add_lists" => "${add_lists(300000, 2.0)}",
+        "total" => "${total(300000)}",
+        "shell" => "${shell(1000000)}",
+        "knap" => "${knap(400, 200000)}",
+        "matmul" => "${matmul(400)}",
+        "gcds" => "${gcds(20000000)}",
+        "vecs" => "${vecs(50000000)}",
+        "spring" => "${spring(100000000)}",
+        "sieve" => "${sieve(10000000)}",
+        "sieve_float" => "${sieve_float(10000000)}",
+        "balls" => "${balls(2000000)}",
+        "words" => "${words(3000000)}",
+        "objects" => "${objects(1000000)}",
+        "texts" => "${texts(1000000)}",
+        _ => "empty",
+    }
+    std.sys.Stdio.write_out("$line\n")?
+}

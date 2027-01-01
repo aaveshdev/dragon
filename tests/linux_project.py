@@ -1,5 +1,5 @@
 """`dragon linux init|build|run` and `build --platform linux`: the linux/ project (C host, Makefile,
-renderer page, assets) built against build/libdragon_app.so by Direct. The generated files must equal the ones the
+renderer page, assets) built against build/libdragon_app.so by Dragon. The generated files must equal the ones the
 project should contain (stored hashes are not kept; the host templates are copied verbatim), and the host must serve the
 app. Needs gcc or clang. Linux only."""
 import json, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.request as u

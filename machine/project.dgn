@@ -17,7 +17,7 @@ func projectDefaultDir(meta,platform) {
 }
 // A project that already has its own Gradle/Xcode/.NET files (made by an earlier Dragon or by hand) is kept as it
 // is: only the native library and the assets are refreshed, unless --force asks for the host files to be written
-// again. A project that Direct wrote itself carries a .dragon-direct marker and is regenerated as before, so
+// again. A project that Dragon wrote itself carries a .dragon-direct marker and is regenerated as before, so
 // plugin and permission changes still arrive.
 func projectExists(host,out) {
     if P_FORCE or file.exists(ca_join(out,".dragon-direct")) {return False}
@@ -258,7 +258,7 @@ func projectId(name) {
     return id
 }
 var P_ABIS=null
-// ABIs from package.json "abis" that Direct can build: arm64-v8a, armeabi-v7a and x86_64. There is no 32-bit x86 backend.
+// ABIs from package.json "abis" that Dragon can build: arm64-v8a, armeabi-v7a and x86_64. There is no 32-bit x86 backend.
 func androidAbis(meta) {
     var listed=null
     if meta!=null {listed=meta.get("abis",null)}
@@ -355,7 +355,7 @@ func projectEmit(home,ast,dir,out,meta) {
             M_DESKTOP=True
             mcompile(ast,True,True,False,home)
             requirements["windows-exe"]=projectLibraries(host)
-            products.push(["DragonDirect.exe",X_B])
+            products.push(["DragonBasic.exe",X_B])
             M_DESKTOP=False
         }
     }
@@ -736,7 +736,7 @@ func windowsDotnet(out,csproj,keep) {
         showln("")
         showln("The native library is ready in "+ca_join(out,"Native")+". Install the .NET 8 SDK and run `dragon build --platform windows` again to produce the .exe")
         showln("(or `cd "+out+"` and `dotnet run -c Release`).")
-        if not keep {showln("DragonDirect.exe is a basic window that shows text, buttons and switches only; it cannot draw canvases or games.")}
+        if not keep {showln("DragonBasic.exe is a basic window that shows text, buttons and switches only; it cannot draw canvases or games.")}
         if P_RUN {raise "the .NET 8 SDK is required to run the Windows app"}
         return null
     }
@@ -768,7 +768,7 @@ func windowsDotnet(out,csproj,keep) {
 // Linux
 // The Linux project: C sources for a GTK/WebKit (or zero-dependency browser) host, a Makefile, the
 // renderer page and assets under linux/, built against build/libdragon_app.so. The host is the same C code; only the
-// app library comes from Direct.
+// app library comes from this compiler.
 var P_BACKEND=null
 func linuxBinName(name) {
     var s=""

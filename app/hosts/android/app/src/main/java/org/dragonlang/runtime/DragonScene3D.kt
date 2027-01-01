@@ -164,7 +164,7 @@ internal class Scene3DRenderer(private val context: Context, private val meshNam
         uFg = GLES20.glGetUniformLocation(program, "fg")
         uFc = GLES20.glGetUniformLocation(program, "fc")
         uVp = GLES20.glGetUniformLocation(program, "vp")
-        // ---- shadow pass resources: the same vertex shader, a fragment shader that writes the depth packed into RGBA
+        // Shadow pass resources: the same vertex shader, a fragment shader that writes the depth packed into RGBA
         val sfs = shader(GLES20.GL_FRAGMENT_SHADER, "precision highp float;vec4 pk(float d){vec4 e=fract(d*vec4(1.0,255.0,65025.0,16581375.0));e-=e.yzww*vec4(1.0/255.0,1.0/255.0,1.0/255.0,0.0);return e;}void main(){gl_FragColor=pk(gl_FragCoord.z);}")
         shadowProgram = GLES20.glCreateProgram()
         GLES20.glAttachShader(shadowProgram, vs)
@@ -409,7 +409,7 @@ internal class Scene3DRenderer(private val context: Context, private val meshNam
         val objs = snapshot.objects
         val sunO = objs.firstOrNull { it.mesh == "@sun" }
         var ls: FloatArray? = null
-        // ---- shadow pass: the soldiers ("bot_*" meshes) are drawn from the sun into a packed-depth RGBA texture
+        // Shadow pass: the soldiers ("bot_*" meshes) are drawn from the sun into a packed-depth RGBA texture
         if (sunO != null && shadowOk) {
             val ll = Math.sqrt((sunO.x * sunO.x + sunO.y * sunO.y + sunO.z * sunO.z).toDouble()).let { if (it == 0.0) 1.0 else it }
             val lm = lightMatrix(camera, doubleArrayOf(sunO.x / ll, sunO.y / ll, sunO.z / ll), 26.0)

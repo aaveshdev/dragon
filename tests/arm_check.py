@@ -88,6 +88,13 @@ def execute(blob,entry,ints=(),floats=(),checks=()):
         elif op&0xffe00000==0x8b000000 and op>>10 & 63:r[z]=(a+(b<<(op>>10 & 63)))&MASK
         elif op&0xffe0fc00 in (0x8b000000,0xcb000000,0xaa000000,0xca000000,0x8a000000):
             r[z]={0x8b:a+b,0xcb:a-b,0xaa:a|b,0xca:a^b,0x8a:a&b}[op>>24]&MASK
+        elif op&0xff200000 in (0x8b000000,0xcb000000,0xaa000000,0xca000000,0x8a000000) and op>>22 & 3<3:
+            by,how=op>>10 & 63,op>>22 & 3
+            k=((b<<by) if how==0 else (b>>by) if how==1 else (signed(b)>>by))&MASK
+            r[z]={0x8b:a+k,0xcb:a-k,0xaa:a|k,0xca:a^k,0x8a:a&k}[op>>24]&MASK
+        elif op&0xffe0fc00==0x9b407c00:r[z]=(signed(a)*signed(b)>>64)&MASK
+        elif op&0xffe00000==0x93c00000:r[z]=((a<<64|b)>>(op>>10 & 63))&MASK
+        elif op&0xffe0fc00==0x9bc07c00:r[z]=a*b>>64
         elif op&0xffe0fc00 in (0x9ac02000,0x9ac02800):
             r[z]=((signed(a)>>(b&63)) if op&0x800 else (a<<(b&63)))&MASK
         elif op&0xffe0fc00 in (0x9ac00800,0x9ac00c00):

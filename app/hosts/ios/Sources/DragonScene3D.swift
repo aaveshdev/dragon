@@ -353,7 +353,7 @@ final class Scene3DCoordinator: NSObject, MTKViewDelegate {
         guard let pipeline = pipeline, let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let cb = queue.makeCommandBuffer() else { return }
         let b = bg
-        // ---- shadow pass: the soldiers ("bot_*" meshes) are drawn from the sun into a depth texture
+        // Shadow pass: the soldiers ("bot_*" meshes) are drawn from the sun into a depth texture
         var lsm = [Float](repeating: 0, count: 16)
         var haveShadow = false
         if let sun = objects.first(where: { $0.mesh == "@sun" }), let sp = shadowPipeline, let st = shadowTex {

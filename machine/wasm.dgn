@@ -593,8 +593,8 @@ func wafield(t,v,inc,post,want,place) {
     var value=watemp(watypeof(kind))
     waset(value)
     waget(held) WA_B.push(0x50) WA_B.push(0x45) waif(64)
-    waget(held) wawrap() waload(24) wawrap() waget(value)
-    if kind=="D" {wo([0x39,3]) wau(place[0]*16+8)} else {wasave(place[0]*16+8)}
+    waget(held) wawrap() waget(value)
+    if kind=="D" {wo([0x39,3]) wau(8+place[0]*8)} else {wasave(8+place[0]*8)}
     waend()
     if want=="X" {return "X"}
     if before!=null {waget(before)} else {waget(value)}
@@ -613,10 +613,10 @@ func waattr(e,want) {
         elif kind=="D" {waname(e[3]) warun("asFloat") WA_B.push(0xbf)}
         elif kind=="N" {waname(e[3]) warun("asInt")}
         waelse()
-        waget(held) wawrap() waload(24) wawrap()
-        if kind=="D" {wo([0x2b,3]) wau(place[0]*16+8)}
+        waget(held) wawrap()
+        if kind=="D" {wo([0x2b,3]) wau(8+place[0]*8)}
         else {
-            waload(place[0]*16+8)
+            waload(8+place[0]*8)
             // A function may need binding to its object.
             if place[1]=="V" {
                 var field=watemp(WA_I64)
@@ -1239,7 +1239,7 @@ var WA_STORES={"store":0x37,"poke":0x3c,"store32":0x3e}
 var WA_DOUBLES={"dadd":0xa0,"dsub":0xa1,"dmul":0xa2,"ddiv":0xa3,"dlt":0x63,"deq":0x61}
 var WA_UNARY={"C_sqrt":0x9f,"C_fabs":0x99,"C_rint":0x9e,"C_trunc":0x9d,"F_sqrt":0x9f,"F_fabs":0x99,"F_floor":0x9c,"F_ceil":0x9b,"F_trunc":0x9d}
 var WA_NONE={"fork":-1,"execv":-1,"waitpid":-1,"dup2":-1,"system":-1,"mkstemp":-1,"fchmod":-1,"open":-1,"creat":-1,"close":-1,"mkdtemp":0,
-    "readlink":-1,"pthread_mutex_lock":0,"pthread_mutex_unlock":0,"sti":0}
+    "readlink":-1,"pthread_mutex_lock":0,"pthread_mutex_unlock":0,"madvise":0,"sti":0}
 var WA_FIXED={"platformArch":"wasm32","platformFamily":"unix"}
 var WA_NUMBERS={"ptrBytes":8,"direntOffset":19,"nativeWindows":0,"androidTarget":0,"darwinTarget":0,"bsdAddrInfo":0,"appleArm":0,"nativeRegisters":6}
 func waword(e,want) {

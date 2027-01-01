@@ -11,7 +11,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 saved = root / 'tests/speed/saved.json'
-NAMES = 'fib mix divide spring sieve sieve_float balls words objects texts'.split()
+NAMES = 'fib mix divide divide_by spring sieve sieve_float balls words objects texts add_lists total shell knap matmul gcds vecs'.split()
 UNIT = 1 if sys.platform == 'darwin' else 1024
 
 

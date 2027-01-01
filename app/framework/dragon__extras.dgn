@@ -447,7 +447,7 @@ class CalendarState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- skeleton placeholders
+// Skeleton placeholders
 class Skeleton extends View {
     func init(width = 200, height = 16, radius = 8, circle = False, key = null) {
         super.init(key: key)
@@ -490,7 +490,7 @@ class SkeletonList extends View {
     }
 }
 
-// ---------------------------------------------------------------- one-time code and PIN entry
+// one-time code and PIN entry
 func x_digits(text) {
     var out = ""
     for ch in text.split("") {
@@ -596,7 +596,7 @@ class PinPadState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- color picker
+// Color picker
 class ColorPicker extends LiveView {
     func init(color = null, onChange = null, key = null) {
         super.init(key: key)
@@ -670,7 +670,7 @@ class ColorPickerState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- tree view
+// Tree view
 class TreeNode {
     func init(label, children = null, icon = null, value = null, expanded = False) {
         this.label = label
@@ -723,7 +723,7 @@ class TreeViewState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- Markdown viewer
+// Markdown viewer
 // Headings, paragraphs, bold, italic, inline code, links, lists, quotes, rules and fenced code blocks.
 func x_md_find(text, what, from) {
     var n = len(text)
@@ -864,7 +864,7 @@ class Markdown extends View {
     }
 }
 
-// ---------------------------------------------------------------- charts
+// charts
 func x_chart_colors(given) {
     if (given != null) { return given }
     return [Colors.blue, Colors.orange, Colors.green, Colors.red, Colors.purple, Colors.teal, Colors.amber, Colors.brown]
@@ -1046,7 +1046,7 @@ class PieChart extends View {
     }
 }
 
-// ---------------------------------------------------------------- translations and right-to-left layout
+// Translations and right-to-left layout
 I18N_TEXTS = {}
 I18N_CHOSEN = null
 
@@ -1094,7 +1094,7 @@ class I18n {
     }
 }
 
-// ---------------------------------------------------------------- maps
+// maps
 // A draggable map drawn from web map tiles (OpenStreetMap by default).
 // The public OpenStreetMap servers are for light use: `app` must name your app and a way to reach you,
 // for example "MyShop/1.0 (you@example.com)", and the attribution must stay visible. For heavy use,
@@ -1252,7 +1252,7 @@ class TileMapState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- measuring
+// measuring
 // Reports where a widget is and how large it is. Keep the text it sends and pass it back as `rect`,
 // so the host only reports a change.
 class Measure extends Touch {
@@ -1267,7 +1267,7 @@ func x_rect(text) {
     return {x: parse_float(p[0]), y: parse_float(p[1]), w: parse_float(p[2]), h: parse_float(p[3])}
 }
 
-// ---------------------------------------------------------------- collapsing header
+// Collapsing header
 class CollapsingHeader extends LiveView {
     func init(title, child = null, expandedHeight = 180, collapsedHeight = 56, background = null,
               leading = null, actions = null, color = null, foregroundColor = null, key = null) {
@@ -1326,7 +1326,7 @@ class CollapsingHeaderState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- range slider
+// Range slider
 class RangeSlider extends LiveView {
     func init(low, high, onChange = null, min = 0, max = 100, step = null, width = null, labels = True,
               format = null, activeColor = null, onChangeEnd = null, key = null) {
@@ -1437,7 +1437,7 @@ class RangeSliderState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- date range
+// Date range
 func x_month_name(m) {
     return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1]
 }
@@ -1563,7 +1563,7 @@ func showDateRangePicker(onPick, start = null, end = null, firstDate = null, las
     })
 }
 
-// ---------------------------------------------------------------- zoom and pan
+// Zoom and pan
 class ZoomView extends LiveView {
     func init(child, height = 300, minScale = 1, maxScale = 4, controls = True, key = null) {
         super.init(key: key)
@@ -1706,7 +1706,7 @@ class ZoomViewState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- data table with sorting and pages
+// Data table with sorting and pages
 class DataColumn {
     // field: key of a map row, or position in a list row (defaults to the column position)
     func init(label, field = null, flex = 2, align = "left", sortable = True, value = null, cell = null) {
@@ -1887,7 +1887,7 @@ class DataTableState extends Live {
     }
 }
 
-// ---------------------------------------------------------------- drag and drop between areas
+// Drag and drop between areas
 // DragArea(func(board) { ... }) with board.item(id, child, data) and board.zone(id, child, onDrop).
 // Ids must be different from each other; they keep measurements and the drag attached to the right widget.
 class DragArea extends LiveView {
@@ -1996,7 +1996,7 @@ class DragBoard extends Live {
     }
 }
 
-// ---------------------------------------------------------------- blur and frosted glass
+// Blur and frosted glass
 // Blurs its own child, for example a picture behind other content.
 class Blur extends RenderWidget {
     func init(child, radius = 8, key = null) {
@@ -2035,7 +2035,7 @@ class Frosted extends View {
     }
 }
 
-// ---------------------------------------------------------------- screen readers
+// Screen readers
 // label: what is read out. role: "button", "header", "image" or "link". hidden: skip this and its children.
 class Semantics extends RenderWidget {
     func init(child = null, label = null, hint = null, role = null, hidden = False, live = False, key = null) {

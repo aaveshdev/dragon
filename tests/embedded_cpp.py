@@ -1,4 +1,4 @@
-"""Direct embedded compiler checks; instruction models, not physical board validation."""
+"""C and C++ for embedded targets; instruction models, not physical board validation."""
 from pathlib import Path
 import tempfile,struct,os,subprocess
 from embedded_headers import call,rvmodel

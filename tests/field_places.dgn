@@ -1,0 +1,27 @@
+// Reading and writing fields where the type of the object is not known: the
+// place in the program remembers what it found, so objects of many kinds come by.
+class A { x: int y: float name: str next: A func init(x, y, name) { this.x = x this.y = y this.name = name } func hi() { return "A" + str(this.x) } }
+class B { name: str x: str func init(n) { this.name = n this.x = n + "!" } }
+class C { func init(n) { this.name = n this.x = n } func hi() { return "C" } }
+class D extends A { z: int func init(z) { this.x = z this.y = 0.5 this.name = "d" this.z = z } }
+func read(o) { return [o.name, o.x, o.y, o.next, o.length] }
+func write(o, v) { o.name = v o.extra = v return o.name + str(o.extra) }
+func hot(items, n) {
+    var a = 1 var b = 2 var c = 3 var d = 4 var e = 5 var f = 6 var out = []
+    for (var i = 0; i < n; i++) {
+        var o = items[i % len(items)]
+        var t = o.name
+        a = a + b b = b + c c = c ^ d d = d + e e = (e * 3) & 1023 f = f + a % 7
+        o.name = t if i < 40 { out.push([t, o.x, a, b, c, d, e, f]) }
+    }
+    out.push([a, b, c, d, e, f]) return out
+}
+var all = [A(1, 2.5, "a"), B("b"), C("c"), D(9), {"name": "map", "x": 7, "length": "long"}, A(2, 3, "a2"), B("b2"), null, 5]
+for (var r = 0; r < 3; r++) { for o in all { try { showln(str(read(o))) } catch(e) { showln("error", e) } } }
+for o2 in all { try { showln(write(o2, "w" + str(typeof(o2)))) } catch(e) { showln("error", e) } }
+showln(str(hot(all.slice(0, 7), 1000)))
+var chain = null for (var i = 0; i < 50; i++) { var a2 = A(i, i, "n" + str(i)) a2.next = chain chain = a2 }
+func walk(n) { var s = 0 while n != null { s = s + n.x n = n.next } return s }
+showln(walk(chain))
+func hook(o) { o.hi2 = o.hi return o.hi() }
+showln(hook(all[0]), hook(all[2]), hook(all[3]))

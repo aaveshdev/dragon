@@ -128,6 +128,24 @@ func bigEnter(p,info) {
     if W_bigLow==0 or p<W_bigLow {W_bigLow=p}
     if W_bigHigh==0 or p>W_bigHigh {W_bigHigh=p}
 }
+// A large block of another size, with what was in it.
+func bigResize(v,size) {
+    var e=bigFind(v) var info=load(e+8) var mask=W_bigCap-1
+    var pos=(e-W_bigs)/16
+    store(e,0)
+    // Entries behind it may have been put there because this place was taken.
+    pos=(pos+1) & mask
+    while load(W_bigs+pos*16)!=0 {
+        var p=load(W_bigs+pos*16) var kept=load(W_bigs+pos*16+8)
+        store(W_bigs+pos*16,0) bigEnter(p,kept)
+        pos=(pos+1) & mask
+    }
+    var next=C_realloc(v,size+8)
+    if next==0 {C_abort()}
+    bigEnter(next,size+(info & 7))
+    W_total=W_total+size-(info & -8)
+    return next
+}
 func bigTable(cap) {
     if cap<64 {cap=64}
     var old=W_bigs var end=old+W_bigCap*16 var p=old
@@ -216,24 +234,65 @@ func gcMark(p,end,table,mask) {
     }
 }
 func scan(p,end) {gcMark(p,end,W_pages,W_pageCap-1)}
+// The stack, once more: mem.addr gives a number, and the buffer it belongs to
+// has to stay for as long as a function still holds that number, plain or as an
+// ordinary value. It may also have been moved on within the buffer.
+func scanAddresses(p,end) {
+    var before=0 var near=p+32768
+    while p<end {
+        var v=load(p) p=p+8
+        if (v & 1)!=0 {v=v>>1}
+        if v==before or v<4096 {continue}
+        before=v
+        if v>=W_low and v<W_high {
+            var page=pageOf(v)
+            if page!=0 {
+                var size=load(page) var off=v-page-320
+                if size>0 and off>=0 {W_found=page+320+off/size*size scan(address(W_found),address(W_found)+8)}
+                continue
+            }
+        }
+        if v<W_bigLow or W_bigCap==0 {continue}
+        if bigFind(v-8)!=0 {W_found=v-8 scan(address(W_found),address(W_found)+8)}
+        elif p<near {
+            // Somewhere inside a large one. Only the latest calls are worth this.
+            var big=W_bigs var last=big+W_bigCap*16
+            while big<last {
+                var start=load(big)
+                if start!=0 and v>=start and v<start+(load(big+8) & -8) {W_found=start scan(address(W_found),address(W_found)+8) break}
+                big=big+16
+            }
+        }
+    }
+}
+func gcDrain() {
+    while W_depth>0 {
+        W_depth=W_depth-1
+        var p=load(W_work+W_depth*16)
+        var size=load(W_work+W_depth*16+8)
+        // Visit large pointer arrays in bounded chunks. A continuation sits
+        // below the descendants on the LIFO worklist instead of enqueueing
+        // the entire array's children at once.
+        if size>8192 {gcPush(p+8192,size-8192) size=8192}
+        scan(p,p+size)
+    }
+}
 func collect() {
     W_bufLast=0 W_bufSize=0
+    W_ctorClass=0 W_ctorInit=0 W_rowKey=0
     W_gcRuns=W_gcRuns+1
     if W_free==0 {return 0}
     if W_pageCap==0 {pageTable(64)}
     W_depth=0
     scan(dataStart(),dataEnd())
-    scan(stackTop(),W_bottom)
+    scan(stackTop(),W_bottom) scanAddresses(stackTop(),W_bottom)
     var suspended=W_waiting
     while suspended!=0 {
-        scan(load(suspended+8),load(suspended+16))
+        scan(load(suspended+8),load(suspended+16)) scanAddresses(load(suspended+8),load(suspended+16))
         suspended=load(suspended)
     }
-    while W_depth>0 {
-        W_depth=W_depth-1
-        var p=load(W_work+W_depth*16)
-        scan(p,p+load(W_work+W_depth*16+8))
-    }
+    gcDrain()
+    if W_extraCount>0 {gcExtras()}
     var before=W_total
     W_gcLive=0 W_total=0
     var at=W_free var end=at+10368
@@ -250,7 +309,11 @@ func collect() {
     // The stack of a large collection is not kept for the small ones.
     if W_workCap>65536 {C_free(W_work) W_work=0 W_workCap=0}
     // Only live blocks cost time, so what decides is how many there are.
-    W_limit=W_total+W_total/2+4194304
+    // While nearly everything survives the program is still building up its
+    // data, and looking at all of it again so soon would find nothing.
+    var room=W_total<2097152?524288:4194304
+    if W_total>before-before/8 {W_limit=W_total*3+room}
+    else {W_limit=W_total+W_total/2+room}
 }
 func gcSweep(at) {
     var page=load(at+24) var all=0 var room=0
@@ -329,7 +392,7 @@ func giveBack() {
 }
 func poll() { if W_total>W_limit and W_bottom!=0 {collect()} }
 func boot(argc,av,top) {
-    W_bottom=top W_limit=4194304
+    W_bottom=top W_limit=524288
     var v=list(argc)
     var i=1
     while i<argc {
@@ -359,10 +422,12 @@ func kind(v) {
     if v==0 { return 0 }
     if v==2 or v==6 {return 1}
     var t=load(v)
+    // An address may carry a mark in its top byte.
+    if t<0 {return 9}
     if t>10 {
         if t==11 {return spread(v)}
-        // An instance whose class declares its fields.
-        if t==12 {return 9}
+        // An instance whose class declares its fields begins with that class.
+        if t>255 {return 9}
     }
     return t
 }
@@ -383,6 +448,7 @@ func packed(v) {
 func shape(v) {
     if v!=0 and (v & 7)==0 {
         var t=load(v)
+        if (t & -256)!=0 {return 9}
         if t<11 {return t}
         if t==11 {return 5}
     }
@@ -497,6 +563,14 @@ func setFloat(l,i,bits) {
     return 0
 }
 func asInt(v,name) {return un(toInt(v,name))}
+func asPart(v,name) {
+    if kind(v)==4 {toInt(v,name)}
+    return asTerm(v,name)
+}
+func asTerm(v,name) {
+    if kind(v)==3 {toInt(v,name)}
+    return un(v)
+}
 // Helpers of ir.dgn. They take and give plain numbers and the bits of decimals.
 func indexWord(l,i) {return index(l,integer(i))}
 func assignWord(l,i,v) {return assign(l,integer(i),v)}
@@ -555,12 +629,17 @@ func scalarChars(p,size) {
 }
 func slen(v) {
     if W_last==v {return W_chars}
-    var n=countChars(v+8,C_strlen(v+8))
-    if n>=128 {W_last=v W_chars=n}
+    var bytes=C_strlen(v+8)
+    var n=countChars(v+8,bytes)
+    if n>=128 {W_last=v W_chars=n W_charBytes=bytes}
     return n
 }
 func offset(v,k) {
     if k<=0 {return 0}
+    // A cached byte length equal to the scalar count means there are no
+    // continuation bytes. The previous offset also proves the prefix.
+    if W_last==v and W_chars==W_charBytes {return k>W_chars?W_chars:k}
+    if W_src==v and k<=W_idx and W_idx==W_pos {return k}
     var i=0 var pos=0
     if W_src==v and k>=W_idx {i=W_idx pos=W_pos}
     while i<k and octet(v+8+pos)!=0 {
@@ -602,6 +681,69 @@ func cat(a,b) {
 func isText(v) {
     if v==0 or (v & 7)!=0 {return 0}
     return load(v)==4
+}
+// A text that grows, see texts.dgn. The end of its block says that there is
+// room, and how long the text is; no text has such bytes.
+func growing(v) {
+    var cap=blockSize(v)
+    if cap<40 {return 0}
+    if load(v+cap-16)!=-46373825216217089 {return 0}
+    return cap
+}
+func b_text_grow(a,n) {
+    var v=load(a) var i=1
+    if isText(v)==0 {
+        while i<n {v=add(v,load(a+i*8)) i=i+1}
+        return v
+    }
+    while i<n {
+        var part=load(a+i*8)
+        if isText(part)==0 {store(a+i*8,toStr(part))}
+        i=i+1
+    }
+    var cap=growing(v) var size=0
+    if cap!=0 {size=load(v+cap-8)} else {size=C_strlen(v+8)}
+    i=1
+    while i<n {
+        // Short pieces are copied by the word, up to the one with the zero.
+        var from=load(a+i*8)+8 var bytes=0
+        if load(from)!=0 {
+            var w=load(from) var z=zeroByte(w)
+            while z==0 and bytes<64 {bytes=bytes+8 w=load(from+bytes) z=zeroByte(w)}
+            if z==0 {bytes=C_strlen(from)}
+            else {
+                z=(z & (0-z))-1
+                bytes=bytes+((((z & 72340172838076673)*72340172838076673)>>56) & 15)-1
+            }
+        }
+        if bytes==0 {i=i+1 continue}
+        if cap==0 or size+bytes+41>cap {
+            var room=size+bytes+(size+bytes)/2+48
+            if cap>4096 {
+                // Nobody else knows this block, so the old one need not stay.
+                v=bigResize(v,room & -8)
+            } else {
+                var made=strbuf(room) C_memcpy(made+8,v+8,size) v=made
+            }
+            cap=blockSize(v) store(v+cap-16,-46373825216217089)
+        }
+        var to=v+8+size size=size+bytes
+        // 32-bit ARM can store a whole word only at an address that is a multiple of 4.
+        if bytes<=64 and ptrBytes()==8 {
+            var end=from+bytes
+            while from<end {store(to,load(from)) to=to+8 from=from+8}
+        } else {C_memcpy(to,from,bytes)}
+        i=i+1
+    }
+    if cap==0 {return v}
+    W_last=0 W_src=0 W_hashText=0 W_rowKey=0
+    poke(v+8+size,0) store(v+cap-8,size)
+    return v
+}
+func b_text_keep(a,n) {
+    var v=load(a)
+    if isText(v) {var cap=growing(v) if cap!=0 {store(v+cap-16,0) store(v+cap-8,0)}}
+    return v
 }
 // `+` where one side is certainly a text.
 func joinText(a,b) {
@@ -675,7 +817,7 @@ func equal(a,b) {
     var t=kind(a) var u=kind(b)
     if t==3 and u==3 {return deq(dbl(a),dbl(b))}
     if a==b {return 1}
-    if t==4 and u==4 {return C_strcmp(a+8,b+8)==0}
+    if t==4 and u==4 {return sameText(a,b)}
     if t==2 and u==2 {return un(a)==un(b)}
     if t==3 and u==2 {return mixedEq(un(b),dbl(a))}
     if t==2 and u==3 {return mixedEq(un(a),dbl(b))}
@@ -705,8 +847,7 @@ func equalText(v,text) {
     if v==text {return 1}
     if v==0 or (v & 7)!=0 {return 0}
     if load(v)!=4 {return 0}
-    if octet(v+8)!=octet(text+8) {return 0}
-    return C_strcmp(v+8,text+8)==0
+    return sameText(v,text)
 }
 func eq(a,b) {return tf(equal(a,b))}
 func ne(a,b) {return tf(not equal(a,b))}
@@ -721,20 +862,33 @@ func list(n) {
     store(p,5) store(p+16,n) store(p+24,p+32)
     return p
 }
+// A list or map has moved to a larger block. Nobody reads the old one any
+// more, so its memory does not have to wait for a collection.
+func letGo(p,size) {
+    var from=(p+16383) & -16384 var end=(p+size) & -16384
+    if end>from {C_madvise(from,end-from,4)}
+}
 func push(l,v) {
     var n=load(l+8) var cap=load(l+16) var p=load(l+24)
     if n==cap {
         var q=alloc(cap*16)
         C_memcpy(q,p,n*8) store(l+16,cap*2) store(l+24,q)
         if p==l+32 {C_memset(p,0,cap*8)}
+        elif cap>=8192 {letGo(p,cap*8)}
         p=q
     }
     store(p+n*8,v) store(l+8,n+1)
     return l
 }
+// Only the list concatenation helper calls this: its destination is fresh
+// and preallocated for both operands, which kind() has made ordinary lists.
 func extend(l,r) {
-    var i=0 var n=load(r+8)
-    while i<n {push(l,load(load(r+24)+i*8)) i=i+1}
+    var n=load(r+8)
+    if n>0 {
+        var at=load(l+8)
+        C_memcpy(load(l+24)+at*8,load(r+24),n*8)
+        store(l+8,at+n)
+    }
 }
 // A map: 6, number of rows, room for rows, the rows, their index, and for an
 // object its class. Rows are pairs of key and value in the order they came. Up
@@ -754,10 +908,34 @@ func mapSized(n) {
     store(m,6) store(m+16,n) store(m+24,m+48)
     return m
 }
+// Texts begin at a multiple of eight, so they can be read a word at a time: the
+// word with the final zero is in the same block. This finds that zero. The
+// highest bit is set in the first byte that is one, and may be in later ones.
+func zeroByte(w) {return (w-72340172838076673) & (w ^ -1) & -9187201950435737472}
+// mkeyhash in emit.dgn has to give the same.
 func maphash(key) {
-    var p=key+8 var h=5381
-    while octet(p)!=0 {h=h*33+octet(p) p=p+1}
-    return h
+    var p=key+8 var h=5381 var w=load(p)
+    var z=zeroByte(w)
+    while z==0 {
+        h=(h ^ w)*-7046029254386353131
+        h=h ^ (h>>32)
+        p=p+8 w=load(p) z=zeroByte(w)
+    }
+    z=z & (0-z)
+    h=(h ^ (w & ((z-1)>>7)))*-7046029254386353131
+    return h ^ (h>>32)
+}
+func sameText(a,b) {
+    if a==b {return 1}
+    while 1 {
+        a=a+8 b=b+8
+        var x=load(a) var y=load(b) var z=zeroByte(x)
+        if z!=0 {
+            z=z & (0-z)
+            return ((x ^ y) & (z ^ (z-1)))==0
+        }
+        if x!=y {return 0}
+    }
 }
 // A key is often looked up and then set. Keeping it here also keeps it alive,
 // so another text cannot take its place.
@@ -777,23 +955,29 @@ func seekHash(m,k,h) {
         while p<end {if load(p)==k {return p} p=p+16}
         var first=octet(k+8)
         while rows<end {
-            var q=load(rows)+8
-            if octet(q)==first and C_strcmp(q,k+8)==0 {return rows}
+            if octet(load(rows)+8)==first and sameText(load(rows),k) {return rows}
             rows=rows+16
         }
         return 0
     }
     return seekIndex(m,k,h)
 }
+func mapBucket(h,mask) {return h & mask}
+// `m[k]=m[k]+1` looks twice for the same thing, so the row found last is kept.
+// Whatever moves rows forgets it.
 func seekIndex(m,k,h) {
+    if k==W_rowKey and m==W_rowMap {return W_row}
     var rows=load(m+24) var x=load(m+32)
-    var mask=load(x) var pos=h & mask var low=h & 4294967295
+    var mask=load(x) var pos=mapBucket(h,mask) var low=h & 4294967295
     var e=load(x+8+pos*8)
     while e!=0 {
         if ((e>>32) & 4294967295)==low {
             var d=rows+(e & 4294967295)*16-16
             var key=load(d)
-            if key==k or C_strcmp(key+8,k+8)==0 {return d}
+            if sameText(key,k) {
+                W_rowKey=k W_rowMap=m W_row=d
+                return d
+            }
         }
         pos=(pos+1) & mask
         e=load(x+8+pos*8)
@@ -801,6 +985,7 @@ func seekIndex(m,k,h) {
     return 0
 }
 func grow(m,cap) {
+    W_rowKey=0
     var old=load(m+24) var n=load(m+8)
     var d=alloc(cap*16)
     C_memcpy(d,old,n*16)
@@ -808,9 +993,10 @@ func grow(m,cap) {
     // Rows in the block of the map itself stay there. Without this they would
     // keep removed values alive as long as the map.
     if old==m+48 {C_memset(old,0,n*16)}
+    elif n>=4096 {letGo(old,n*16)}
 }
 func indexAdd(x,h,row) {
-    var mask=load(x) var pos=h & mask
+    var mask=load(x) var pos=mapBucket(h,mask)
     while load(x+8+pos*8)!=0 {pos=(pos+1) & mask}
     store(x+8+pos*8,((h & 4294967295)<<32) | row)
 }
@@ -870,9 +1056,11 @@ func assignCached(v,k,x,h,slot) {
 func methodCached(row,n,k,h,slot) {
     var v=load(row)
     if v!=0 and (v & 7)==0 {
-        if load(v)==9 or load(v)==12 {
-            var c=load(v+40)
-            if load(c+104)==0 and seekHash(v,k,h)==0 {
+        if load(v)==9 or compact(v) {
+            var c=objectClass(v)
+            var own=0
+            if compact(v) {own=objectHas(v,k,h)} else {own=seekHash(v,k,h)!=0}
+            if load(c+104)==0 and not own {
                 var f=lookupKnown(c,k,h)
                 if kind(f)==7 {
                     if load(f+40)!=0 and load(f+48)==0 {
@@ -885,18 +1073,40 @@ func methodCached(row,n,k,h,slot) {
     }
     return methodKnown(row+8,n,v,k,h)
 }
-func memberMiss(v,k,slot) {return memberCached(v,k,maphash(k),slot)}
-func assignMiss(v,k,x,slot) {return assignCached(v,k,x,maphash(k),slot)}
+// The same for an object whose class declares its fields. Behind the number of
+// the row are the class and the place of the field, less 8. Fields that hold
+// plain numbers have to be made ordinary values and are not remembered.
+func fieldFound(v,k,slot) {
+    if v!=0 and (v & 7)==0 {
+        if compact(v) {
+            var c=load(v) var i=declaredIndex(c,k)
+            if i>=0 {
+                var t=octet(load(c+64)+8+i)
+                if t!=70 and t!=73 and not sameText(k,string("length")) {store(slot+8,c) store(slot+16,i*8)}
+            }
+        }
+    }
+}
+func memberFound(v,k,h,slot) {fieldFound(v,k,slot) return memberCached(v,k,h,slot)}
+func assignFound(v,k,x,h,slot) {fieldFound(v,k,slot) return assignCached(v,k,x,h,slot)}
+func memberMiss(v,k,slot) {return memberFound(v,k,maphash(k),slot)}
+func assignMiss(v,k,x,slot) {return assignFound(v,k,x,maphash(k),slot)}
 // n counts the object as well.
 func methodAt(row,n,k,slot) {
     var v=load(row)
     if v!=0 and (v & 7)==0 {
-        if load(v)==9 or load(v)==12 {
-            if load(v+40)==load(slot) and load(slot+8)==W_epoch {return invoke(load(slot+24),row,n,load(slot+16))}
+        if load(v)==9 or compact(v) {
+            if objectClass(v)==load(slot) and load(slot+8)==W_epoch {return invoke(load(slot+24),row,n,load(slot+16))}
         }
     }
     return methodCached(row,n-1,k,maphash(k),slot)
 }
+func whole_lt(v,i) {return lt(v,integer(i))}
+func whole_le(v,i) {return le(v,integer(i))}
+func whole_gt(v,i) {return gt(v,integer(i))}
+func whole_ge(v,i) {return ge(v,integer(i))}
+func whole_eq(v,i) {return eq(v,integer(i))}
+func whole_ne(v,i) {return ne(v,integer(i))}
 func word_lt(v,d) {return lt(v,number(d))}
 func word_le(v,d) {return le(v,number(d))}
 func word_gt(v,d) {return gt(v,number(d))}
@@ -917,17 +1127,17 @@ func rowAdd(m,k,h) {
     if load(m)==9 or load(m)==8 {named(m,k,h)}
     var x=load(m+32)
     if x==0 and n<8 {return d}
-    // Objects begin with the index of the blank one they were copied from.
-    if x==0 or n*2>load(x) or load(m)==12 and x==load(load(load(m+40)+88)+32) {reindex(m)}
+    if x==0 or n*2>load(x) {reindex(m)}
     else {indexAdd(x,h,n+1)}
     return d
 }
 // Take one entry out in place. The order of the others stays.
 func mapCut(m,d) {
+    W_rowKey=0
     var n=load(m+8)-1 var last=load(m+24)+n*16 var row=(d-load(m+24))/16+1
     var x=load(m+32)
     if x!=0 {
-        var mask=load(x) var pos=maphash(load(d)) & mask
+        var mask=load(x) var pos=mapBucket(maphash(load(d)),mask)
         x=x+8
         while (load(x+pos*8) & 4294967295)!=row {pos=(pos+1) & mask}
         // Keys that were pushed past this place move back, or they would be lost.
@@ -935,7 +1145,7 @@ func mapCut(m,d) {
         pos=(pos+1) & mask
         var e=load(x+pos*8)
         while e!=0 {
-            var home=(e>>32) & mask
+            var home=mapBucket(e>>32,mask)
             if ((pos-home) & mask)>=((pos-hole) & mask) {store(x+hole*8,e) hole=pos}
             pos=(pos+1) & mask
             e=load(x+pos*8)
@@ -963,38 +1173,35 @@ func literalSet(m,k,v,h) {
 }
 func lookupKnown(m,k,h) {
     while m!=0 {
-        if load(m+16)!=0 {
-            var d=seekHash(m,k,h)
-            if d!=0 {return fieldOut(m,d)}
+        if compact(m) {
+            var c=load(m) var i=declaredIndex(c,k)
+            if i>=0 {return objectField(c,m,i)}
+            var extra=extraOf(m)
+            if extra!=0 {
+                var d0=seekHash(extra,k,h)
+                if d0!=0 {return load(d0+8)}
+            }
+            m=c
+        } else {
+            if load(m+16)!=0 {
+                var d=seekHash(m,k,h)
+                if d!=0 {return load(d+8)}
+            }
+            m=load(m+40)
         }
-        m=load(m+40)
     }
     return 0
 }
 func set(m,key,v) {
     if kind(m)<6 or kind(m)>9 or kind(m)==7 {return v}
     var k=toStr(key)
-    if load(m+32)==0 and load(m)==6 {return setHash(m,k,v,0)}
+    if load(m)==6 and load(m+32)==0 {return setHash(m,k,v,0)}
     return setHash(m,k,v,textHash(k))
-}
-// Declared fields come first in the table of an instance, in the order of
-// the class. Floats and ints are held as plain numbers.
-func fieldType(m,d) {
-    if load(m)!=12 {return 0}
-    var c=load(m+40) var i=(d-load(m+24))/16
-    if i>=load(c+80) {return 0}
-    return octet(load(c+64)+8+i)
-}
-func fieldOut(m,d) {
-    var t=fieldType(m,d)
-    if t==70 {return number(load(d+8))}
-    if t==73 {return integer(load(d+8))}
-    return load(d+8)
 }
 // Calls to the methods of such a class are fixed when the program is built.
 func keepMethod(m,k,h) {
     var t=load(m)
-    if t!=12 and (t!=8 or load(m+96)==0) {return 0}
+    if not compact(m) and (t!=8 or load(m+96)==0) {return 0}
     var f=lookupKnown(m,k,h)
     if kind(f)==7 and load(f+40)!=0 {
         throwValue(cat(cat(string("method "),k),string(" of a class with declared fields cannot be replaced")))
@@ -1002,27 +1209,23 @@ func keepMethod(m,k,h) {
     return 0
 }
 func setHash(m,k,v,h) {
-    var d=seekHash(m,k,h) var t=load(m)
-    if t==12 or t==8 {
-        if d==0 or t==8 {keepMethod(m,k,h)}
-        if d!=0 {
-            t=fieldType(m,d)
-            if t==70 {store(d+8,asFloat(v,k)) return v}
-            if t==73 {store(d+8,asInt(v,k)) return v}
-        }
-    }
+    var t=load(m)
+    if compact(m) {return objectSet(m,k,v,h)}
+    var d=seekHash(m,k,h)
+    if t==8 {keepMethod(m,k,h)}
     if d==0 {d=rowAdd(m,k,h)}
-    elif load(m)==8 {W_epoch=W_epoch+1}
+    elif t==8 {W_epoch=W_epoch+1}
     store(d+8,v)
     return v
 }
 func lookup(m,k) {
     var hash=0 var hashed=0
     while m!=0 {
+        if compact(m) {return lookupKnown(m,k,textHash(k))}
         if load(m+16)!=0 {
             if not hashed and load(m+32)!=0 {hash=textHash(k) hashed=1}
             var d=seekHash(m,k,hash)
-            if d!=0 {return fieldOut(m,d)}
+            if d!=0 {return load(d+8)}
         }
         m=load(m+40)
     }
@@ -1031,21 +1234,77 @@ func lookup(m,k) {
 func length(v) {
     var t=shape(v)
     if t==4 {return slen(v)}
+    if t==9 and compact(v) {
+        var n=load(load(v)+80) var extra=extraOf(v)
+        if extra!=0 {n=n+load(extra+8)}
+        return n
+    }
     if t==5 or t==6 or t==9 {return load(v+8)}
     return 0
 }
 func keyAllowed(k) {var t=kind(k) return t>=2 and t<=4}
 // A text as the key of a map is what most of these are.
-func index(v,k) {
-    var t=shape(v)
-    if t==6 {
-        if k!=0 and (k & 7)==0 and load(k)==4 {
-            var d=seek(v,k)
-            if d==0 {return 0}
-            return load(d+8)
+// Keys of a map are texts, m[5] means m["5"]. For numbers of up to seven digits
+// that text is one word, so it can be looked for without making it: its hash
+// and its letters follow from the number. -1: not such a number.
+func numberRow(m,k) {
+    var n=k>>1
+    if n<0 or n>=10000000 or load(m+40)!=0 {return -1}
+    if k==W_rowKey and m==W_rowMap {return W_row}
+    var size=shortCount(n) var w=shortDigits(n,size)
+    // With the zero that ends the text; what comes after it may be anything.
+    var mask=-1
+    if size<7 {mask=(1<<(size*8+8))-1}
+    var rows=load(m+24) var x=load(m+32)
+    if x==0 {
+        var end=rows+load(m+8)*16
+        while rows<end {
+            if ((load(load(rows)+8) ^ w) & mask)==0 {return rows}
+            rows=rows+16
         }
-        if not keyAllowed(k) {return 0}
+        return 0
     }
+    var h=(5381 ^ w)*-7046029254386353131
+    h=h ^ (h>>32)
+    var slots=load(x) var pos=mapBucket(h,slots) var low=h & 4294967295
+    var e=load(x+8+pos*8)
+    while e!=0 {
+        if ((e>>32) & 4294967295)==low {
+            var d=rows+(e & 4294967295)*16-16
+            if ((load(load(d)+8) ^ w) & mask)==0 {
+                W_rowKey=k W_rowMap=m W_row=d
+                return d
+            }
+        }
+        pos=(pos+1) & slots
+        e=load(x+8+pos*8)
+    }
+    return 0
+}
+func index(v,k) {
+    if v!=0 and (v & 7)==0 and k!=0 and (k & 7)==0 {
+        if load(v)==6 and load(k)==4 {
+            if k==W_rowKey and v==W_rowMap {return load(W_row+8)}
+            return indexText(v,k)
+        }
+    }
+    if (k & 1)!=0 and v!=0 and (v & 7)==0 {
+        if load(v)==6 {
+            var d=numberRow(v,k)
+            if d==0 {return 0}
+            if d!=-1 {return load(d+8)}
+        }
+    }
+    return indexOther(v,k)
+}
+func indexText(v,k) {
+    var d=seek(v,k)
+    if d==0 {return 0}
+    return load(d+8)
+}
+func indexOther(v,k) {
+    var t=shape(v)
+    if t==6 and not keyAllowed(k) {return 0}
     if t==5 {
         var i=un(k)
         if i<0 {i=i+load(v+8)}
@@ -1064,18 +1323,31 @@ func index(v,k) {
     return 0
 }
 func assign(v,k,x) {
-    var t=shape(v)
-    if t==6 {
-        if k!=0 and (k & 7)==0 and load(k)==4 {
-            var h=0
-            if load(v+32)!=0 {h=textHash(k)}
-            var d=seekHash(v,k,h)
-            if d==0 {d=rowAdd(v,k,h)}
-            store(d+8,x)
-            return x
+    if v!=0 and (v & 7)==0 and k!=0 and (k & 7)==0 {
+        if load(v)==6 and load(k)==4 {
+            if k==W_rowKey and v==W_rowMap {store(W_row+8,x) return x}
+            return assignText(v,k,x)
         }
-        if not keyAllowed(k) {return 0}
     }
+    if (k & 1)!=0 and v!=0 and (v & 7)==0 {
+        if load(v)==6 {
+            var d=numberRow(v,k)
+            if d!=0 and d!=-1 {store(d+8,x) return x}
+        }
+    }
+    return assignOther(v,k,x)
+}
+func assignText(v,k,x) {
+    var h=0
+    if load(v+32)!=0 {h=textHash(k)}
+    var d=seekHash(v,k,h)
+    if d==0 {d=rowAdd(v,k,h)}
+    store(d+8,x)
+    return x
+}
+func assignOther(v,k,x) {
+    var t=shape(v)
+    if t==6 and not keyAllowed(k) {return 0}
     if t==5 {
         if load(v)==11 {
             if kind(x)==3 {
@@ -1172,7 +1444,69 @@ func digitsInto(p,n,count) {
     }
     return p+count
 }
+// The eight digits of a number below 100 million as the bytes of a word, the
+// first one lowest, by halving: four and four, two and two, one and one.
+func eightDigits(n) {
+    var high=n/10000
+    var w=high | ((n-high*10000)<<32)
+    var upper=((w*10486)>>20) & 545460846719
+    w=((w-upper*100)<<16)+upper
+    var tens=((w*103)>>10) & 4222189076152335
+    return tens+((w-tens*10)<<8)
+}
+func shortCount(n) {
+    if n<10000 {
+        if n<100 {return n<10?1:2}
+        return n<1000?3:4
+    }
+    if n<1000000 {return n<100000?5:6}
+    return n<10000000?7:8
+}
+// The letters of a number with that many digits, up to eight.
+func shortDigits(n,count) {return (eightDigits(n) | 3472328296227680304)>>(64-count*8)}
+// Concatenation with a known text prefix and a raw whole number: allocate
+// just the final text, including the MIN_INT sign without negating MIN_INT.
+func catInt(a,n) {
+    if n>=0 and n<100000000 {
+        var i=0 var w=load(a+8) var z=zeroByte(w)
+        while z==0 {i=i+8 w=load(a+8+i) z=zeroByte(w)}
+        z=(z & (0-z))-1
+        w=w & (z>>7)
+        // Every byte up to the zero has its lowest bit in z.
+        var bits=(((z & 72340172838076673)*72340172838076673)>>56)*8-8
+        var size=shortCount(n) var digits=shortDigits(n,size)
+        var made=strbuf(i+(bits>>3)+size) var at=made+8
+        while i>0 {store(at,load(a+8+at-made-8)) at=at+8 i=i-8}
+        store(at,w | (digits<<bits))
+        if bits+size*8>64 {store(at+8,digits>>(64-bits))}
+        return made
+    }
+    var prefix=C_strlen(a+8)
+    var count=digitCount(n) var sign=n<0?1:0
+    var out=strbuf(prefix+count+sign)
+    if prefix>0 {C_memcpy(out+8,a+8,prefix)}
+    var p=out+8+prefix
+    if sign!=0 {poke(p,45) p=p+1}
+    digitsInto(p,n,count)
+    return out
+}
+// The same with a prefix of up to seven letters, given as a word as well.
+func catShort(a,n,w,bits) {
+    if n>=0 and n<100000000 {
+        var size=shortCount(n)
+        var made=strbuf((bits>>3)+size) var digits=shortDigits(n,size)
+        store(made+8,w | (digits<<bits))
+        if bits+size*8>64 {store(made+16,digits>>(64-bits))}
+        return made
+    }
+    return catInt(a,n)
+}
 func intText(n) {
+    if n>=0 and n<100000000 {
+        var size=shortCount(n) var short=strbuf(size)
+        store(short+8,shortDigits(n,size))
+        return short
+    }
     var count=digitCount(n)
     if n>=0 {
         var p=strbuf(count)
@@ -1493,49 +1827,159 @@ func fn(pc,n,env,names,methodFlag) {
     return f
 }
 func cls(name,parent) {
-    // Words 64 to 104: field types, field names, their count, a blank instance,
-    // whether the methods are fixed, and whether an instance has a field with
-    // the name of a method.
-    var m=alloc(112) store(m,8) store(m+40,parent) store(m+48,name)
+    // Words 64 to 120: field types, field names, their count, the names one by
+    // one, whether the methods are fixed, whether an instance has a field with
+    // the name of a method, whether one has more fields than were declared,
+    // and whether all declared fields are numbers.
+    var m=alloc(128) store(m,8) store(m+40,parent) store(m+48,name)
     if kind(parent)==8 {
-        store(m+64,load(parent+64)) store(m+72,load(parent+72)) store(m+80,load(parent+80))
+        store(m+64,load(parent+64)) store(m+72,load(parent+72)) store(m+80,load(parent+80)) store(m+88,load(parent+88))
     }
     return m
 }
 func layout(c,types,names) {
-    store(c+64,types) store(c+72,names) store(c+80,C_strlen(types+8))
+    store(c+64,types) store(c+72,names) store(c+80,C_strlen(types+8)) store(c+88,0)
+    store(c+120,C_strstr(types+8,"V")==0)
     return c
 }
 func seal(c) {store(c+96,1) return c}
-// The blank instance has room for its declared fields, or for as many as the
-// last instance had.
-func blank(c) {
-    var n=load(c+80) var cap=load(c+56)
-    if cap<n {cap=n}
-    if cap>126 {cap=n}
-    var o=alloc(48+cap*16)
-    store(o,6) store(o+16,cap) store(o+24,o+48)
+// A declared instance is its class and then the fields: the bits of a number,
+// or a value. Names and types belong to the class, which is never replaced.
+func declaredKeys(c) {
+    var table=load(c+88)
+    if table!=0 {return table}
+    var n=load(c+80)
+    table=alloc(n*8)
     var names=load(c+72)+8 var i=0
     while i<n {
-        var size=C_strcspn(names,",") var k=take(names,size)
-        literalSet(o,k,0,maphash(k))
+        var size=C_strcspn(names,",")
+        store(table+i*8,take(names,size))
         names=names+size+1 i=i+1
     }
-    store(o,12) store(o+40,c) store(c+88,o)
-    return o
+    store(c+88,table)
+    return table
+}
+func declaredIndex(c,k) {
+    var table=declaredKeys(c) var n=load(c+80) var i=0
+    while i<n {if load(table+i*8)==k {return i} i=i+1}
+    var first=octet(k+8) i=0
+    while i<n {
+        var q=load(table+i*8)+8
+        if octet(q)==first and sameText(q-8,k) {return i}
+        i=i+1
+    }
+    return -1
 }
 func declared(c) {
-    var from=load(c+88)
-    if from==0 or load(c+56)>load(from+16) and load(c+56)<=126 {from=blank(c)}
-    var size=48+load(from+16)*16
-    var o=alloc(size)
-    C_memcpy(o,from,size)
-    store(o+24,o+48)
+    var size=8+load(c+80)*8 var o=0
+    if load(c+120)!=0 {o=leaf(size)} else {o=alloc(size)}
+    store(o,c)
     return o
+}
+func compact(v) {return (load(v) & -256)!=0}
+func objectClass(v) {
+    if compact(v) {return load(v)}
+    return load(v+40)
+}
+func objectField(c,o,i) {
+    var t=octet(load(c+64)+8+i)
+    var value=load(o+8+i*8)
+    if t==70 {return number(value)}
+    if t==73 {return integer(value)}
+    return value
+}
+// Few instances ever get a field that was not declared. Those have a map for
+// them in W_extra: pairs of instance and map, found by the address.
+func extraFind(o) {
+    var mask=W_extraCap-1
+    var pos=((o>>4)*2177342782468422677>>40) & mask
+    while load(W_extra+pos*16)!=0 and load(W_extra+pos*16)!=o {pos=(pos+1) & mask}
+    return W_extra+pos*16
+}
+func extraOf(o) {
+    if load(load(o)+112)==0 {return 0}
+    return load(extraFind(o)+8)
+}
+func extraTable(cap) {
+    var old=W_extra var p=old var end=old+W_extraCap*16
+    W_extra=raw(cap*16) W_extraCap=cap
+    while p<end {
+        if load(p)!=0 {var at=extraFind(load(p)) store(at,load(p)) store(at+8,load(p+8))}
+        p=p+16
+    }
+    if old!=0 {C_free(old)}
+}
+func extraMake(o) {
+    if W_extraCount*2>=W_extraCap {
+        var cap=W_extraCap*2 if cap==0 {cap=64}
+        extraTable(cap)
+    }
+    var m=mapSized(4) var at=extraFind(o)
+    store(at,o) store(at+8,m) store(load(o)+112,1)
+    W_extraCount=W_extraCount+1
+    return m
+}
+// Was this block reached in the collection that is running?
+func gcReached(v) {
+    var page=pageOf(v)
+    if page!=0 {
+        var i=(v-page-320)*load(page+8)>>32
+        return (load(page+192+(i>>6)*8)>>(i & 63)) & 1
+    }
+    var big=bigFind(v)
+    if big!=0 {return load(big+8) & 1}
+    return 0
+}
+// The extra fields of an instance live as long as it does. What they refer to
+// may be the only way to other instances with extra fields.
+func gcExtras() {
+    var again=1 var end=W_extra+W_extraCap*16
+    while again!=0 {
+        again=0
+        var p=W_extra
+        while p<end {
+            var o=load(p)
+            if o!=0 {
+                if gcReached(o)!=0 and gcReached(load(p+8))==0 {scan(p+8,p+16) gcDrain() again=1}
+            }
+            p=p+16
+        }
+    }
+    var gone=0 var q=W_extra
+    while q<end {
+        if load(q)!=0 {if gcReached(load(q))==0 {gone=gone+1 store(q,0) store(q+8,0)}}
+        q=q+16
+    }
+    // Taking entries out breaks the chains, so the rest are entered again.
+    if gone>0 {W_extraCount=W_extraCount-gone extraTable(W_extraCap)}
+}
+func objectHas(o,k,h) {
+    if declaredIndex(load(o),k)>=0 {return 1}
+    var extra=extraOf(o)
+    return extra!=0 and seekHash(extra,k,h)!=0
+}
+func objectSet(o,k,v,h) {
+    var c=load(o) var i=declaredIndex(c,k)
+    if i>=0 {
+        var t=octet(load(c+64)+8+i)
+        if t==70 {store(o+8+i*8,asFloat(v,k))}
+        elif t==73 {store(o+8+i*8,asInt(v,k))}
+        else {store(o+8+i*8,v)}
+        return v
+    }
+    var extra=extraOf(o) var d=0
+    if extra!=0 {d=seekHash(extra,k,h)}
+    if d==0 {
+        keepMethod(o,k,h)
+        if extra==0 {extra=extraMake(o)}
+        d=rowAdd(extra,k,h)
+    }
+    store(d+8,v)
+    return v
 }
 func isInstance(v,c) {
     if kind(v)!=9 {return 0}
-    v=load(v+40)
+    v=objectClass(v)
     while v!=0 {
         if v==c {return 1}
         v=load(v+40)
@@ -1547,7 +1991,7 @@ func toObject(v,name,c) {
     // The class statement has not run yet.
     if c==0 {typeFail(v,name,string(" must be an object, not "))}
     var got=typeOf(v)
-    if kind(v)==9 {got=load(load(v+40)+48)}
+    if kind(v)==9 {got=load(objectClass(v)+48)}
     throwValue(cat(cat(cat(cat(name,string(" must be a ")),load(c+48)),string(", not ")),got))
 }
 func toList(v,name) {
@@ -1572,15 +2016,39 @@ func instance(count) {
     if count>126 {count=4}
     return mapSized(count)
 }
+// Only skip the field initializer walk for a class hierarchy with no
+// initializer entry at all. A null/nonfunction entry still uses fields().
+func plainConstructor(c) {
+    while c!=0 {
+        if (c & 7)!=0 or load(c)!=8 {return 0}
+        if load(c+16)!=0 and seek(c,string("__fields"))!=0 {return 0}
+        c=load(c+40)
+    }
+    return 1
+}
 func newObject(a,n,c) {
     // Class word 56 holds that field count; zero until the first instance.
     var o=0
-    if load(c+80)!=0 {o=declared(c)} else {o=instance(load(c+56)) store(o,9)}
-    store(o+40,c)
-    fields(o,c)
-    var init=lookup(c,string("init"))
+    if load(c+80)!=0 {o=declared(c)} else {o=instance(load(c+56)) store(o,9) store(o+40,c)}
+    var init=0
+    // The same epoch that invalidates method caches includes inherited
+    // class writes. Clear this single-entry cache before every GC.
+    var plain=0
+    if load(c+96)!=0 {
+        if W_ctorClass!=c or W_ctorEpoch!=W_epoch {
+            W_ctorPlain=plainConstructor(c)
+            W_ctorInit=0
+            if W_ctorPlain {W_ctorInit=lookup(c,string("init"))}
+            W_ctorClass=c W_ctorEpoch=W_epoch
+        }
+        plain=W_ctorPlain
+    }
+    if plain {init=W_ctorInit} else {
+        fields(o,c)
+        init=lookup(c,string("init"))
+    }
     if init!=0 {bound(a,n,o,init)}
-    store(c+56,load(o+8))
+    if load(o)==9 {store(c+56,load(o+8))}
     return o
 }
 func call(a,n,f) {
@@ -1612,7 +2080,9 @@ func bound(a,n,v,f) {
     var b=0
     if n<=7 {b=scratchWords(8)} else {b=alloc(n*8+8)}
     store(b,v)
-    if n>0 {C_memcpy(b+8,a,n*8)}
+    if n==1 {store(b+8,load(a))}
+    elif n==2 {store(b+8,load(a)) store(b+16,load(a+8))}
+    elif n>0 {C_memcpy(b+8,a,n*8)}
     return call(b,n+1,f)
 }
 func member(v,k) {
@@ -1664,7 +2134,7 @@ func methodKnown(a,n,v,k,h) {
 func sup(a,n,v,c,k) {return bound(a,n,v,lookup(load(c+40),k))}
 func b_class_name(a,n) {
     var v=param(a,n,0)
-    if kind(v)==9 {v=load(v+40)}
+    if kind(v)==9 {v=objectClass(v)}
     if kind(v)==8 {return load(v+48)}
     return 0
 }
@@ -1672,7 +2142,7 @@ func b_is_a(a,n) {
     var v=param(a,n,0) var c=param(a,n,1)
     while kind(v)==9 or kind(v)==8 {
         if v==c or load(v)==8 and equal(load(v+48),c) {return 6}
-        v=load(v+40)
+        v=objectClass(v)
     }
     return 2
 }
@@ -1691,20 +2161,50 @@ func b_gc(a,n) {
     push(l,integer(W_gcLive)) push(l,integer(W_total))
     return l
 }
-func b_fill_list(a,n) {
-    var size=un(param(a,n,0)) var v=param(a,n,1) var l=list(size)
+// Fill the already cleared list with one raw word (tagged or packed).
+func fillWords(l,size,v) {
     if size<=0 {return l}
-    var p=load(l+24) var end=p+size*8
-    while p<end {store(p,v) p=p+8}
+    if v==0 {store(l+8,size) return l}
+    var p=load(l+24)
+    if size<128 {
+        var end=p+size*8
+        while p<end {store(p,v) p=p+8}
+    } else {
+        store(p,v)
+        var filled=1
+        while filled<size {
+            // From a piece that stays in the cache.
+            var count=filled
+            if count>512 {count=512}
+            if count>size-filled {count=size-filled}
+            C_memcpy(p+filled*8,p,count*8)
+            filled=filled+count
+        }
+    }
     store(l+8,size)
+    return l
+}
+func b_fill_list(a,n) {
+    var size=un(param(a,n,0)) var v=param(a,n,1)
+    return fillWords(list(size),size,v)
+}
+// A fresh filled list entering a list[float] declaration. As in toFloats,
+// zero-length lists do not validate the unused fill value.
+func fillFloats(count,v,name) {
+    var size=un(count) var l=list(size)
+    if size>0 {
+        var t=kind(v)
+        if t!=2 and t!=3 {typeFail(v,name,string(" must hold floats, not "))}
+        fillWords(l,size,dbl(v))
+    }
+    store(l,11)
     return l
 }
 func b_bytes(a,n) {
     var v=param(a,n,0)
     if kind(v)==2 {
-        var count=un(v) var l=list(count)
-        while count>0 {push(l,1) count=count-1}
-        return l
+        var count=un(v)
+        return fillWords(list(count),count,1)
     }
     var s=cstr(v) var out=list(C_strlen(s))
     while octet(s)!=0 {push(out,integer(octet(s))) s=s+1}
@@ -1935,7 +2435,11 @@ func t_slice(a,n,v,k) {
     if n>1 and un(load(a+8))<end {end=un(load(a+8))}
     if i<0 {i=0}
     var l=list(end-i)
-    while i<end {push(l,load(load(v+24)+i*8)) i=i+1}
+    if i<end {
+        var count=end-i
+        C_memcpy(load(l+24),load(v+24)+i*8,count*8)
+        store(l+8,count)
+    }
     return l
 }
 func inside(x,v) {
@@ -1953,8 +2457,58 @@ func t_contains(a,n,v,k) {
 // Immediate integers order exactly as their tagged words, because the tag
 // keeps the sign and the ordering of the value. Such a list merges on single
 // words with no key column and no comparison helper.
+// Many whole numbers are put in order byte by byte, the lowest first, which
+// needs no comparing. Bytes that are the same in all of them are left out.
+// Entries of 16 bytes have their key in the second half. Answers where the
+// result is: one of the two places.
+func radixSort(src,dst,count,width) {
+    var end=src+count*width var p=src+width var all=0 var first=load(src+width-8) var before=first var sorted=1
+    while p<end {
+        var k=load(p+width-8)
+        all=all | (k ^ first)
+        if k<before {sorted=0}
+        before=k p=p+width
+    }
+    if sorted!=0 {return src}
+    var counts=leaf(2048) var shift=0
+    while shift<64 {
+        if ((all>>shift) & 255)!=0 {
+            var c=counts while c<counts+2048 {store(c,0) c=c+8}
+            // The highest byte has the sign.
+            var flip=0 if shift==56 {flip=128}
+            p=src end=src+count*width
+            while p<end {
+                var a=counts+(((load(p+width-8)>>shift) & 255) ^ flip)*8
+                store(a,load(a)+width) p=p+width
+            }
+            var sum=dst c=counts
+            while c<counts+2048 {var n=load(c) store(c,sum) sum=sum+n c=c+8}
+            p=src
+            if width==8 {
+                while p<end {
+                    var x=load(p) var b=counts+(((x>>shift) & 255) ^ flip)*8 var to=load(b)
+                    store(to,x) store(b,to+8) p=p+8
+                }
+            } else {
+                while p<end {
+                    var y=load(p+8) var b2=counts+(((y>>shift) & 255) ^ flip)*8 var to2=load(b2)
+                    store(to2,load(p)) store(to2+8,y) store(b2,to2+16) p=p+16
+                }
+            }
+            var swap=src src=dst dst=swap
+        }
+        shift=shift+8
+    }
+    return src
+}
 func sortWords(v,count) {
     var base=load(v+24)
+    if count>=128 {
+        var spare=leaf(count*8) var at=radixSort(base,spare,count,8)
+        if at!=base {C_memcpy(base,at,count*8)}
+        if count>=4096 {letGo(spare,count*8)}
+        return 0
+    }
     var src=alloc(count*8) var dst=alloc(count*8) var i=0
     while i<count {store(src+i*8,load(base+i*8)) i=i+1}
     var width=1
@@ -2001,7 +2555,9 @@ func listSort(v,f) {
         if length(v)!=count {fail("List resized while sorting")}
         store(src+i*16,item) store(src+i*16+8,key) i=i+1
     }
-    var width=1
+    var width=1 var whole=count>=128 i=0
+    while whole and i<count {if (load(src+i*16+8) & 1)==0 {whole=0} i=i+1}
+    if whole {src=radixSort(src,dst,count,16) width=count}
     while width<count {
         var start=0
         while start<count {
@@ -2161,9 +2717,7 @@ func t_index_of(a,n,v,k) {
     if n>1 and kind(load(a+8))==2 {start=offset(v,un(load(a+8)))}
     var hit=C_strstr(p+start,cstr(load(a)))
     if hit==0 {return -1}
-    var i=0
-    while p<hit {if ascii(p) {i=i+1} p=p+1}
-    return integer(i)
+    return integer(countChars(p,hit-p))
 }
 func t_find(a,n,v,k) {if kind(v)==5 {return listPred(a,n,v,k,0)} return t_index_of(a,n,v,k)}
 func t_char_at(a,n,v,k) {if kind(v)!=4 {return method(a,n,v,k)} return character(v,un(param(a,n,0)))}
@@ -3052,6 +3606,7 @@ func t_set(a,n,v,k) {
 }
 func t_clear(a,n,v,k) {
     if kind(v)!=6 or kind(lookup(v,k))==7 {return method(a,n,v,k)}
+    W_rowKey=0
     store(v+8,0) store(v+16,0) store(v+24,0) store(v+32,0)
     return 0
 }

@@ -1,0 +1,22 @@
+// Random/backwards indexing and Unicode search with stable output.
+import "os"
+func randomAscii() {
+    var s="0123456789"*20000
+    var n: int=len(s)
+    var at: int=7
+    var total: int=0
+    for (var i: int=0;i<20000;i++) {
+        at=(at*31+17)%n
+        total=total+int(s[at])
+    }
+    showln(n,total)
+}
+func unicodeFind() {
+    var s=("é中🙂abc"*20000)+"XYZ"
+    var check: int=0
+    for (var i: int=0;i<300;i++) {
+        check=check+s.index_of("XYZ")
+    }
+    showln(check)
+}
+if os.getenv("BENCH")=="ascii_index" {randomAscii()} else {unicodeFind()}

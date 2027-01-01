@@ -26,7 +26,7 @@ func hostTarget() {
     return "linux-x64"
 }
 func mc_help() {
-    showln("Dragon v"+DIRECT_VERSION)
+    showln("Dragon v"+DRAGON_VERSION)
     showln("dragon --rebuild [-o path]")
     showln("dragon run file.dgn [arguments...]")
     showln("dragon --lib|--app file.dgn --target android-all|ios-all [-o stem]")
@@ -347,6 +347,7 @@ func mc_main() {
     elif not rebuild {ast=ca_flatten_entry(ast,inp)}
     var errors=lint_ast(ast,lint_extra_native(),False)
     if len(errors[0])>0 {lint_report(errors) raise "lint failed"}
+    ast=scope_names(ast)
     if not rebuild {ast=gpuProgram(ast)}
     // a project without a UI is an ordinary console program
     if project and dir!="" and (PLATFORM=="linux" or PLATFORM=="windows" or PLATFORM=="macos") and not mc_uses_ui(ast) {

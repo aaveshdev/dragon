@@ -1,4 +1,4 @@
-// Direct ARMv6-M Thumb instruction emitter: no assembler, compiler or runtime.
+// ARMv6-M Thumb instruction emitter: no assembler, compiler or runtime.
 var T_B=[]
 var T_VARS={}
 var T_CONST={}

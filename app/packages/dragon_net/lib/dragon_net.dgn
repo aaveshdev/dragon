@@ -4,7 +4,7 @@ import net;
 import json;
 import math;
 
-// ---- HTTP ----
+// HTTP
 func http_json(dn_method, dn_url, dn_headers, dn_payload, dn_timeout_ms) {          // sends JSON, returns {ok, status, json, body, error}
     var dn_h = {"Content-Type": "application/json"};
     for (var dn_k in dn_headers.keys()) { dn_h[dn_k] = dn_headers[dn_k]; }
@@ -15,7 +15,7 @@ func http_json(dn_method, dn_url, dn_headers, dn_payload, dn_timeout_ms) {      
     return dn_r;
 }
 
-// ---- WebSocket ----
+// WebSocket
 func ws_open(dn_url, dn_headers, dn_timeout_ms) { return net.ws_connect(dn_url, dn_headers, dn_timeout_ms); }
 func ws_send_json(dn_ws, dn_value) { return net.ws_send(dn_ws, json.encode(dn_value)); }
 func ws_recv_json(dn_ws, dn_timeout_ms) {                                  // next text message decoded as JSON; null on timeout; {"type":"close"} when closed
@@ -26,7 +26,7 @@ func ws_recv_json(dn_ws, dn_timeout_ms) {                                  // ne
     return dn_m;
 }
 
-// ---- MessagePack (lists of ints are the byte buffers) ----
+// MessagePack (lists of ints are the byte buffers)
 func mp_push_u(dn_out, dn_n, dn_bytes) { var dn_i = dn_bytes - 1; while (dn_i >= 0) { dn_out.push(int(math.floor(dn_n / math.pow(256, dn_i))) % 256); dn_i = dn_i - 1; } }
 
 func mp_int(dn_out, dn_n) {

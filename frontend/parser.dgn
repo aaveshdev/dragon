@@ -286,7 +286,10 @@ func p_stmt() {
             }
             p_end_stmt()
             val = p_typed(type, name, val, line)
-            return n_sexpr(n_decl(n_var(name, line), val, line), line)
+            var made = n_decl(n_var(name, line), val, line)
+            // Taken off again in scopes.dgn.
+            if type != null { made.push(type) }
+            return n_sexpr(made, line)
         }
     }
 
@@ -539,9 +542,10 @@ func p_for() {
                 var type = p_type()
                 var first = null
                 if p_match("=") { first = p_expr() }
-                init = n_assign(n_var(counter, line), p_typed(type, counter, first, line), line)
+                init = n_decl(n_var(counter, line), p_typed(type, counter, first, line), line)
+                init.push(type)
             } else { init = p_for_clause(line) }
-            if declares and init[0] == "Assign" { init.push(True) }
+            if declares and init[0] == "Assign" and len(init) == 4 { init.push(True) }
         }
         p_expect(";")
         var cond = null

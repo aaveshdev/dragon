@@ -28,7 +28,7 @@ def main():
         r2 = run('build', '.', '--platform', 'android', '--release')
         ok = ok and r2.returncode == 0 and 'bundleRelease assembleRelease' in r2.stdout and 'unsigned' in r2.stdout
         # an existing android/ project is kept: only the native library and assets change
-        (proj / 'android/.dragon-direct').unlink()      # a project Direct did not write itself
+        (proj / 'android/.dragon-direct').unlink()      # a project Dragon did not write itself
         mark = proj / 'android/app/build.gradle.kts'
         mark.write_text(mark.read_text() + '// mine\n')
         r2b = run('build', '.', '--platform', 'android')

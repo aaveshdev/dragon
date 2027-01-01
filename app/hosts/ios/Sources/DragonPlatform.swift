@@ -81,7 +81,7 @@ final class DragonPlatform: NSObject {
     }
 
 
-    // ---- gyro aiming: gyro.start / gyro.read / gyro.stop. read returns {yaw, pitch} in radians since the last read, already in game directions
+    // Gyro aiming: gyro.start / gyro.read / gyro.stop. read returns {yaw, pitch} in radians since the last read, already in game directions
     // (yaw: + turns right, pitch: + looks up). CoreMotion's gravity gives "up", so turning about the real vertical always turns the view; the sign of
     // the screen-right axis comes from which landscape side is up (both landscape directions work).
     private let motion = CMMotionManager()
@@ -126,7 +126,7 @@ final class DragonPlatform: NSObject {
         reply(id, ["yaw": y, "pitch": p])
     }
 
-    // ---- sound: a few AVAudioPlayers per effect (so it can overlap itself) and one looping music player; files are in <bundle>/assets/
+    // sound: a few AVAudioPlayers per effect (so it can overlap itself) and one looping music player; files are in <bundle>/assets/
     private var sfx: [String: [AVAudioPlayer]] = [:]
     private var music: AVAudioPlayer?
     private var musicFile = ""
@@ -297,7 +297,7 @@ extension DragonPlatform: UNUserNotificationCenterDelegate {
 }
 
 
-// ---------------------------------------------------------------- pickers, camera and files
+// pickers, camera and files
 extension DragonPlatform {
     fileprivate static var keepDirectory: URL {
         let dir = DragonFolders.support.appendingPathComponent("dragon_files", isDirectory: true)

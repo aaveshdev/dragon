@@ -85,7 +85,7 @@ import java.io.File
         context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
     }
 
-    // ---- state shown to the media session -----------------------------------------------------
+    // State shown to the media session
     override fun getState(): State {
         val cmds = Player.Commands.Builder().addAll(
             Player.COMMAND_PLAY_PAUSE, Player.COMMAND_PREPARE, Player.COMMAND_STOP, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
@@ -120,7 +120,7 @@ import java.io.File
     fun positionMs(): Long = try { mp.time.coerceAtLeast(0) } catch (_: Throwable) { 0L }
     val hasVideo: Boolean get() = try { mp.videoTracksCount > 0 } catch (_: Throwable) { false }
 
-    // ---- handlers ---------------------------------------------------------------------------------
+    // handlers
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> { setPlay(playWhenReady); return Futures.immediateVoidFuture() }
     override fun handlePrepare(): ListenableFuture<*> { if (stateCode == Player.STATE_IDLE && items.isNotEmpty()) openIndex(index, playWhenReady); return Futures.immediateVoidFuture() }
     override fun handleStop(): ListenableFuture<*> { halt(); stateCode = Player.STATE_IDLE; playWhenReady = false; return Futures.immediateVoidFuture() }
@@ -184,7 +184,7 @@ import java.io.File
     }
     override fun handleSetVolume(v: Float): ListenableFuture<*> { vol = v.coerceIn(0f, 1f); mp.volume = (vol * 100).toInt(); return Futures.immediateVoidFuture() }
 
-    // ---- playback ----------------------------------------------------------------------------------
+    // playback
     /** shuffle order always starts at the playing item */
     private fun rebuildOrder() {
         val all = items.indices.toMutableList()
@@ -302,7 +302,7 @@ import java.io.File
         try { libVlc.release() } catch (_: Throwable) {}
     }
 
-    // ---- video, subtitles, tracks -------------------------------------------------------------------
+    // video, subtitles, tracks
     /**
      * (Re)attach VLC's output to [v]. Called every time the layout is added to a window (screen rotation, full screen,
      * going back to the normal player, a new video): the old Surface is gone by then, so VLC is pointed at the new one and

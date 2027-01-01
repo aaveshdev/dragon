@@ -10,7 +10,7 @@
    Edit TEXT and SPEED_MS below.  Letters, digits, space, - . !  */
 #include <Arduino.h>
 
-#define TEXT "      DRAGON DIRECT      "
+#define TEXT "      DRAGON      "
 #define SPEED_MS 45         /* milliseconds per scrolled column */
 #define PANELS 1            /* 32x16 panels chained side by side (1 .. 4) */
 

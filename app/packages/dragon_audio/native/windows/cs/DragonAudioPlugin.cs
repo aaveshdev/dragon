@@ -117,7 +117,7 @@ namespace DragonRuntime
             return videoView;
         }
 
-        // ---- software video output -------------------------------------------------------------------
+        // Software video output
         void SetupFrames()
         {
             fmtCb = (ref IntPtr opaque, IntPtr chroma, ref uint width, ref uint height, ref uint pitches, ref uint lines) =>
@@ -518,7 +518,7 @@ namespace DragonRuntime
             });
         }
 
-        // ---- importing -----------------------------------------------------------
+        // importing
         void Pick(bool folder, Action<object> reply)
         {
             ctx.Dispatcher.BeginInvoke(new Action(() =>
@@ -574,7 +574,7 @@ namespace DragonRuntime
             return list;
         }
 
-        // ---- subtitles ---------------------------------------------------------------
+        // subtitles
         void PickSubtitle(Action<object> reply)
         {
             ctx.Dispatcher.BeginInvoke(new Action(() =>
@@ -595,7 +595,7 @@ namespace DragonRuntime
             }));
         }
 
-        // ---- window ---------------------------------------------------------------------
+        // window
         WindowStyle savedStyle; WindowState savedState; bool full;
         void ToggleFullscreen()
         {

@@ -14,7 +14,7 @@ var DS_HASHER = null
 
 func ds_now() { return int(time.unix()) }
 
-// ---------------------------------------------------------------- replies
+// replies
 func reply(status, body = "", content_type = "text/plain; charset=utf-8") {
     return {"__reply": True, "status": status, "body": body, "headers": {"Content-Type": content_type}, "cookies": []}
 }
@@ -28,7 +28,7 @@ func redirect(location, status = 302) {
     return ds_out
 }
 
-// ---------------------------------------------------------------- text helpers
+// Text helpers
 func ds_hex_value(c) {
     var ds_n = ord(c)
     if ds_n >= 48 and ds_n <= 57 { return ds_n - 48 }
@@ -110,7 +110,7 @@ func ds_match(pattern, parts) {
     return ds_params
 }
 
-// ---------------------------------------------------------------- base64url and constant-time compare
+// base64url and constant-time compare
 func ds_b64url(data) {
     var ds_text = dw_b64_encode(data)
     return ds_text.split("+").join("-").split("/").join("_").split("=").join("")
@@ -125,7 +125,7 @@ func ds_same_bytes(a, b) {
 }
 func random_token(size = 32) { return ds_b64url(dw_random(size)) }
 
-// ---------------------------------------------------------------- passwords (PBKDF2-HMAC-SHA256)
+// Passwords (PBKDF2-HMAC-SHA256)
 // Uses the system's own implementation when there is one, which is many times faster.
 func ds_hasher() {
     if DS_HASHER != null { return DS_HASHER }
@@ -195,7 +195,7 @@ func verify_password(password, stored) {
     return ds_same_bytes(ds_derive(dw_bytes(password), ds_unb64url(ds_parts[2]), ds_rounds), ds_want)
 }
 
-// ---------------------------------------------------------------- JSON Web Tokens (HS256)
+// JSON Web Tokens (HS256)
 func ds_check_secret(secret) {
     if typeof(secret) != "string" or len(secret) < 32 { raise "dragon_server: the secret must be at least 32 characters" }
 }
@@ -243,7 +243,7 @@ func bearer(req) {
     return ds_value.substring(7, len(ds_value)).trim()
 }
 
-// ---------------------------------------------------------------- sessions kept in memory, named by a cookie
+// Sessions kept in memory, named by a cookie
 class Sessions {
     func init(seconds = 86400, secure = True, name = "session") {
         this.seconds = seconds
@@ -306,7 +306,7 @@ class RateLimit {
     }
 }
 
-// ---------------------------------------------------------------- the server
+// The server
 class Server {
     func init(max_body = 1048576, timeout = 10) {
         this.routes = []

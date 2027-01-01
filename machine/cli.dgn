@@ -1,7 +1,7 @@
 // Command line front end: usage, version, create, repl, migrate, ui-dump and
 // the shorthands (`dragon file.dgn`, `dragon linux build`). Ordinary Dragon.
 import "time"
-var DIRECT_VERSION="1.0.9"
+var DRAGON_VERSION="1.9.1"
 var BUILD_DATE="2026-12-28"   // --rebuild puts the current day here
 
 func cli_banner() {
@@ -9,7 +9,7 @@ func cli_banner() {
     showln("==============================================")
     showln("          Dragon Programming Language")
     showln("==============================================")
-    showln("Version:   Dragon Programming Language v"+DIRECT_VERSION+" (Direct)")
+    showln("Version:   Dragon Programming Language v"+DRAGON_VERSION)
     showln("Build:     "+BUILD_DATE)
     showln("Author:    Aavesh Jilani")
     showln("----------------------------------------------")
@@ -32,7 +32,7 @@ func cli_dated(src) {
     return src.substring(0,at+len(start))+cli_today()+rest.substring(rest.index_of("\""),len(rest))
 }
 func cli_version() {
-    showln("Dragon v"+DIRECT_VERSION)
+    showln("Dragon v"+DRAGON_VERSION)
     showln("Build:     "+BUILD_DATE)
     showln("Target:    "+hostTarget())
     showln("Author:    Aavesh Jilani")
@@ -421,7 +421,7 @@ func cli_repl(home) {
     if self==null {showln("cannot locate the compiler executable") return 1}
     var work=os.private_dir()
     var prelude="func __repl_show(v) {\n    if v != null { showln(v) }\n}\nfunc __repl_mark() {\n    showln(\"@@dragon-repl-mark@@\")\n}\n"
-    showln("Dragon v"+DIRECT_VERSION+" REPL")
+    showln("Dragon v"+DRAGON_VERSION+" REPL")
     showln("Type 'help' for commands, 'exit' to quit.")
     var hist=[]
     while True {
@@ -746,7 +746,7 @@ func cli_cleanup(work) {cli_rmtree(work)}
 func cli_preview(home,rest) {
     var script=ca_join(home,"app/preview/server.dgn")
     if not file.exists(script) or not file.exists(ca_join(home,"app/preview/index.html")) {
-        showln("Error: preview files are missing from "+home+" (set DRAGON_HOME to the dragon-direct folder)")
+        showln("Error: preview files are missing from "+home+" (set DRAGON_HOME to the folder of Dragon)")
         return 1
     }
     return os.run_image(os.exe(),["run",script,os.exe(),home]+rest)
@@ -830,7 +830,7 @@ func cli_filter(args) {
             if i+1>=len(args) {raise "missing argument to --sdk"}
             i=i+2
         }
-        elif a=="--embed" or a=="--embed-dir" or a=="--embed-list" {raise a+" is not supported by Dragon bare-metal builds yet"}
+        elif a=="--embed-dir" or a=="--embed-list" {raise a+" is not supported, use --embed once for each file"}
         else {out.push(a) i=i+1}
     }
     return out

@@ -3,6 +3,7 @@ frontend/diag.dgn
 frontend/parser.dgn
 frontend/cg_util.dgn
 frontend/cg_lint.dgn
+frontend/scopes.dgn
 frontend/clone.dgn
 frontend/imports.dgn
 frontend/modules.dgn
@@ -31,7 +32,11 @@ machine/x64.dgn
 machine/scalar.dgn
 machine/ir.dgn
 machine/irarm.dgn
+machine/wide.dgn
+machine/nests.dgn
+machine/texts.dgn
 machine/float.dgn
+machine/infer.dgn
 machine/emit.dgn
 machine/wasm.dgn
 machine/gpucl.dgn

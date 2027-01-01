@@ -151,6 +151,8 @@ func mcompile(ast,app,test,lib,home) {
     if app and allf["_v_main"]==null {msym("d:main") mi("nullleaf")}
     // QEMU starts a RISC-V image at its first byte
     if METAL and RV {xjmp("entry")}
+    txprogram(ast)
+    if not app {cprogram(ast) inprogram(ast)}
     tprogram(ast)
     sspecialize(ast,lib)
     M_QUEUE.push(["top",[],ast,{},null,False])

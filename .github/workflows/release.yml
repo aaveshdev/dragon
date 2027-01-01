@@ -1,82 +1,85 @@
 name: Release
 
-# Builds the compiler for every system, checks each archive on that system and
-# puts them in a draft release. The version is DIRECT_VERSION in machine/cli.dgn.
+# Builds Dragon for every system, packs the archives, uses each one on the
+# system it is for, and puts them in a release.
+#
+#   git tag v1.9.1 && git push origin v1.9.1     a public release
+#   Actions > Release > Run workflow             the archives to download, and
+#                                                a draft release when asked
+#
+# The version is DRAGON_VERSION in machine/cli.dgn. The compiler that builds
+# this one is a released Dragon, see BOOTSTRAP in tools/rebuild.py.
 
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tests:
-        description: Run the test suites first
+        description: Run the tests
         type: boolean
         default: true
-      publish:
-        description: Create the draft release
+      draft:
+        description: Create a draft release
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
 
 jobs:
   build:
     name: Compilers
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Version
         id: version
-        env:
-          PUBLISH: ${{ inputs.publish }}
         run: |
           version=$(python3 tools/release.py --version)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Dragon $version" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$PUBLISH" = true ] && git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
-            echo "::error::v$version is already released. Raise DIRECT_VERSION in machine/cli.dgn."
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but machine/cli.dgn says $version."
             exit 1
           fi
-          if [ ! -f dragon ]; then
-            echo "::error::The repository needs the Linux compiler in a file named dragon. It builds the new one."
-            exit 1
-          fi
-          chmod +x dragon
       - name: Libraries the tests use
-        if: inputs.tests
+        if: github.event_name == 'push' || inputs.tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxml2 libcurl4 libsqlite3-0 libcairo2 libfreetype6 libwebp7 libsndfile1 libgdk-pixbuf-2.0-0
+          sudo apt-get install -y libxml2 libcurl4t64 libsqlite3-0 libcairo2 libfreetype6 libwebp7 libsndfile1 libgdk-pixbuf-2.0-0
           python3 -m pip install --break-system-packages pillow websockets
-      - name: Build, compare and test
-        if: inputs.tests
+      - name: Build and test
+        if: github.event_name == 'push' || inputs.tests
         run: python3 tools/release.py --build-only
-      - name: Build and compare
-        if: ${{ !inputs.tests }}
+      - name: Build
+        if: github.event_name == 'workflow_dispatch' && !inputs.tests
         run: python3 tools/release.py --build-only --no-tests
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: compilers
           path: release/bin
           if-no-files-found: error
+          retention-days: 3
 
-  # Only a Mac can link a macOS program.
+  # Dragon writes the macOS compilers as libraries. Only a Mac can link them.
   macos:
     name: Link for macOS
     needs: build
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: compilers
           path: bin
-      - name: Link
+      - name: Link and sign
         run: |
           mkdir linked
           link() {
@@ -86,11 +89,12 @@ jobs:
           }
           link arm64 arm64
           link x86_64 x64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: compilers-macos
           path: linked
           if-no-files-found: error
+          retention-days: 3
 
   pack:
     name: Archives
@@ -98,21 +102,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
           pattern: compilers*
           path: release/bin
           merge-multiple: true
-      - run: python3 tools/release.py --skip-build --all
-      - uses: actions/upload-artifact@v4
+      - name: Pack
+        run: python3 tools/release.py --skip-build --all | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
         with:
-          name: archives
+          name: dragon-${{ needs.build.outputs.version }}
           path: |
             release/*.zip
+            release/*.tar.gz
             release/install.sh
             release/SHA256SUMS.txt
           if-no-files-found: error
+          compression-level: 0
 
   check:
     name: Check ${{ matrix.system }}
@@ -130,35 +137,39 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
-          name: archives
+          name: dragon-${{ needs.build.outputs.version }}
           path: archives
       - name: Unpack, install and use it
         shell: bash
         env:
-          ARCHIVE: archives/Dragon_v${{ needs.build.outputs.version }}_${{ matrix.system }}.zip
+          NAME: Dragon_v${{ needs.build.outputs.version }}_${{ matrix.system }}
           PYTHONUTF8: 1
-        run: ${{ matrix.python }} tools/ci/check_release.py "$ARCHIVE"
+        run: |
+          for archive in "archives/$NAME".*; do
+            ${{ matrix.python }} tools/ci/check_release.py "$archive"
+          done
 
-  publish:
-    name: Draft release
+  release:
+    name: Release
     needs: [build, check]
-    if: inputs.publish
+    if: github.event_name == 'push' || inputs.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
-          name: archives
+          name: dragon-${{ needs.build.outputs.version }}
           path: archives
-      - name: Create it
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
+          DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          gh release create "v$VERSION" archives/* --draft --target "$GITHUB_SHA" --title "Dragon v$VERSION" --generate-notes
+          gh release create "v$VERSION" archives/* --draft="$DRAFT" --target "$GITHUB_SHA" --title "Dragon v$VERSION" --generate-notes

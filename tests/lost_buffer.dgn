@@ -1,0 +1,13 @@
+import "mem"
+var junk=0
+func churn(p: int,want: int) -> bool {for (var i=0;i<3000;i++) {var x=mem.alloc(40) mem.write_int(x,0,-5) junk=x} return mem.read_mem_int(p,0)==want}
+func one(k) {return churn(mem.addr(fresh(k)),k)}
+func fresh(k) {var w=mem.alloc(40) mem.write_int(w,0,k) return w}
+func local(k) {var w=mem.alloc(40) mem.write_int(w,0,k) return churn(mem.addr(w),k)}
+var a=0 var b=0 for (var k=1;k<3000;k++) {if not one(k) {a++} if not local(k) {b++}}
+showln("temporary: "+str(a)+" lost, local: "+str(b)+" lost of 2999")
+// The same for large buffers, and for a place inside one.
+func large(k) {var w=mem.alloc(300000) mem.write_int(w,200000,k) return churnBig(mem.addr(w)+200000,k)}
+func churnBig(p: int,want: int) -> bool {for (var i=0;i<12;i++) {var x=mem.alloc(300000) mem.write_int(x,200000,-5) junk=x} return mem.read_mem_int(p,0)==want}
+var c=0 for (var k2=1;k2<600;k2++) {if not large(k2) {c++}}
+showln("large: "+str(c)+" lost of 599")

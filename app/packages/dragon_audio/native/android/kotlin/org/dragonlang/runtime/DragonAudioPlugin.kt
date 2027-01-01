@@ -91,7 +91,7 @@ class DragonAudioPlugin(private val ctx: PluginContext) : DragonPlugin {
         }
     }
 
-    // ---- video surface --------------------------------------------------------
+    // Video surface
     override fun createView(kind: String, id: String, params: JSONObject, context: Context): View? {
         if (kind != "video") return null
         val existing = videoView
@@ -115,7 +115,7 @@ class DragonAudioPlugin(private val ctx: PluginContext) : DragonPlugin {
         // the view is kept and re-attached by createView, so playback continues across rebuilds
     }
 
-    // ---- subtitles (VLC draws them) --------------------------------------------------------------
+    // Subtitles (VLC draws them)
     /** VLC reads subtitles from a plain file, so copy content:// documents into the cache */
     private fun cacheCopy(path: String): File {
         if (!path.startsWith("content://")) return File(path)
@@ -147,7 +147,7 @@ class DragonAudioPlugin(private val ctx: PluginContext) : DragonPlugin {
         }
     }
 
-    // ---- importing -------------------------------------------------------------------
+    // importing
     private fun hash(s: String): String {
         var h = 5381L
         for (ch in s) h = (h * 33 + ch.code) % 2147483647L
@@ -258,7 +258,7 @@ class DragonAudioPlugin(private val ctx: PluginContext) : DragonPlugin {
         }
     }
 
-    // ---- window ---------------------------------------------------------------------
+    // window
     private fun toggleFullscreen() {
         main.post {
             val act = ctx.activity

@@ -180,7 +180,7 @@ func afastLeaf(lab) {
         aim(10,6) afastCmp(0,10) acond(0,boolean)
         // A packed list has to be spread out first, which the helper does.
         amemoff(True,9,0,0) aim(10,11) afastCmp(9,10) acond(0,miss)
-        aim(10,12) afastCmp(9,10) acond(0,miss)
+        aim(10,255) afastCmp(9,10) acond(8,miss)
         amov(0,9) mi("leaf")
         xmark(boolean) aim(0,1) mi("leaf")
     } elif lab=="r:un" {
@@ -193,15 +193,6 @@ func afastLeaf(lab) {
         afastCmp(2,1) acond(10,miss)
         aim(10,3) afastShift(9,2,10,False) afastAdd(9,0,9)
         amemoff(True,0,9,0) mi("leaf")
-    } elif lab=="r:maphash" {
-        adisplace(10,0,8) aim(9,5381) aim(11,33)
-        var again=xlabel() var stop=xlabel()
-        xmark(again)
-        x32(0x3940014c)
-        afastZero(12) acond(0,stop)
-        x32(0x9b0b3129)
-        adisplace(10,10,1) abranch(0x14000000,again)
-        xmark(stop) amov(0,9) mi("leaf")
     } elif lab=="r:index" or lab=="r:assign" or lab=="r:length" {
         afastZero(0) acond(0,miss)
         aim(10,7) afastAnd(9,0,10) afastZero(9) acond(1,miss)
@@ -281,11 +272,12 @@ func afastLeaf(lab) {
         amemoff(True,30,31,40) adisplace(31,31,48) mi("leaf")
     } elif lab=="r:methodAt" {
         // See x64.dgn.
-        var known=xlabel()
+        var have=xlabel()
         amemoff(True,9,0,0) afastZero(9) acond(0,miss)
         aim(10,7) afastAnd(10,9,10) afastZero(10) acond(1,miss)
-        amemoff(True,10,9,0) x32(0xf100255f) acond(0,known) x32(0xf100315f) acond(1,miss) xmark(known)
-        amemoff(True,10,9,40) amemoff(True,12,3,0) afastCmp(10,12) acond(1,miss)
+        amemoff(True,10,9,0) amemoff(True,12,3,0) afastCmp(10,12) acond(0,have)
+        x32(0xf100255f) acond(1,miss)
+        amemoff(True,10,9,40) afastCmp(10,12) acond(1,miss) xmark(have)
         amemoff(True,12,3,8) aptr(11,"g"+str(mglobal("raw_v_W_epoch"))) amemoff(True,10,11,0)
         afastCmp(10,12) acond(1,miss)
         amemoff(True,2,3,16) amemoff(True,16,3,24) x32(0xd61f0200)

@@ -1,4 +1,4 @@
-"""Regression: constant-key maps, growth/removal, member dispatch, and opt-in frame JSON."""
+"""Constant-key maps, growth/removal, member dispatch, and opt-in frame JSON."""
 import json, os, subprocess, tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]

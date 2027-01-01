@@ -1,0 +1,188 @@
+// Variables of the same name in different blocks.
+//
+//   if a { var b: list[int] = [1] }   if c { var b: list[float] = [1.5] }
+//
+// are two variables. Later parts of the compiler keep one place for each name
+// of a function, which does as long as all of them hold the same kind of thing.
+// Where they do not, this gives them names of their own. A declaration inside
+// a block where the name is already in sight means the same variable; then the
+// types have to agree.
+// A variable is [name, storage, written type, the function it is in, uses].
+var SC_SCOPES = []     // [function, names] from the outside in
+var SC_ALL = []        // all variables
+var SC_USED = {}       // every name there is
+var SC_FUNC = 0        // number of the current function
+var SC_COUNT = 0
+
+func sc_enter(owner) { SC_SCOPES.push([owner, {}]) }
+func sc_leave() { SC_SCOPES.pop() }
+func sc_find(name) {
+    var i = len(SC_SCOPES) - 1
+    while i >= 0 {
+        var found = SC_SCOPES[i][1]["v:" + name]
+        if found != null { return found }
+        i = i - 1
+    }
+    return null
+}
+// How a declared value is stored. Texts, maps, list[int] and anything without a
+// type are all ordinary values.
+func sc_storage(v) {
+    if v != null and v[0] == "Call" and v[2][0] == "Var" {
+        var by = v[2][2]
+        if by == "__float" { return "float" }
+        if by == "__int" { return "int" }
+        if by == "__floats" { return "list of floats " + str(v[3][2][2]) }
+        if by == "__typed" { return v[3][2][2] }
+    }
+    return ""
+}
+// The same for a type as it is written, "" for an ordinary value.
+func sc_written(type) {
+    if type == null { return "" }
+    if type == "float" or type == "int" { return type }
+    var depth = p_depth(type)
+    if depth > 0 { return "list of floats " + str(depth) }
+    if p_names_class(type) { return type }
+    return ""
+}
+func sc_new(name, storage, type, fixed) {
+    var made = [name, storage, type, SC_FUNC, [], fixed]
+    SC_SCOPES[len(SC_SCOPES) - 1][1]["v:" + name] = made
+    SC_USED[name] = 1
+    SC_ALL.push(made)
+    return made
+}
+func sc_declare(name, storage, type, line) {
+    var known = sc_find(name)
+    if known == null or known[3] != SC_FUNC { return sc_new(name, storage, type, False) }
+    // Two numbers are left to the check that has always been there.
+    var plain = { "number": 1, "any": 1 }
+    if known[2] != null and type != null and known[1] != storage and plain[known[2]] == null and plain[type] == null {
+        if known[2].starts_with("list[") or type.starts_with("list[") {
+            raise name + " is declared with two types, " + known[2] + " and " + type + " at line " + str(line)
+        }
+    }
+    if known[1] == "" and storage != "" { known[1] = storage }
+    if known[2] == null { known[2] = type }
+    return known
+}
+func sc_params(params) {
+    for p in params {
+        var name = p[0]
+        if name.starts_with("...") { name = name.substring(3, len(name)) }
+        sc_new(name, sc_written(p[1]), p[1], True)
+    }
+}
+func sc_function(params, body) {
+    var outer = SC_FUNC
+    SC_COUNT = SC_COUNT + 1 SC_FUNC = SC_COUNT
+    sc_enter(SC_FUNC)
+    for p in params { if len(p) > 2 { sc_walk(p[2]) } }
+    sc_params(params)
+    sc_walk(body)
+    sc_leave()
+    SC_FUNC = outer
+}
+func sc_walk(node) {
+    if typeof(node) != "list" or len(node) == 0 { return null }
+    var tag = node[0]
+    if typeof(tag) != "string" {
+        for child in node { sc_walk(child) }
+        return null
+    }
+    if tag == "String" or tag == "Int" or tag == "Number" { return null }
+    if tag == "Var" {
+        SC_USED[node[2]] = 1
+        var known = sc_find(node[2])
+        if known != null { known[4].push([node, 2]) }
+    }
+    elif tag == "Assign" {
+        sc_walk(node[3])
+        var to = node[2]
+        if to[0] != "Var" { sc_walk(to) return null }
+        if len(node) > 4 and node[4] == "field" { return null }
+        var declares = len(node) > 4
+        var type = null
+        if len(node) > 5 { type = node.pop() }
+        var variable = null
+        if declares { variable = sc_declare(to[2], sc_storage(node[3]), type, node[1]) }
+        else {
+            variable = sc_find(to[2])
+            if variable == null { variable = sc_new(to[2], "", null, False) }
+        }
+        variable[4].push([to, 2])
+    }
+    elif tag == "Block" {
+        sc_enter(SC_FUNC)
+        // Functions may come before the variables of the main program they use.
+        if len(SC_SCOPES) == 1 {
+            for s in node[2] {
+                if s[0] == "Expr" and s[2][0] == "Assign" and s[2][2][0] == "Var" and sc_find(s[2][2][2]) == null {
+                    var first = len(s[2]) > 5 ? s[2][5] : null
+                    sc_new(s[2][2][2], sc_storage(s[2][3]), first, False)
+                }
+            }
+        }
+        for s2 in node[2] { sc_walk(s2) }
+        sc_leave()
+    }
+    elif tag == "FuncDef" { sc_new(node[2], "", null, True) sc_function(node[3], node[5]) }
+    elif tag == "FuncExpr" { sc_function(node[2], node[4]) }
+    elif tag == "ClassDef" { sc_new(node[2], "", null, True) sc_function([], node[4]) }
+    elif tag == "ConstDecl" { sc_walk(node[3]) sc_new(node[2], "", null, True) }
+    elif tag == "Import" { if node[3] != null { sc_new(node[3], "", null, True) } }
+    elif tag == "For" {
+        sc_walk(node[4])
+        sc_enter(SC_FUNC)
+        sc_new(node[2], "", null, False)[4].push([node, 2])
+        if node[3] != null { sc_new(node[3], "", null, False)[4].push([node, 3]) }
+        sc_walk(node[5])
+        sc_leave()
+    }
+    elif tag == "CFor" {
+        sc_enter(SC_FUNC)
+        sc_walk(node[2]) sc_walk(node[3]) sc_walk(node[4]) sc_walk(node[5])
+        sc_leave()
+    }
+    elif tag == "Try" {
+        sc_walk(node[2])
+        sc_enter(SC_FUNC)
+        if node[3] != null { sc_new(node[3], "", null, False)[4].push([node, 3]) }
+        sc_walk(node[4])
+        sc_leave()
+        sc_walk(node[5])
+    }
+    elif tag == "Obj" { for pair in node[2] { if typeof(pair[0]) == "list" { sc_walk(pair[0]) } sc_walk(pair[1]) } }
+    else {
+        var i = 1
+        while i < len(node) { if typeof(node[i]) == "list" { sc_walk(node[i]) } i = i + 1 }
+    }
+}
+func scope_names(ast) {
+    SC_SCOPES = [] SC_ALL = [] SC_USED = {} SC_FUNC = 0 SC_COUNT = 0
+    sc_walk(ast)
+    // The first kind of storage a name has in a function keeps the name.
+    var first = {} var others = {}
+    for v in SC_ALL {
+        var key = str(v[3]) + ":" + v[0]
+        if first[key] == null { first[key] = v[1] }
+        // A parameter keeps its name whatever comes before or after.
+        if v[5] { first[key] = v[1] }
+    }
+    for v2 in SC_ALL {
+        var key2 = str(v2[3]) + ":" + v2[0]
+        if v2[5] or v2[1] == first[key2] { continue }
+        var name = others[key2 + ":" + v2[1]]
+        if name == null {
+            var n = 2
+            while SC_USED[v2[0] + "__" + str(n)] != null { n = n + 1 }
+            name = v2[0] + "__" + str(n)
+            SC_USED[name] = 1
+            others[key2 + ":" + v2[1]] = name
+        }
+        for use in v2[4] { use[0][use[1]] = name }
+    }
+    SC_ALL = [] SC_SCOPES = []
+    return ast
+}

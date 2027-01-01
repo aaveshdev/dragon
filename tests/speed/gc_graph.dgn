@@ -1,0 +1,10 @@
+// Force a collection with a large live array of distinct pointer objects.
+func graph(n: int) {
+    var all = fill_list(n, null)
+    for (var i: int = 0; i < n; i++) {
+        all[i] = [i]
+    }
+    gc()
+    showln(len(all), all[0][0], all[n-1][0])
+}
+graph(600000)

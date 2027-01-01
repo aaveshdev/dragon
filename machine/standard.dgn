@@ -294,7 +294,7 @@ func bufCapacity(v) {
     return -1
 }
 func bufferOp(a,n,width,write) {
-    W_hashText=0
+    W_hashText=0 W_rowKey=0
     var v=param(a,n,0) var off=un(param(a,n,1)) var value=param(a,n,2)
     if n<2+write or off<0 {return 0}
     var bits=0 var i=0

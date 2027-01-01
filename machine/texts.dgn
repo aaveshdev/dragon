@@ -1,0 +1,97 @@
+// Texts that are built up piece by piece
+//
+//   var out = ""   for x in rows {out = out + x + ", "}
+//
+// would copy all of out for every piece. A variable of one function that begins
+// as a text and is grown like this gets a text with room behind it, and pieces
+// are written there. Nobody else may hold that text, so wherever the variable is
+// used for anything but growing, comparing, counting or reading a letter, the
+// room is given up first (text_keep). The next piece then makes a new copy.
+var TX_NAMES={}      // variables of the function being looked at
+func txprogram(ast) {
+    if METAL or M_PAR or M_HELP["b_text_grow"]==null or os.getenv("DRAGON_TEXTS")=="0" {return null}
+    // A name used by any function is not one of the main program alone.
+    var used={} for st in ast[2] {txmentions(st,False,used)}
+    txfunction(ast[2],[],used)
+}
+// Names that functions inside a node speak of.
+func txmentions(node,within,out) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var tag=node[0] if typeof(tag)!="string" {tag=""}
+    if tag=="String" {return null}
+    var inside=within or tag=="FuncDef" or tag=="FuncExpr" or tag=="ClassDef"
+    for child in node {
+        if typeof(child)=="string" {if inside {out[child]=1}} else {txmentions(child,inside,out)}
+    }
+}
+func txfunction(body,params,used) {
+    var names={} var grown={} var bad={}
+    for k in used.keys() {bad[k]=1}
+    for p in params {if typeof(p)=="list" {bad[str(p[0])]=1}}
+    for st in body {txfind(st,names,grown,bad)}
+    var mine={} var some=False
+    for n in grown.keys() {if names[n]!=null and bad[n]==null {mine[n]=1 some=True}}
+    var outer=TX_NAMES TX_NAMES=mine
+    var i=0
+    while i<len(body) {body[i]=txwalk(body[i]) i=i+1}
+    TX_NAMES=outer
+}
+// What is grown, what begins as a text, and names that mean more than that.
+func txfind(node,names,grown,bad) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var tag=node[0]
+    if typeof(tag)!="string" {for child in node {txfind(child,names,grown,bad)} return null}
+    if tag=="String" or tag=="Int" or tag=="Number" or tag=="Var" {return null}
+    if tag=="FuncDef" or tag=="FuncExpr" or tag=="ClassDef" {txmentions(node,True,bad) return null}
+    if tag=="Assign" and node[2][0]=="Var" {
+        var name=node[2][2] var value=node[3]
+        if len(node)>4 and node[4]==True and value!=null and value[0]=="String" {names[name]=1}
+        if txgrows(name,value) {grown[name]=1}
+        txfind(value,names,grown,bad) return null
+    }
+    var i=1
+    while i<len(node) {
+        var c=node[i]
+        // The name of a loop variable or a field, or something unknown.
+        if typeof(c)=="string" {if tag!="GetAttr" {bad[c]=1}} else {txfind(c,names,grown,bad)}
+        i=i+1
+    }
+}
+// name + a + b...
+func txgrows(name,value) {
+    if value==null or value[0]!="Binary" or value[2]!="+" {return False}
+    while value[0]=="Binary" and value[2]=="+" {value=value[3]}
+    return value[0]=="Var" and value[2]==name
+}
+func txwalk(node) {
+    if typeof(node)!="list" or len(node)==0 {return node}
+    var tag=node[0]
+    if typeof(tag)=="string" {
+        if tag=="String" or tag=="Int" or tag=="Number" {return node}
+        if tag=="FuncDef" {txfunction([node[5]],node[3],{}) return node}
+        if tag=="FuncExpr" {var held=[node[4]] txfunction(held,node[2],{}) node[4]=held[0] return node}
+        if tag=="Var" {
+            if TX_NAMES[node[2]]==null {return node}
+            return ["Call",node[1],["Var",node[1],"text_keep"],[node]]
+        }
+        if tag=="Expr" and node[2]!=null and node[2][0]=="Assign" and node[2][2][0]=="Var" and TX_NAMES[node[2][2][2]]!=null and txgrows(node[2][2][2],node[2][3]) {
+            var to=node[2][2] var value=node[2][3] var parts=[] var line=node[1]
+            while value[0]=="Binary" {parts.push(txwalk(value[4])) value=value[3]}
+            parts.push(value) parts.reverse()
+            node[2][3]=["Call",line,["Var",line,"text_grow"],parts]
+            return node
+        }
+        if tag=="Assign" and node[2][0]=="Var" {node[3]=txwalk(node[3]) return node}
+        // Uses that only look at the text.
+        if tag=="Call" and node[2][0]=="Var" and node[2][2]=="len" and len(node[3])==1 and node[3][0][0]=="Var" {return node}
+        if tag=="Binary" and ["==","!=","<",">","<=",">="].contains(node[2]) {
+            if node[3][0]!="Var" {node[3]=txwalk(node[3])}
+            if node[4][0]!="Var" {node[4]=txwalk(node[4])}
+            return node
+        }
+        if tag=="Index" and node[2][0]=="Var" {node[3]=txwalk(node[3]) return node}
+    }
+    var i=0
+    while i<len(node) {if typeof(node[i])=="list" {node[i]=txwalk(node[i])} i=i+1}
+    return node
+}

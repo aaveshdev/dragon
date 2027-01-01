@@ -178,7 +178,7 @@ with tempfile.TemporaryDirectory() as d:
             assert slot and ffi.ffi_prep_closure_loc(P(slot),cif,read,None,code)==0
             keep.append((slot,cif,args,read))
             return code.value
-        n={'strchr':2,'memset':3,'calloc':2,'fclose':1,'fopen':2,'fread':4,'free':1,'fseek':3,'ftell':1,'fwrite':4,'memcpy':3,'memmove':3,'printf':2,'putchar':1,'rewind':1,'strcmp':2,'strcspn':2,'strspn':2,'strlen':1,'strncmp':3,'strstr':2,'__errno_location':0,'strtoll':3}[name]
+        n={'strchr':2,'memset':3,'calloc':2,'realloc':2,'fclose':1,'fopen':2,'fread':4,'free':1,'fseek':3,'ftell':1,'fwrite':4,'memcpy':3,'memmove':3,'printf':2,'putchar':1,'rewind':1,'strcmp':2,'strcspn':2,'strspn':2,'strlen':1,'strncmp':3,'strstr':2,'__errno_location':0,'strtoll':3}[name]
         func=getattr(libc,name)
         func.restype=I
         return callback(lambda *v:func(*map(I,v)),n)

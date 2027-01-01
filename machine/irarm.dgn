@@ -2,7 +2,7 @@
 // single operation, x10 to x12 for the encoders of arm64.dgn. Values live in
 // x0 to x8 and x15, in x19 to x28 when a call comes in between, in d0 to d7 and
 // d18 to d31, or in the frame.
-var AR_COND={"<":11,"<=":13,">":12,">=":10,"==":0,"!=":1,"u>":8}
+var AR_COND={"<":11,"<=":13,">":12,">=":10,"==":0,"!=":1,"u>":8,"u<=":9,"u>=":2,"u<":3}
 var AR_REAL={"<":4,"<=":9,">":12,">=":10,"==":0,"!=":1}
 var AR_THREE={"add":0x8b000000,"sub":0xcb000000,"and":0x8a000000,"or":0xaa000000,"xor":0xca000000,"mul":0x9b007c00,"shl":0x9ac02000,"sar":0x9ac02800}
 var AR_FLOAT={"fadd":0x1e602800,"fsub":0x1e603800,"fmul":0x1e600800,"fdiv":0x1e601800}
@@ -202,14 +202,16 @@ func arleave() {
 // place.
 func arfind(v,k,miss) {
     var o=arget(v,9)
-    if len(k)<4 {
-        var fine=xlabel()
-        arcmpk(o,0) arjump(0,miss) arbits(o,3) arjump(1,miss)
-        arload(13,o,0) arcmpk(13,9) arjump(0,fine) arcmpk(13,6) arjump(1,miss) xmark(fine)
-    }
+    var fine=xlabel() var other=xlabel() var found=xlabel()
+    arcmpk(o,0) arjump(0,miss) arbits(o,3) arjump(1,miss)
+    // The class it had the last time, and where the field was.
+    arload(13,o,0) arglobal(14,k[3]) arcmp(13,14) arjump(1,other)
+    arglobal(14,k[4]) ar3(0x8b000000,14,14,o) abranch(0x14000000,found) xmark(other)
+    arcmpk(13,9) arjump(0,fine) arcmpk(13,6) arjump(1,miss) xmark(fine)
     arglobal(13,k[2]) arload(14,o,8) arcmp(13,14) arjump(2,miss)
     arload(14,o,24) x32(0x8b000000+(13<<16)+(4<<10)+14*32+14)
     mtag(k[0]) arload(13,14,0) arcmp(13,9) arjump(1,miss)
+    xmark(found)
 }
 func arspread(a) {
     var top=M_TOP var n=len(a) var i=0
@@ -239,6 +241,7 @@ func arrow(d,a,k) {
     arresult(d,False)
 }
 func arcallout(d,a,k) {
+    if len(k)>2 and not irknown(k[0],k[1]) {k=k[2]}
     var direct=k[1]==null
     if not direct {
         direct=irknown(k[0],k[1])
@@ -248,7 +251,7 @@ func arcallout(d,a,k) {
         var regs=irpassed(irkinds(a)) var moves=[] var i=0
         for v in a {moves.push([regs[i],irat(v),IR_CLS[v]==1]) i=i+1}
         irmoves(moves)
-        abranch(0x94000000,k[1]==null?k[0]:"i"+k[0]) arresult(d,True)
+        abranch(0x94000000,k[1]==null or k[0].starts_with("s:")?k[0]:"i"+k[0]) arresult(d,True)
         return null
     }
     arspread(a) aim(2,0) abranch(0x94000000,k[0]) arresult(d,False)
@@ -276,10 +279,13 @@ func arroutine(name) {
     if name=="mget" or name=="mset" {
         var fine=xlabel()
         arcmpk(9,0) arjump(0,miss) arbits(9,3) arjump(1,miss)
-        arload(11,9,0) arcmpk(11,9) arjump(0,fine) arcmpk(11,6) arjump(1,miss) xmark(fine)
+        var other=xlabel() var found=xlabel()
+        arload(11,9,0) arload(12,14,8) arcmp(11,12) arjump(1,other)
+        arload(12,14,16) ar3(0x8b000000,12,12,9) abranch(0x14000000,found) xmark(other)
+        arcmpk(11,9) arjump(0,fine) arcmpk(11,6) arjump(1,miss) xmark(fine)
         arload(11,14,0) arload(12,9,8) arcmp(11,12) arjump(2,miss)
         arload(12,9,24) x32(0x8b000000+(11<<16)+(4<<10)+12*32+12)
-        arload(11,12,0) arcmp(11,13) arjump(1,miss)
+        arload(11,12,0) arcmp(11,13) arjump(1,miss) xmark(found)
         if name=="mset" {arstore(10,12,8)}
         else {
             var plain=xlabel()
@@ -354,7 +360,7 @@ func arroutine(name) {
 func arwrite(o) {
     var op=o[0] var d=o[1] var a=o[2] var k=o[3]
     if IR_SHORT[op]!=null and IR_HEAT[int(IR_NOW/2)]<(IR_COMPACT?11:2) and irshort(op,d,a,k) {return null}
-    if op=="label" {xmark(k) return null}
+    if op=="label" {irmark(k) return null}
     if op=="jmp" {if not irfollows(k) {abranch(0x14000000,k)} return null}
     if d!=null and IR_WHERE[d]==null and IR_PURE[op]!=null {return null}
     if op=="mov" {
@@ -418,7 +424,39 @@ func arwrite(o) {
     }
     elif op=="tagtext" {mtag(k) irdone(d,9)}
     elif (op.starts_with("ld") or op.starts_with("st")) and op!="ldata" {armemory(op,d,a,k,to)}
-    elif op=="hold" {}
+    elif op=="hold" or op=="vtmp" {}
+    elif op=="tail" {irtail(a,k)}
+    elif op=="vec" {widewrite(d,a,k)}
+    elif op=="vecsum" {widesum(d,a,k)}
+    elif op=="box" {armovef(17,irat(a[0])) irfresh(d)}
+    elif op=="affine" {araffine(d,a,k)}
+    elif op=="sel" {
+        var l=arget(a[0],13) var n=len(a)
+        if k[2]!=null {var ones=0 while (1<<ones)<=k[2] {ones=ones+1} arbits(l,ones)}
+        elif k[1]!=null {arcmpk(l,k[1])} else {arcmp(l,arget(a[1],9))}
+        var one=arget(a[n-2],9) var two=arget(a[n-1],13) var into=irtarget0(d,9)
+        x32(0x9a800000+(two<<16)+(AR_COND[k[0]]<<12)+one*32+into) irdone(d,into)
+    }
+    elif op=="make" {
+        // The next block of the run for this size, as in carve.
+        var back0=xlabel() var none0=ircold("declared",[["v",a[0]]],d,back0)
+        var size=k[0]<16?16:k[0] var run=size*4+(k[1]?5184:0)
+        arglobal(9,mglobal("raw_v_W_free")) arload(10,9,run) arload(13,9,run+8)
+        adisplace(14,10,size) arcmp(14,13) arjump(8,none0)
+        arstore(14,9,run) arstore(arget(a[0],13),10,0)
+        irdone(d,10) xmark(back0)
+    }
+    elif op=="qboundi" {
+        // See irdivideBound.
+        var bits=0 while (1<<bits)<k {bits=bits+1}
+        var n=arget(a[0],13)
+        if (1<<bits)==k {x32(0xd340fc00+(bits<<16)+n*32+to)}
+        else {
+            aim(14,irbound(k,bits)) x32(0x9b007c00+(14<<16)+n*32+9)
+            x32(0xd340fc00+((31+bits)<<16)+9*32+to)
+        }
+        irdone(d,to)
+    }
     elif op=="numlit" {irnumlit(k) irdone(d,9)}
     elif op=="nonzero" {arcmpk(arget(a[0],13),0) arjump(0,ircold("zeroDivide",[["k",k]],null,""))}
     elif op=="fnonzero" {
@@ -451,6 +489,10 @@ func arwrite(o) {
     elif op=="fsqrt" {x32(0x1e61c000+argetf(a[0],16)*32+tof) irdonef(d,tof)}
     elif op=="br" {arcmp(arget(a[0],13),arget(a[1],14)) arjump(AR_COND[k[0]],k[1])}
     elif op=="bri" {arcmpk(arget(a[0],13),k[2]) arjump(AR_COND[k[0]],k[1])}
+    elif op=="tbr" {
+        var ones=0 while (1<<ones)<=k[2] {ones=ones+1}
+        arbits(arget(a[0],13),ones) arjump(AR_COND[k[0]],k[1])
+    }
     elif op=="fbr" {ardecide(argetf(a[0],16),argetf(a[1],17),k[0],k[1],k[2])}
     elif op=="mbr" {
         // The whole number is exact as a decimal unless it is very large.
@@ -504,18 +546,98 @@ func arword(d,v) {
     elif word<0 {arreal(True,real,29,word)}
     else {x32(0x9e670000+word*32+real)}
 }
+// The loops iraffine has recognised, in a number of steps that grows with the
+// logarithm of the count. See iraffinewrite.
+// The decimal in d17 as an ordinary value, by the helper. See irfresh.
+func arkeepnumber(d) {
+    var top=M_TOP var saved=[]
+    for v in IR_NEAR {
+        var at=IR_WHERE[v]
+        if at!=null and at>=0 and v!=d and IR_FROM[v]<=IR_NOW and IR_TO[v]>IR_NOW and (IR_CLS[v]==1 or at<=15) {saved.push([v,at,mslot(1)])}
+    }
+    for s in saved {if IR_CLS[s[0]]==1 {armovef(s[2],s[1])} else {armove(s[2],s[1])}}
+    x32(0x9e660000+17*32) arcall("number") arresult(d,False)
+    for s2 in saved {
+        if IR_WHERE[d]!=s2[1] or IR_CLS[s2[0]]==1 {if IR_CLS[s2[0]]==1 {armovef(s2[1],s2[2])} else {armove(s2[1],s2[2])}}
+    }
+    M_TOP=top
+}
+func araffine(d,a,k) {
+    var mode=k[0]
+    // x9: the sum, x10: the counter, x12: how often
+    armove(9,irat(a[0])) armove(10,irat(a[1])) armove(12,irat(a[2]))
+    if mode==0 {
+        aim(13,k[2]) x32(0x9b000000+(13<<16)+(9<<10)+12*32+9)
+    } elif mode==1 {
+        // n*i + n*(n-1)/2, with a 128-bit product for the triangular sum.
+        x32(0x9b000000+(10<<16)+(9<<10)+12*32+9) x32(0xd1000400+12*32+13)
+        ar3(0x9b007c00,14,12,13) ar3(0x9bc07c00,16,12,13)
+        x32(0x93c00400+(14<<16)+16*32+14) ar3(0x8b000000,9,9,14)
+    } else {
+        // x13: factor, x14: what is added, x11: limit or constant part, x16: step
+        aim(13,k[1]) aim(14,k[2])
+        if mode==2 {aim(11,k[3])} elif mode==4 {aim(11,0) aim(16,1)}
+        var again=xlabel() var square=xlabel()
+        xmark(again) arbits(12,1) arjump(0,square)
+        if mode==2 {arpart(9,9)}
+        elif mode==3 {armadd(9,9,13,14)}
+        else {armadd(9,9,13,11) armadd(9,10,14,9) ar3(0x8b000000,10,10,16)}
+        xmark(square)
+        if mode==2 {
+            arpart(14,14)
+            ar3(0x9b007c00,13,13,13) ar3(0x9ac00800,17,13,11) x32(0x9b008000+(11<<16)+(13<<10)+17*32+13)
+        } elif mode==3 {armadd(14,14,13,14)}
+        else {armadd(11,11,13,11) armadd(11,14,16,11) armadd(14,14,13,14) ar3(0x8b000000,16,16,16)}
+        if mode!=2 {ar3(0x9b007c00,13,13,13)}
+        x32(0xd341fc00+12*32+12) arcmpk(12,0) arjump(1,again)
+        if mode!=2 {aim(13,k[3]) ar3(0x8a000000,9,9,13)}
+    }
+    irdone(d,9)
+}
+func armadd(to,a,b,c) {x32(0x9b000000+(b<<16)+(c<<10)+a*32+to)}
+// (value*x13+x14) % x11, all of them positive
+func arpart(to,value) {
+    armadd(value,value,13,14) ar3(0x9ac00800,17,value,11)
+    x32(0x9b008000+(11<<16)+(value<<10)+17*32+to)
+}
+// Division by a positive constant without dividing, see irdividek.
+func ardividek(op,d,a,k,to) {
+    var n=arget(a,13) var bits=0
+    while (1<<bits)<k {bits=bits+1}
+    if (1<<bits)==k {
+        if op=="qfloori" {x32(0x9340fc00+(bits<<16)+n*32+to)}
+        elif op=="remi" {
+            if bits==0 {aim(to,0)}
+            else {
+                // Of -n as well, and that one negated when n is above zero.
+                x32(0xeb0003e0+(n<<16)+10)
+                var low=0x92400000+((bits-1)<<10)
+                x32(low+n*32+9) x32(low+10*32+10) x32(0xda804400+(10<<16)+9*32+to)
+            }
+        } elif bits==0 {amov(to,n)}
+        else {
+            x32(0x937ffc00+n*32+9) x32(0x8b400000+(9<<16)+((64-bits)<<10)+n*32+9)
+            x32(0x9340fc00+(bits<<16)+9*32+to)
+        }
+        irdone(d,to) return null
+    }
+    // x10: the quotient towards zero
+    aim(14,irmagic(k,bits)) ar3(0x9b407c00,10,n,14) ar3(0x8b000000,10,10,n)
+    x32(0x9340fc00+((bits-1)<<16)+10*32+10) x32(0x8b400000+(n<<16)+(63<<10)+10*32+10)
+    if op=="qtrunci" {irdone(d,10) return null}
+    aim(14,k) x32(0x9b008000+(14<<16)+(n<<10)+10*32+9)
+    if op=="qfloori" {x32(0x8b800000+(9<<16)+(63<<10)+10*32+9)}
+    irdone(d,9)
+}
 func ardivide(op,d,a,k,to) {
+    if op.ends_with("i") {ardividek(op,d,a[0],k,to) return null}
     var n=arget(a[0],13) var by=14
-    if op.ends_with("i") {aim(14,k)} else {by=arget(a[1],14)}
+    by=arget(a[1],14)
     var end=xlabel()
     if op=="qint" {
         // The quotient of two decimals, cut off, is this one below 2^53.
         x32(0x9340fc00+(53<<16)+n*32+9) x32(0x91000529) arcmpk(9,1)
         arjump(8,ircold("wholeCut",[["v",a[0]],["v",a[1]]],d,end))
-    }
-    if (op=="qfloori") and (k & (k-1))==0 {
-        var bits=0 while (1<<bits)<k {bits=bits+1}
-        x32(0x9340fc00+(bits<<16)+n*32+to) irdone(d,to) return null
     }
     ar3(0x9ac00c00,9,n,by)
     if op.starts_with("rem") {x32(0x9b008000+(by<<16)+(n<<10)+9*32+to) irdone(d,to) return null}
@@ -567,6 +689,13 @@ func arobject(op,d,a,k,to,tof) {
         xmark(fine) irdone(d,9)
     }
     elif op=="llen" or op=="ldata" {arload(to,arget(a[0],13),op=="llen"?8:24) irdone(d,to)}
+    elif op=="litem" {ar3(0xf8607800,to,arget(a[0],14),arget(a[1],13)) irdone(d,to)}
+    elif op=="lfast" {ar3(0xfc607800,tof,arget(a[0],14),arget(a[1],13)) irdonef(d,tof)}
+    elif op=="lstore" or op=="lstoref" {
+        var ix=arget(a[1],13) var base=arget(a[0],14)
+        if op=="lstoref" {ar3(0xfc207800,argetf(a[2],16),base,ix)}
+        else {ar3(0xf8207800,arget(a[2],9),base,ix)}
+    }
     elif op=="lget" or op=="lrow" {
         var back=xlabel() var at=arget(a[3],13)
         arcmp(at,arget(a[1],14))
@@ -594,26 +723,33 @@ func arobject(op,d,a,k,to,tof) {
     }
     elif op=="ofp" {
         var o=arget(a[0],13)
-        if k {arload(to,o,24) irdone(d,to)}
+        if k {adisplace(to,o,8) irdone(d,to)}
         else {
             var gone=xlabel()
-            amov(9,o) arcmpk(9,0) arjump(0,gone) arload(9,9,24) xmark(gone) irdone(d,9)
+            amov(9,o) arcmpk(9,0) arjump(0,gone) adisplace(9,9,8) xmark(gone) irdone(d,9)
         }
     }
     elif op=="there" {arcmpk(arget(a[0],13),0) arjump(0,ircold(k[0]=="F"?"asFloat":"asInt",[["k",0],["s",k[1]]],null,""))}
     elif op=="method" {arcmpk(arget(a[0],13),0) arjump(0,ircold("noMethod",[],null,""))}
     elif op=="old" {
         var rows=arget(a[0],13)
-        if IR_CLS[d]==1 {arreal(True,tof,rows,k*16+8) irdonef(d,tof)} else {arload(to,rows,k*16+8) irdone(d,to)}
+        if IR_CLS[d]==1 {arreal(True,tof,rows,k*8) irdonef(d,tof)} else {arload(to,rows,k*8) irdone(d,to)}
     }
     elif op=="oldz" {
         var empty=xlabel()
-        armove(9,irat(a[0])) arcmpk(9,0) arjump(0,empty) arload(9,9,k*16+8) xmark(empty) irdone(d,9)
+        armove(9,irat(a[0])) arcmpk(9,0) arjump(0,empty) arload(9,9,k*8) xmark(empty) irdone(d,9)
+    }
+    elif op=="bind" {
+        var back17=xlabel() var free17=xlabel() var from17=arget(a[0],13)
+        var bound17=ircold("memberKnown",[["v",a[1]],["s",k[0]],["k",k[1]]],d,back17)
+        arcmpk(from17,0) arjump(0,free17) arbits(from17,3) arjump(1,free17)
+        arload(14,from17,0) arcmpk(14,7) arjump(0,bound17)
+        xmark(free17) irdone(d,from17) xmark(back17)
     }
     elif op=="ost" {
         var skip=xlabel() var rows3=arget(a[0],13)
         if not k[1] {arcmpk(rows3,0) arjump(0,skip)}
-        if IR_CLS[a[1]]==1 {arreal(False,argetf(a[1],16),rows3,k[0]*16+8)} else {arstore(arget(a[1],9),rows3,k[0]*16+8)}
+        if IR_CLS[a[1]]==1 {arreal(False,argetf(a[1],16),rows3,k[0]*8)} else {arstore(arget(a[1],9),rows3,k[0]*8)}
         xmark(skip)
     }
     elif op=="chk" {arlook(d,a[0],k)}
@@ -658,6 +794,17 @@ func arobject(op,d,a,k,to,tof) {
         arbits(v5,1) arjump(0,irmixing(help2,k[0],a[0],["k",(k[3]-1)/2],null,[k[1],k[2],end2]))
         arcmpk(v5,k[3]) arjump(AR_COND[k[2]?k[0]:IR_NOT[k[0]]],k[1]) xmark(end2)
     }
+    elif op=="part" {
+        var held16=arget(a[0],13) var back16=xlabel()
+        arbits(held16,1) arjump(0,ircold(k[1],[["v",a[0]],["s",k[0]]],d,back16))
+        x32(0x9340fc00+(1<<16)+held16*32+to) irdone(d,to) xmark(back16)
+    }
+    elif op=="vibr" {
+        var end16=xlabel() var item16=arget(a[0],13)
+        arbits(item16,1) arjump(0,ircold("whole_"+irword(k[0]),[["v",a[0]],["v",a[1]]],null,[k[1],k[2],end16]))
+        x32(0x9340fc00+(1<<16)+item16*32+9) arcmp(9,arget(a[1],14))
+        arjump(AR_COND[k[2]?k[0]:IR_NOT[k[0]]],k[1]) xmark(end16)
+    }
     elif op=="vbr" {
         var end3=xlabel() var l3=arget(a[0],13) var r3=arget(a[1],14)
         var help3=ircold(M_OP[k[0]],[["v",a[0]],["v",a[1]]],null,[k[1],k[2],end3])
@@ -667,7 +814,7 @@ func arobject(op,d,a,k,to,tof) {
     }
     elif op=="vop" or op=="vopi" {arvalues(op,d,a,k,to)}
     elif op=="mget" {
-        var back12=xlabel() var miss=ircold("memberCached",[["v",a[0]],["s",k[0]],["k",k[1]],["p",k[2]]],d,back12)
+        var back12=xlabel() var miss=ircold("memberFound",[["v",a[0]],["s",k[0]],["k",k[1]],["p",k[2]]],d,back12)
         arfind(a[0],k,miss) arload(9,14,8)
         // A function may have to be bound to its object.
         var simple=xlabel()
@@ -677,7 +824,7 @@ func arobject(op,d,a,k,to,tof) {
     }
     elif op=="mset" {
         var back13=xlabel()
-        arfind(a[0],k,ircold("assignCached",[["v",a[0]],["s",k[0]],["v",a[1]],["k",k[1]],["p",k[2]]],null,back13))
+        arfind(a[0],k,ircold("assignFound",[["v",a[0]],["s",k[0]],["v",a[1]],["k",k[1]],["p",k[2]]],null,back13))
         arstore(arget(a[1],9),14,8) xmark(back13)
     }
     elif op=="mcall" {
@@ -696,17 +843,7 @@ func arobject(op,d,a,k,to,tof) {
         if op=="vfbr" {ardecide(17,argetf(a[1],16),k[0],k[1],k[2])}
         else {
             ar3(0x1e602800,17,17,argetf(a[1],16))
-            var top6=M_TOP var saved=[]
-            for v7 in IR_NEAR {
-                var at6=IR_WHERE[v7]
-                if at6!=null and at6>=0 and v7!=d and IR_FROM[v7]<=IR_NOW and IR_TO[v7]>IR_NOW and (IR_CLS[v7]==1 or at6<=15) {saved.push([v7,at6,mslot(1)])}
-            }
-            for s in saved {if IR_CLS[s[0]]==1 {armovef(s[2],s[1])} else {armove(s[2],s[1])}}
-            x32(0x9e660000+17*32) arcall("number") arresult(d,False)
-            for s2 in saved {
-                if IR_WHERE[d]!=s2[1] or IR_CLS[s2[0]]==1 {if IR_CLS[s2[0]]==1 {armovef(s2[1],s2[2])} else {armove(s2[1],s2[2])}}
-            }
-            M_TOP=top6
+            irfresh(d)
         }
         xmark(back15)
     }
@@ -749,8 +886,9 @@ func arlook(d,v,k) {
         var ask=ircold("toObject",[["v",v],["s",k[1]],["g",mglobal(g_mangle(name))]],d,back)
         var from=arget(v,13)
         arcmpk(from,0) arjump(0,fine) arbits(from,3) arjump(1,ask)
-        arload(14,from,0) arcmpk(14,len(cfields(name))>0?12:9) arjump(1,ask)
-        arload(14,from,40) arglobal(9,mglobal(g_mangle(name))) arcmp(14,9) arjump(1,ask)
+        var fixed=len(cfields(name))>0
+        if not fixed {arload(14,from,0) arcmpk(14,9) arjump(1,ask)}
+        arload(14,from,fixed?0:40) arglobal(9,mglobal(g_mangle(name))) arcmp(14,9) arjump(1,ask)
     } else {
         var depth=kind[0]=="L"?floor_int(float(kind.substring(1,len(kind)))):0
         var ask2=depth==0?ircold("toList",[["v",v],["s",k[1]]],d,back):ircold("toFloats",[["v",v],["s",k[1]],["k",depth],["k",lpacks()?1:0]],d,back)

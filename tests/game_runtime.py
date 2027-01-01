@@ -1,4 +1,4 @@
-"""Regression for compact JSON and emitted A64 leaf helper instructions."""
+"""Compact JSON and emitted A64 leaf helper instructions."""
 import json, os, struct, subprocess, tempfile
 from pathlib import Path
 from arm_check import execute, signed
@@ -54,8 +54,11 @@ with tempfile.TemporaryDirectory() as td:
         call('integer',(i,),tag(i));call('un',(tag(i),),i)
     call('param',(base+32,3,1),tag(8))
     call('param',(base+32,3,3),0)
+    # Eight letters at a time, the rest with zeros after them.
     h=5381
-    for c in chars:h=(h*33+c)%2**64
+    for at in range(0,len(chars)//8*8+8,8):
+        h=(h ^ int.from_bytes(chars[at:at+8],'little'))*0x9e3779b97f4a7c15 & (1<<64)-1
+        h^=signed(h)>>32 & (1<<64)-1
     call('maphash',(key,),signed(h))
     call('length',(base,),3)
     for i,v in [(0,7),(2,9),(-1,9)]:

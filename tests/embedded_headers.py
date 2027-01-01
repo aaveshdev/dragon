@@ -1,4 +1,4 @@
-"""Direct embedded regressions: no external compiler required.
+"""Embedded targets: no external compiler required.
 ELF object fixtures authored as words, no claim of hardware execution."""
 import pathlib, tempfile, struct, subprocess, os
 from arm32_ffi import decode_hex,emulate

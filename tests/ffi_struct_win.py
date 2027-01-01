@@ -1,5 +1,5 @@
 """By-value structs on the windows-x64 target, executed (not just emitted).
-The test program is compiled by Direct for windows-x64; the callee library is compiled by zig for
+The test program is compiled by Dragon for windows-x64; the callee library is compiled by zig for
 x86_64-windows, so it follows the real Microsoft x64 calling convention. tests/winx64.py runs the PE image
 in the Unicorn emulator with a small msvcrt/kernel32 model, and the foreign calls land in that DLL.
 Skipped without zig or unicorn. Not Windows itself: it checks the generated code against the ABI."""

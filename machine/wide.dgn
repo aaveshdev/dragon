@@ -1,0 +1,653 @@
+// Loops over lists of numbers, several numbers at a time.
+//
+//     for (var i=0; i<n; i++) {a[i]=b[i]+c[i]*k}
+//
+// Such a loop stays as it is. In front of it comes another one that does four
+// steps at once (two on ARM64) for as long as all lists have room, and leaves
+// the rest to it. Whatever the wide loop cannot do ends it early: an index out
+// of range, a value in a list of whole numbers that is something else, a sum
+// that no longer fits. The ordinary loop goes on from there and does or reports
+// what it always did, so nothing here has to know about errors.
+//
+// Sums of decimals are not touched: adding them in another order gives another
+// result.
+var WI=null          // the loop being looked at
+var WI_CODE=False    // is the question about the processor needed?
+var WI_COUNT=False   // and the first numbers?
+
+var WI_DONE={}       // loops that were done wide
+func irwide() {
+    WI_DONE={}
+    if IR_COMPACT or IR_WORDS or METAL or len(IR_LOOPS)==0 {return False}
+    var some=False
+    for label in IR_LOOPS {
+        var plan=null
+        try {plan=wiplan(label)} catch(reason) {
+            if not reason.starts_with("wide: ") {raise reason}
+            plan=null
+        }
+        if plan!=null {wiput(plan) some=True WI_DONE[label]=1}
+    }
+    return some
+}
+func wino(why) {raise "wide: "+why}
+func wiplan(label) {
+    var start=-1 var end=-1 var i=0
+    for o in IR_OPS {
+        if o[0]=="label" {if o[3]==label {start=i}}
+        elif irtarget(o)==label {
+            if end>=0 {return null}
+            end=i
+        }
+        i=i+1
+    }
+    if start<0 or end<=start or end-start>40 {return null}
+    var last=IR_OPS[end]
+    if last[0]!="br" and last[0]!="bri" or last[3][0]!="<" and last[3][0]!="<=" {return null}
+    var inside={} var set={} var used={} var outside={}
+    i=0
+    for o2 in IR_OPS {
+        if i>start and i<=end {
+            if o2[0]=="label" {inside[o2[3]]=1}
+            if o2[1]!=null {set[str(o2[1])]=(set[str(o2[1])] ?? 0)+1}
+            for a in o2[2] {used[str(a)]=i}
+        } else {for a2 in o2[2] {outside[str(a2)]=1}}
+        i=i+1
+    }
+    for o3 in IR_OPS {
+        var to=irtarget(o3)
+        if to!=null and inside[to]!=null {return null}
+    }
+    // A copy keeps the original in its place.
+    i=end
+    while i>start {
+        var c=IR_OPS[i]
+        if (c[0]=="mov" or c[0]=="unbox" or c[0]=="part") and c[1]!=null and used[str(c[1])]!=null {
+            var from=str(c[2][0]) if used[from]==null or used[from]<used[str(c[1])] {used[from]=used[str(c[1])]}
+        }
+        i=i-1
+    }
+    // i+1 may have a name of its own that becomes i at the end.
+    var index=last[2][0] var next=null
+    i=start+1
+    while i<end {
+        var m=IR_OPS[i]
+        if m[0]=="mov" and m[2][0]==index {next=index index=m[1]}
+        i=i+1
+    }
+    WI={"i":index,"start":start,"end":end,"set":set,"used":used,"steps":[],"pre":[],"vec":{},"place":{},"box":{},"sum":{},"sumOf":{},
+        "free":[],"temps":0,"more":0,"spread":{},"lens":[],"seen":[],"stores":0,"closed":False,"red":null,"moved":False,"spare":null,"size":null,"next":next,"const":{}}
+    WI["place"][str(index)]=[null,0]
+    i=start+1
+    while i<end {wistep(IR_OPS[i],i) i=i+1}
+    if not WI["moved"] or set[str(index)]!=1 or len(WI["lens"])==0 {return null}
+    if WI["stores"]==0 and WI["red"]==null {return null}
+    // What the loop made last must not be asked for afterwards.
+    for v in set.keys() {
+        if v==str(index) or WI["red"]!=null and v==str(WI["red"][0]) {continue}
+        if outside[v]!=null {return null}
+    }
+    if len(WI["sum"])>0 and WI["red"]==null {return null}
+    if last[0]=="br" {
+        var limit=last[2][1]
+        if set[str(limit)]!=null and (WI["size"]==null or WI["size"][0]!=limit) {return null}
+        WI["limit"]=limit
+    } else {WI["limit"]=null}
+    WI["to"]=last[3]
+    if WI["temps"]+WI["more"]>(ARM?14:9) {return null}
+    return WI
+}
+// Is the value the same all through the loop?
+func wistill(v) {
+    if WI["set"][str(v)]!=null {wino("changes")}
+    return v
+}
+func winew(d) {
+    var t=0
+    if len(WI["free"])>0 {t=WI["free"].pop()} else {t=WI["temps"] WI["temps"]=t+1}
+    WI["vec"][str(d)]=t
+    return t
+}
+// One that stays for the whole loop. These count from -1 down.
+func wikeep() {WI["more"]=WI["more"]+1 return 0-WI["more"]}
+func wiget(v) {
+    var key=str(v)
+    if WI["vec"][key]!=null {return WI["vec"][key]}
+    if WI["spread"][key]!=null {return WI["spread"][key]}
+    if WI["const"][key]!=null and IR_CLS[v]==2 {return wiconst(WI["const"][key])}
+    wistill(v)
+    var t=wikeep()
+    WI["spread"][key]=t WI["pre"].push(["spread",t,v])
+    return t
+}
+func wiconst(k) {
+    var key="k"+str(k)
+    if WI["spread"][key]==null {
+        var t=wikeep() WI["spread"][key]=t WI["pre"].push(["const",t,k])
+    }
+    return WI["spread"][key]
+}
+// Values whose last use this was make room.
+func widone(o,n) {
+    var gone={}
+    for v in o[2] {
+        var key=str(v) var t=WI["vec"][key]
+        if t!=null and WI["used"][key]<=n and gone[str(t)]==null {
+            var shared=False
+            for other in WI["vec"].keys() {if other!=key and WI["vec"][other]==t and (WI["used"][other] ?? 0)>n {shared=True}}
+            if not shared {WI["free"].push(t) gone[str(t)]=1}
+        }
+    }
+}
+func wiplace(at) {
+    var p=WI["place"][str(at)]
+    if p==null {wino("index")}
+    return p
+}
+// The list of an operation, with the place in it.
+func wilist(o,store) {
+    var a=o[2] var p=wiplace(a[3]) var real=o[0]=="lget" or o[0]=="lset"
+    wistill(a[0])
+    var row=[wistill(a[2]),p[0],p[1]]
+    var known=False
+    for one in WI["lens"] {if one[0]==a[1] and one[1]==p[0] and one[2]==p[1] {known=True}}
+    if not known {WI["lens"].push([wistill(a[1]),p[0],p[1]])}
+    if p[1]>28 or p[1]< -28 {wino("far")}
+    WI["seen"].push([a[2],p[0],p[1],store,real])
+    return row
+}
+// Anything that may end the loop early has to come before the first change.
+func wichecks() {if WI["closed"] {wino("late")}}
+func wistep(o,n) {
+    var op=o[0] var d=o[1] var a=o[2] var k=o[3] var steps=WI["steps"]
+    if op=="label" or op=="poll" {return null}
+    if op=="lsize" {
+        WI["size"]=[d,wistill(a[0])] return null
+    }
+    if op=="addi" and d==WI["i"] {
+        if a[0]!=d or k!=1 or WI["moved"] {wino("step")}
+        WI["moved"]=True return null
+    }
+    if WI["moved"] {wino("after the step")}
+    if op=="mov" and d==WI["i"] {
+        var step=WI["place"][str(a[0])]
+        if a[0]!=WI["next"] or step==null or step[0]!=null or step[1]!=1 {wino("step")}
+        WI["moved"]=True return null
+    }
+    if d!=null and WI["set"][str(d)]!=1 {wino("set twice")}
+    if op=="addi" and WI["place"][str(a[0])]!=null {
+        var p=WI["place"][str(a[0])] WI["place"][str(d)]=[p[0],p[1]+k] return null
+    }
+    if op=="imm" {WI["const"][str(d)]=k return null}
+    // The index itself, as a decimal or an ordinary value.
+    if (op=="i2f" or op=="tag") and WI["place"][str(a[0])]!=null {
+        var from0=wiplace(a[0])
+        if from0[0]!=null {wino("two bases")}
+        var row0=wikeep() WI["pre"].push([op=="tag"?"counts":"countf",row0])
+        steps.push([op=="tag"?"placet":"placef",winew(d),row0,from0[1]]) return null
+    }
+    if op=="tag" and WI["set"][str(a[0])]==null {
+        var whole=wikeep() WI["pre"].push(["tagged",whole,a[0]]) WI["spread"][str(d)]=whole
+        return null
+    }
+    if op=="tag" and WI["const"][str(a[0])]!=null and irsmall(WI["const"][str(a[0])]) {
+        WI["const"][str(d)]=WI["const"][str(a[0])]*2+1 return null
+    }
+    if op=="add" and WI["box"][str(a[0])]==null and WI["box"][str(a[1])]==null {
+        var from=a[0] var by=a[1]
+        if WI["place"][str(from)]==null {from=a[1] by=a[0]}
+        var q=wiplace(from)
+        if q[0]!=null {wino("two bases")}
+        WI["place"][str(d)]=[wistill(by),q[1]] return null
+    }
+    if op=="lget" or op=="lrow" {
+        var row=wilist(o,False)
+        steps.push(["load",winew(d),row]) return null
+    }
+    if op=="lset" or op=="vset" {
+        if WI["red"]!=null {wino("sum and store")}
+        var value=wiget(a[4]) var row2=wilist(o,True)
+        steps.push(["store",value,row2]) WI["stores"]=WI["stores"]+1 WI["closed"]=True
+        widone(o,n) return null
+    }
+    if op=="fadd" or op=="fsub" or op=="fmul" or op=="fdiv" {
+        var x=wiget(a[0]) var y=wiget(a[1]) widone(o,n)
+        steps.push([op,winew(d),x,y]) return null
+    }
+    if op=="fneg" or op=="fsqrt" or op=="fabs" {
+        var x1=wiget(a[0]) widone(o,n)
+        steps.push([op,winew(d),x1]) return null
+    }
+    if op=="fnonzero" {
+        wichecks() steps.push(["nonzero",wiget(a[0])]) widone(o,n) return null
+    }
+    if op=="mov" or (op=="unbox" or op=="part") and IR_CLS[d]==0 {
+        var key=str(a[0])
+        if op!="mov" and WI["sum"][key]!=null {
+            if WI["sum"][key]!=d {wino("sum")}
+            WI["red"]=[d,"I"] return null
+        }
+        if WI["vec"][key]==null or op=="mov" and WI["box"][key]!=null {wino("copy")}
+        WI["vec"][str(d)]=WI["vec"][key]
+        if op!="mov" {WI["box"][str(d)]=1}
+        return null
+    }
+    // s=s+x, where s is a plain number that is made an ordinary value first.
+    if op=="tag" and WI["set"][str(a[0])]==1 and WI["used"][str(a[0])]==n {WI["sumOf"][str(d)]=a[0] return null}
+    if op=="add" {
+        var other=a[0]==d?a[1]:a[0]
+        if a[0]!=d and a[1]!=d or WI["box"][str(other)]==null or wiuses(d)!=1 {wino("sum")}
+        wisum(d,"I",WI["vec"][str(other)]) widone(o,n) return null
+    }
+    if op=="vop" and k=="+" {
+        for side in [0,1] {
+            var s=a[side] var x2=a[1-side]
+            if WI["sumOf"][str(s)]!=null and WI["vec"][str(x2)]!=null {
+                if wiuses(d)!=1 or wiuses(s)!=1 or wiuses(WI["sumOf"][str(s)])!=1 {wino("sum")}
+                wisum(null,null,WI["vec"][str(x2)])
+                WI["sum"][str(d)]=WI["sumOf"][str(s)] widone(o,n) return null
+            }
+            if s==d and WI["vec"][str(x2)]!=null and wiuses(d)==1 {
+                wisum(d,"V",WI["vec"][str(x2)]) widone(o,n) return null
+            }
+        }
+    }
+    if op=="vop" and (k=="+" or k=="-") or op=="vopi" {
+        wichecks()
+        var x3=wiget(a[0]) var y3=op=="vopi"?wiconst(k[1]):wiget(a[1]) var name=op=="vopi"?k[0]:k
+        if WI["spare"]==null {WI["spare"]=wikeep()}
+        var one=wiconst(1)
+        widone(["","",op=="vopi"?[a[0]]:a],n)
+        steps.push([name=="+"?"iadd":"isub",winew(d),x3,y3,one,WI["spare"]]) return null
+    }
+    wino(op)
+}
+func wiuses(v) {
+    var n=0 var i=WI["start"]+1
+    while i<=WI["end"] {for a in IR_OPS[i][2] {if a==v {n=n+1}} i=i+1}
+    return n
+}
+// An ordinary whole number n is the word 2*n+1. With 2^32-1 added it is even and
+// below 2^33 when n is small, and nothing else that can be in a list is. So one
+// number that gathers all bits tells in the end whether the sum of these words
+// means anything.
+func wisum(s,kind,x) {
+    if WI["tally"]!=null or WI["stores"]>0 {wino("two sums")}
+    WI["tally"]=[wikeep(),wikeep(),wiconst(4294967295)]
+    var steps=WI["steps"] var row=null
+    if len(steps)>0 and steps[len(steps)-1][0]=="load" and steps[len(steps)-1][1]==x {row=steps.pop()[2]}
+    steps.push(["sum",x,row]) WI["closed"]=True
+    if s!=null {WI["red"]=[s,kind]}
+}
+
+// Put the operations in front of the loop.
+func wiput(plan) {
+    var pairs=[]
+    for one in plan["seen"] {
+        if not one[3] {continue}
+        for two in plan["seen"] {
+            if one[1]==two[1] and one[2]==two[2] or one[4]!=two[4] {continue}
+            if one[0]==two[0] {return null}
+            pairs.push([one[0],two[0]])
+        }
+    }
+    if len(pairs)>6 {return null}
+    var add=[] var limit=plan["limit"] var i=plan["i"] var end=plan["end"]
+    if limit==null {limit=irnew(0) add.push(["imm",limit,[],plan["to"][2]])}
+    elif plan["size"]!=null and plan["size"][0]==limit {
+        limit=irnew(0) add.push(["lsize",limit,[plan["size"][1]],0])
+    }
+    var temps=[] var n=0
+    while n<plan["temps"]+plan["more"] {temps.push(irnew(1)) add.push(["vtmp",temps[n],[],0]) n=n+1}
+    var stop=irnew(0) add.push(["vtmp",stop,[],0])
+    var args=[i,limit,stop]
+    for t in temps {args.push(t)}
+    for l in plan["lens"] {args.push(l[0]) if l[1]!=null {args.push(l[1])}}
+    for step in plan["steps"] {if step[0]=="load" or step[0]=="store" or step[0]=="sum" and step[2]!=null {args.push(step[2][0])}}
+    for p in plan["pre"] {if p[0]=="spread" or p[0]=="tagged" {args.push(p[2])}}
+    if plan["red"]!=null {args.push(plan["red"][0])}
+    var k={"i":i,"limit":limit,"stop":stop,"temps":temps,"plain":plan["temps"],"lens":plan["lens"],"pairs":pairs,"pre":plan["pre"],"steps":plan["steps"],
+        "red":plan["red"],"tally":plan["tally"],"upto":plan["to"][0]=="<=","live":False}
+    add.push(["vec",i,args,k])
+    if plan["red"]!=null {
+        var s=plan["red"][0]
+        add.push(["vecsum",s,[s,temps[wiat(k,plan["tally"][0])]],k])
+    }
+    // Usually nothing is left.
+    var after=end+1<len(IR_OPS) and IR_OPS[end+1][0]=="label"?IR_OPS[end+1][3]:null var fresh=after==null
+    if fresh {after=xlabel()}
+    add.push(["br",null,[i,limit],[plan["to"][0]=="<="?">":">=",after]])
+    var out=[] n=0
+    for o in IR_OPS {
+        if n==plan["start"] {for one2 in add {out.push(one2)}}
+        out.push(o)
+        if n==end and fresh {out.push(["label",null,[],after])}
+        n=n+1
+    }
+    IR_OPS=out
+}
+func wiat(k,t) {return t>=0?t:k["plain"]-1-t}
+func wireg(k,t) {return IR_WHERE[k["temps"][wiat(k,t)]]}
+
+// Writing it for x64, with AVX2. rdx counts.
+var WI_FOUR=1         // 0 for two numbers
+func wix(map,pp,w,op,reg,v,rm,four=null) {
+    if four==null {four=WI_FOUR}
+    X_B.push(196) X_B.push((reg>=8?0:128)+64+(rm>=8?0:32)+map)
+    X_B.push(w*128+((v ^ 15)<<3)+four*4+pp) X_B.push(op)
+    X_B.push(192+(reg & 7)*8+(rm & 7))
+}
+func wimem(op,reg,row,more=0,v=0) {
+    var base=irget(row[0],0) var index=2
+    if row[1]!=null {irmove(1,irat(row[1])) x("4801d1") index=1}
+    X_B.push(196) X_B.push((reg>=8?0:128)+64+(base>=8?0:32)+1) X_B.push(((v ^ 15)<<3)+WI_FOUR*4+1) X_B.push(op)
+    if row[2]+more==0 {
+        X_B.push(68+(reg & 7)*8) X_B.push(192+index*8+(base & 7)) X_B.push(0)
+    } else {
+        X_B.push(132+(reg & 7)*8) X_B.push(192+index*8+(base & 7)) x32((row[2]+more)*8)
+    }
+}
+// Shift every number by a constant: 6 up, 2 down.
+func wishift(n,to,from,bits) {wix(1,1,0,115,n,to,from) X_B.push(bits)}
+var WI_REAL={"fadd":88,"fmul":89,"fsub":92,"fdiv":94}
+func widewrite(d,a,k) {
+    for t in k["temps"] {if IR_WHERE[t]==null or IR_WHERE[t]<0 {return null}}
+    k["live"]=True
+    if ARM {widearm(d,a,k) return null}
+    var out=xlabel() var stop=xlabel() var top=xlabel() var go=xlabel() var red=k["red"] var tally=k["tally"]
+    var total=0 var high=0
+    if red!=null {total=wireg(k,tally[0]) high=wireg(k,tally[1]) ie(0,False,[15,87],total,total)}
+    ieg(139,0,mglobal("raw_v_W_wide")) x("83f801") xj(132,go)
+    WI_CODE=True xcall("i:wide") x("83f801") xj(133,out) xmark(go)
+    irmove(2,irat(k["i"])) x("4885d2")
+    for l in k["lens"] {if l[1]!=null {ie(0,True,[99],0,irat(l[1])) ie(0,True,[59],0,irat(l[1])) xj(133,out)}}
+    irmove(0,irat(k["limit"]))
+    for l2 in k["lens"] {
+        if l2[1]==null {x("4889d1")} else {irmove(1,irat(l2[1])) x("4801d1")}
+        x("4881c1") x32(l2[2]) xj(136,out)
+        irmove(1,irat(l2[0]))
+        if l2[1]!=null {ie(0,True,[43],1,irat(l2[1]))}
+        x("4881e9") x32(l2[2]+(k["upto"]?1:0))
+        x("4839c1480f4cc1")
+    }
+    x("4883e8") X_B.push(k["upto"]?3:4)
+    x("4839c2") xj(143,out)
+    irmove(irat(k["stop"]),0)
+    if red!=null {
+        x("48c1f81d") xj(133,out)
+        irmove(1,irat(red[0]))
+        if red[1]=="V" {x("f6c101") xj(132,out)}
+        x("48c1f93c48ffc14883f901") xj(135,out)
+    }
+    for p in k["pairs"] {irmove(1,irat(p[0])) ie(0,True,[59],1,irat(p[1])) xj(132,out)}
+    for p2 in k["pre"] {
+        var t2=wireg(k,p2[1])
+        if p2[0]=="const" {irload(0,p2[2]) wix(1,1,1,110,t2,0,0,0) wix(2,1,0,89,t2,0,t2)}
+        elif p2[0]=="tagged" {
+            irmove(0,irat(p2[2])) x("4801c0") xj(128,out) x("48ffc0")
+            wix(1,1,1,110,t2,0,0,0) wix(2,1,0,89,t2,0,t2)
+        }
+        elif p2[0]=="countf" or p2[0]=="counts" {
+            WI_COUNT=True
+            X_B.push(196) X_B.push((t2>=8?0:128)+97) X_B.push(125) X_B.push(16) X_B.push(5+(t2 & 7)*8) xrel("i:"+p2[0])
+        }
+        elif IR_CLS[p2[2]]==1 {wix(2,1,0,25,t2,0,irgetf(p2[2],0))}
+        else {wix(1,1,1,110,t2,0,irget(p2[2],0),0) wix(2,1,0,89,t2,0,t2)}
+    }
+    if red!=null {
+        wix(1,1,0,239,high,high,high)
+    }
+    // Two steps first when that puts what is written at a multiple of 32.
+    var row=null var even=xlabel()
+    for s0 in k["steps"] {if s0[0]=="store" or (s0[0]=="load" or s0[0]=="sum") and row==null {row=s0[2]}}
+    if row!=null {
+        irmove(0,irat(row[0])) if row[1]!=null {irmove(1,irat(row[1])) x("488d04c8")}
+        x("488d84d0") x32(row[2]*8) x("83e01f83f810") xj(133,even)
+        WI_FOUR=0
+        for s1 in k["steps"] {wixstep(s1,k,stop,0)}
+        WI_FOUR=1
+        x("4883c202") ie(0,True,[59],2,irat(k["stop"])) xj(143,stop)
+        xmark(even)
+    }
+    if len(k["steps"])<=6 {
+        var one=xlabel() var half=xlabel() var twice=xlabel()
+        x("488d4204") ie(0,True,[59],0,irat(k["stop"])) xj(143,one)
+        irpad() xmark(twice)
+        for s2 in k["steps"] {wixstep(s2,k,stop,0)}
+        for s3 in k["steps"] {wixstep(s3,k,half,4)}
+        x("4883c208488d4204") ie(0,True,[59],0,irat(k["stop"])) xj(142,twice)
+        xmark(one)
+        ie(0,True,[59],2,irat(k["stop"])) xj(143,stop)
+        for s4 in k["steps"] {wixstep(s4,k,stop,0)}
+        xmark(half) x("4883c204")
+    } else {
+        irpad() xmark(top)
+        for s5 in k["steps"] {wixstep(s5,k,stop,0)}
+        x("4883c204") ie(0,True,[59],2,irat(k["stop"])) xj(142,top)
+    }
+    xmark(stop)
+    if red!=null {
+        var bad=xlabel() var fine=xlabel()
+        wix(3,1,0,57,high,0,0) X_B.push(1)
+        wix(1,1,0,235,0,0,high,0) wix(1,1,0,109,1,0,0,0) wix(1,1,0,235,0,0,1,0)
+        wix(1,1,1,126,0,0,0,0) irload(1,-8589934591) x("4885c8") xj(133,bad)
+        wix(3,1,0,57,total,0,0) X_B.push(1)
+        wix(1,1,0,212,0,0,total,0) wix(1,1,0,109,1,0,0,0) wix(1,1,0,212,0,0,1,0)
+        wix(1,1,1,126,0,0,0,0)
+        x("4889d1") ie(0,True,[43],1,irat(k["i"])) x("48c1e1204829c8")
+        if red[1]=="I" {x("48d1f8")}
+        x("c5f877") ie(102,True,[15,110],total,0) xjmp(fine)
+        xmark(bad) x("c5f877") ie(0,False,[15,87],total,total) xjmp(out)
+        xmark(fine)
+    } else {x("c5f877")}
+    irmove(irat(k["i"]),2)
+    xmark(out)
+}
+func wixstep(s,k,stop,more) {
+    var op=s[0] var t=wireg(k,s[1])
+    var signs=WI_FOUR==1?"83f90f":"83f903"
+    if op=="load" {wimem(16,t,s[2],more)}
+    elif op=="store" {wimem(17,t,s[2],more)}
+    elif op=="placef" {
+        iem(0,True,[141],0,2,s[3]+more) ie(0,False,[15,87],0,0) ie(242,True,[15,42],0,0)
+        wix(2,1,0,25,0,0,0,1) wix(1,1,0,88,t,0,wireg(k,s[2]))
+    }
+    elif op=="placet" {
+        // 2*i+1
+        x("488d8412") x32((s[3]+more)*2+1)
+        wix(1,1,1,110,0,0,0,0) wix(2,1,0,89,0,0,0) wix(1,1,0,212,t,0,wireg(k,s[2]))
+    }
+    elif WI_REAL[op]!=null {wix(1,1,0,WI_REAL[op],t,wireg(k,s[2]),wireg(k,s[3]))}
+    elif op=="fsqrt" {wix(1,1,0,81,t,0,wireg(k,s[2]))}
+    elif op=="fneg" {wix(1,1,0,87,0,0,0) wix(1,1,0,92,t,0,wireg(k,s[2]))}
+    elif op=="fabs" {wishift(6,t,wireg(k,s[2]),1) wishift(2,t,t,1)}
+    elif op=="nonzero" {
+        wix(1,1,0,87,0,0,0) wix(1,1,0,194,0,0,t) X_B.push(0)
+        wix(1,1,0,80,1,0,0) x("85c9") xj(133,stop)
+    }
+    elif op=="iadd" or op=="isub" {
+        // The lowest bit marks a whole number. x+(y-1) has it again, and has
+        // gone too far when its sign is neither that of x nor that of y.
+        var p=wireg(k,s[2]) var q=wireg(k,s[3]) var spare=wireg(k,s[5])
+        wix(1,1,0,251,0,q,wireg(k,s[4]))
+        wix(1,1,0,op=="iadd"?212:251,1,p,0)
+        wix(1,1,0,239,0,0,op=="iadd"?1:p) wix(1,1,0,239,spare,p,1) wix(1,1,0,219,0,0,spare)
+        wix(1,1,0,219,spare,p,q) wishift(6,spare,spare,63)
+        wix(1,1,0,223,0,0,spare) wix(1,1,0,80,1,0,0) x(signs) xj(133,stop)
+        wix(1,1,0,40,t,0,1)
+    }
+    elif op=="sum" {
+        var y=k["tally"] var total=wireg(k,y[0]) var high=wireg(k,y[1])
+        if s[2]!=null {wimem(212,0,s[2],more,wireg(k,y[2]))} else {wix(1,1,0,212,0,t,wireg(k,y[2]))}
+        wix(1,1,0,212,total,total,0) wix(1,1,0,235,high,high,0)
+    }
+}
+func widesum(d,a,k) {
+    if not k["live"] {return null}
+    var t=IR_WHERE[a[1]]
+    if ARM {
+        x32(0x9e660000+t*32+9) ar3(0x8b000000,9,arget(a[0],13),9)
+        if IR_WHERE[d]!=null {armove(IR_WHERE[d],9)}
+        return null
+    }
+    ie(102,True,[15,126],t,0) ie(0,True,[3],0,irat(a[0])) irdone(d,0)
+}
+// Two loops one inside the other, and tables
+//
+// Some loops cannot be widened by themselves but as a pair, or do more than the
+// loop above knows. They are handed to a routine that is in the program once:
+//   for j {s=0  for k {s=s+a[..k..]*b[..k..+j]}  c[..+j]=s}      several j at once
+//   for c {t=a[c+x]+v  if t>b[c+y] {b[c+y]=t}}                   or t<b[c+y]
+// Ahead of the call every place is shown to be within its list. The routine
+// answers how many steps it did, and the loop goes on from there. It stops
+// early at anything but small whole numbers.
+// They are in nests.dgn.
+
+// Has the processor AVX2, and does the system keep its registers? 1 or 2.
+func widecode() {
+    if WI_COUNT {
+        WI_COUNT=False
+        xpad(8) xmark("i:countf")
+        for n in [0,0x3ff0000000000000,0x4000000000000000,0x4008000000000000] {x64(n)}
+        xmark("i:counts") for n2 in [0,2,4,6] {x64(n2)}
+    }
+    if not WI_CODE {return null}
+    WI_CODE=False
+    var no=xlabel() var done=xlabel()
+    msym("i:wide")
+    x("53b80100000031c90fa281e10000001881f900000018") xj(133,no)
+    x("31c90f01d083e00683f806") xj(133,no)
+    x("b80700000031c90fa2f6c320") xj(132,no)
+    x("b801000000") xjmp(done)
+    xmark(no) x("b802000000") xmark(done)
+    ieg(137,0,mglobal("raw_v_W_wide")) x("5bc3")
+}
+
+// And for ARM64. x16 counts, x17 is the place in a list.
+func wiarm(op,d,a,b) {x32(op+(b<<16)+a*32+d)}
+func wiarmmem(op,reg,row,more) {
+    var base=arget(row[0],9) var index=16
+    if row[1]!=null {ar3(0x8b000000,17,arget(row[1],13),16) index=17}
+    ar3(0x8b000c00,9,base,index)
+    x32(op+((((row[2]+more)*8) & 511)<<12)+9*32+reg)
+}
+// x+k
+func wiarmadd(to,from,k) {
+    if k==0 {armove(to,from) return null}
+    arconst(9,k) ar3(0x8b000000,to,from,9)
+}
+// Leave when one of the two signs is missing.
+func wiarmsigns(v,stop) {
+    x32(0x9e660000+v*32+13) x32(0x4e183c00+v*32+14) ar3(0x8a000000,13,13,14)
+    arcmpk(13,0) arjump(10,stop)
+}
+var WI_ARM={"fadd":0x4e60d400,"fsub":0x4ee0d400,"fmul":0x6e60dc00,"fdiv":0x6e60fc00}
+func widearm(d,a,k) {
+    var out=xlabel() var stop=xlabel() var top=xlabel() var red=k["red"] var tally=k["tally"] var total=0 var high=0
+    if red!=null {total=wireg(k,tally[0]) high=wireg(k,tally[1]) x32(0x2f00e400+total)}
+    armove(16,irat(k["i"]))
+    for l in k["lens"] {
+        if l[1]!=null {
+            var by=arget(l[1],13) x32(0x93407c00+by*32+9) arcmp(9,by) arjump(1,out)
+        }
+    }
+    armove(13,irat(k["limit"]))
+    for l2 in k["lens"] {
+        wiarmadd(14,16,l2[2])
+        if l2[1]!=null {ar3(0x8b000000,14,14,arget(l2[1],9))}
+        arcmpk(14,0) arjump(11,out)
+        wiarmadd(14,arget(l2[0],14),0-l2[2]-(k["upto"]?1:0))
+        if l2[1]!=null {ar3(0xcb000000,14,14,arget(l2[1],9))}
+        arcmp(14,13) x32(0x9a800000+(13<<16)+(11<<12)+14*32+13)
+    }
+    x32(0xd1000000+((k["upto"]?1:2)<<10)+13*32+13)
+    arcmp(16,13) arjump(12,out) armove(irat(k["stop"]),13)
+    if red!=null {
+        x32(0x9340fc00+(29<<16)+13*32+9) arcmpk(9,0) arjump(1,out)
+        var s=arget(red[0],13)
+        if red[1]=="V" {arbits(s,1) arjump(0,out)}
+        x32(0x9340fc00+(60<<16)+s*32+9) x32(0x91000400+9*32+9) arcmpk(9,1) arjump(8,out)
+    }
+    for p in k["pairs"] {arcmp(arget(p[0],13),arget(p[1],14)) arjump(0,out)}
+    for p2 in k["pre"] {
+        var t2=wireg(k,p2[1])
+        if p2[0]=="const" {arconst(9,p2[2]) x32(0x4e080c00+9*32+t2)}
+        elif p2[0]=="tagged" {
+            var plain=arget(p2[2],9) ar3(0xab000000,9,plain,plain) arjump(6,out)
+            x32(0x91000400+9*32+9) x32(0x4e080c00+9*32+t2)
+        }
+        elif p2[0]=="countf" or p2[0]=="counts" {
+            x32(0x6f00e400+t2) arconst(9,p2[0]=="counts"?2:0x3ff0000000000000) x32(0x4e181c00+9*32+t2)
+        }
+        elif IR_CLS[p2[2]]==1 {x32(0x4e080400+argetf(p2[2],16)*32+t2)}
+        else {x32(0x4e080c00+arget(p2[2],9)*32+t2)}
+    }
+    if red!=null {
+        x32(0x6f00e400+high) x32(0x6f00e400+total)
+    }
+    if len(k["steps"])<=6 {
+        var one=xlabel() var half=xlabel() var twice=xlabel()
+        x32(0x91000800+16*32+13) arcmp(13,arget(k["stop"],9)) arjump(12,one)
+        irpad() xmark(twice)
+        for s2 in k["steps"] {wiarmstep(s2,k,stop,0)}
+        for s3 in k["steps"] {wiarmstep(s3,k,half,2)}
+        x32(0x91001000+16*32+16) x32(0x91000800+16*32+13) arcmp(13,arget(k["stop"],9)) arjump(13,twice)
+        xmark(one)
+        arcmp(16,arget(k["stop"],9)) arjump(12,stop)
+        for s4 in k["steps"] {wiarmstep(s4,k,stop,0)}
+        xmark(half) x32(0x91000800+16*32+16)
+    } else {
+        irpad() xmark(top)
+        for s5 in k["steps"] {wiarmstep(s5,k,stop,0)}
+        x32(0x91000800+16*32+16) arcmp(16,arget(k["stop"],9)) arjump(13,top)
+    }
+    xmark(stop)
+    if red!=null {
+        var bad=xlabel() var fine=xlabel()
+        x32(0x9e660000+high*32+13) x32(0x4e183c00+high*32+14) ar3(0xaa000000,13,13,14)
+        arconst(14,-8589934591) ar3(0xea000000,31,13,14) arjump(1,bad)
+        x32(0x5ef1b800+total*32+16) x32(0x9e660000+16*32+13)
+        ar3(0xcb000000,14,16,arget(k["i"],9)) ar3(0xcb008000,13,13,14)
+        if red[1]=="I" {x32(0x9341fc00+13*32+13)}
+        x32(0x9e670000+13*32+total) abranch(0x14000000,fine)
+        xmark(bad) x32(0x2f00e400+total) abranch(0x14000000,out)
+        xmark(fine)
+    }
+    armove(irat(k["i"]),16)
+    xmark(out)
+}
+func wiarmstep(s,k,stop,more) {
+    var op=s[0] var t=wireg(k,s[1])
+    if op=="load" {wiarmmem(0x3cc00000,t,s[2],more)}
+    elif op=="store" {wiarmmem(0x3c800000,t,s[2],more)}
+    elif op=="placef" {
+        wiarmadd(13,16,s[3]+more) x32(0x9e620000+13*32+16) x32(0x4e080400+16*32+16)
+        wiarm(WI_ARM["fadd"],t,16,wireg(k,s[2]))
+    }
+    elif op=="placet" {
+        wiarmadd(13,16,s[3]+more) ar3(0x8b000000,13,13,13) x32(0x91000400+13*32+13)
+        x32(0x4e080c00+13*32+16) wiarm(0x4ee08400,t,16,wireg(k,s[2]))
+    }
+    elif WI_ARM[op]!=null {wiarm(WI_ARM[op],t,wireg(k,s[2]),wireg(k,s[3]))}
+    elif op=="fsqrt" {x32(0x6ee1f800+wireg(k,s[2])*32+t)}
+    elif op=="fabs" {x32(0x4ee0f800+wireg(k,s[2])*32+t)}
+    elif op=="fneg" {x32(0x6f00e400+16) wiarm(WI_ARM["fsub"],t,16,wireg(k,s[2]))}
+    elif op=="nonzero" {
+        x32(0x4ee0d800+t*32+16) x32(0x6e205800+16*32+16) wiarmsigns(16,stop)
+    }
+    elif op=="iadd" or op=="isub" {
+        var p=wireg(k,s[2]) var q=wireg(k,s[3]) var spare=wireg(k,s[5])
+        wiarm(0x6ee08400,16,q,wireg(k,s[4]))
+        wiarm(op=="iadd"?0x4ee08400:0x6ee08400,17,p,16)
+        wiarm(0x6e201c00,16,16,op=="iadd"?17:p) wiarm(0x6e201c00,spare,p,17) wiarm(0x4e201c00,16,16,spare)
+        wiarm(0x4e201c00,spare,p,q) x32(0x4f7f5400+spare*32+spare)
+        wiarm(0x4e601c00,16,spare,16) wiarmsigns(16,stop)
+        wiarm(0x4ea01c00,t,17,17)
+    }
+    elif op=="sum" {
+        var y=k["tally"] var total=wireg(k,y[0]) var high=wireg(k,y[1])
+        if s[2]!=null {wiarmmem(0x3cc00000,t,s[2],more)}
+        wiarm(0x4ee08400,16,t,wireg(k,y[2]))
+        wiarm(0x4ee08400,total,total,16) wiarm(0x4ea01c00,high,high,16)
+    }
+}

@@ -1,0 +1,775 @@
+// Types nobody has written down. When every call of a function passes a whole
+// number, its parameter is one, and when every object of a class gets the same
+// fields first thing in its init, they are the fields of the class. What is
+// found here is written into the tree as if it had been declared.
+//
+// Everything rests on the whole program being there. Whatever could happen
+// behind its back (a class or function used as a value, fields set through a
+// name made at run time, replaced methods) leaves the part it touches alone.
+//
+// Kinds: I whole number, F decimal, N one of the two, B, S text, L list, M map,
+// 0 null, C:name an object, c:name an object or null, V anything. Null (no kind)
+// means that nothing has arrived there yet.
+var IN_F={}          // functions: {st, kinds, result, bad}
+var IN_C={}          // classes: {st, parent, root, fields, fixed}
+var IN_M={}          // methods, "Class.name": like IN_F
+var IN_FIELD={}      // "Root.field": kind
+var IN_KEPT={}       // the fields that are looked after
+var IN_G={}          // globals
+var IN_LATE={}       // globals that are known at the top level only
+var IN_UNITS=[]      // [body, env, record of the function or null]
+var IN_READ={}       // who has read what
+var IN_NOW=0         // the function being looked at
+var IN_TODO=[]       // and those still to be looked at again
+var IN_WAITS={}
+var IN_OPEN=False    // fields may be set through names made at run time
+var IN_LOOSE={}      // methods that are also used as values
+var IN_ANY=False     // any method may be
+var IN_USER={}       // names the program gives a meaning at the top level
+var IN_MATH={}
+
+func injoin(a,b) {
+    if a==b or b==null {return a}
+    if a==null {return b}
+    if a=="V" or b=="V" {return "V"}
+    if (a=="I" or a=="F" or a=="N") and (b=="I" or b=="F" or b=="N") {return "N"}
+    var x=inclass(a) var y=inclass(b)
+    if x!=null and b=="0" {return "c:"+x}
+    if y!=null and a=="0" {return "c:"+y}
+    if x==null or y==null {return "V"}
+    var up=x
+    while up!=null and not inbelow(y,up) {up=IN_C[up]["parent"]}
+    if up==null {return "V"}
+    return (a[0]=="c" or b[0]=="c"?"c:":"C:")+up
+}
+func inclass(kind) {
+    if kind==null or len(kind)<3 or IN_C[kind.substring(2,len(kind))]==null {return null}
+    return kind.substring(2,len(kind))
+}
+func inbelow(name,above) {
+    while name!=null {
+        if name==above {return True}
+        name=IN_C[name]==null?null:IN_C[name]["parent"]
+    }
+    return False
+}
+func infind(name,method) {
+    while name!=null and IN_C[name]!=null {
+        if IN_M[name+"."+method]!=null {return name}
+        name=IN_C[name]["parent"]
+    }
+    return null
+}
+// cell names what is changed, for those who have read it.
+func intell(row,key,kind,cell) {
+    var was=row[key]
+    if was=="V" or was==kind {return null}
+    var now=injoin(was,kind)
+    if now==was {return null}
+    row[key]=now
+    for unit in (IN_READ[cell] ?? {}).keys() {intodo(int(unit))}
+}
+func inread(cell) {
+    var who=IN_READ[cell]
+    if who==null {who={} IN_READ[cell]=who}
+    who[str(IN_NOW)]=1
+}
+func intodo(unit) {if IN_WAITS[str(unit)]==null {IN_WAITS[str(unit)]=1 IN_TODO.push(unit)}}
+func innumber(k) {return k=="I" or k=="F" or k=="N"}
+
+// Looking at the program once
+// Every name that means something else in some place is left alone there and
+// everywhere.
+func inbinders(node,out,top) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var t=node[0]
+    if typeof(t)=="string" and len(node)>1 and typeof(node[1])=="int" {
+        if t=="FuncDef" or t=="FuncExpr" {
+            for p in node[t=="FuncDef"?3:2] {out[g_param_name(p[0])]=1}
+            if t=="FuncDef" and not top {out[node[2]]=1}
+        }
+        elif t=="Assign" and len(node)==5 {
+            var names={} g_collect_assign_targets(node[2],names)
+            if not top or node[2][0]!="Var" {for name in names.keys() {out[name.substring(3,len(name))]=1}}
+        }
+        elif t=="ConstDecl" and not top or t=="ClassDef" and not top {out[node[2]]=1}
+        elif t=="For" {out[node[2]]=1 if node[3]!=null {out[node[3]]=1}}
+        elif t=="Try" and node[3]!=null {out[node[3]]=1}
+        elif t=="Import" {out[node[3] ?? node[2]]=1}
+    }
+    var inner=top and (t=="Block" or t=="Multi")
+    for child in node {
+        if inner and typeof(child)=="list" {for st in child {inbinders(st,out,True)}}
+        else {inbinders(child,out,False)}
+    }
+}
+// Functions, classes and methods used as anything but the thing they are.
+func invalues(node) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var t=node[0]
+    if typeof(t)!="string" or len(node)<2 or typeof(node[1])!="int" {for child in node {invalues(child)} return null}
+    if t=="Var" {inlose(node[2]) return null}
+    if t=="Augment" {IN_OPEN=True}
+    if t=="Call" or t=="New" {
+        var args=node[3] var skip=0
+        if node[2][0]=="Var" {
+            if node[2][2]=="set_attr" {IN_OPEN=True}
+            if node[2][2]=="is_a" and len(args)==2 and args[1][0]=="Var" {invalues(args[0]) return null}
+        }
+        elif node[2][0]=="GetAttr" {invalues(node[2][2])}
+        else {invalues(node[2])}
+        for a in args {invalues(a)}
+        return null
+    }
+    if t=="GetAttr" or t=="OptionalGetAttr" {IN_LOOSE[node[3]]=1}
+    if (t=="Assign" or t=="PostOp" or t=="PreOp") {
+        var to=node[t=="Assign"?2:3]
+        if to[0]=="GetAttr" {
+            // A method that is replaced may no longer be known by its name.
+            for key in IN_M.keys() {if key.ends_with("."+to[3]) {inlose(key.substring(0,len(key)-len(to[3])-1))}}
+            invalues(to[2]) if t=="Assign" {invalues(node[3])}
+            return null
+        }
+        if to[0]=="Index" and to[3][0]=="String" {
+            for key in IN_M.keys() {if key.ends_with("."+to[3][2]) {inlose(key.substring(0,len(key)-len(to[3][2])-1))}}
+        }
+    }
+    if t=="ClassDef" {
+        if node[3]!=null and IN_C[node[2]]==null {inlose(node[3])}
+        invalues(node[4]) return null
+    }
+    for child in node {invalues(child)}
+}
+func inlose(name) {
+    if IN_F[name]!=null {IN_F[name]["bad"]=True}
+    var c=IN_C[name]
+    if c!=null and not c["fixed"] {c["lost"]=True}
+}
+// The fields that every object has before anybody else sees it, in order, or
+// null when something in init may look at the object too soon.
+func inlayout(name,done) {
+    var c=IN_C[name] var have=[] var seen={} var init=IN_M[name+".init"] var whole=True
+    if c["parent"]!=null {
+        var above=IN_C[c["parent"]]
+        if above["layout"]==null {return null}
+        if init!=null {
+            // It has to begin with the parent's.
+            var body=init["st"][5][2] var first=len(body)>0?body[0]:null
+            if first!=null and first[0]=="Expr" and first[2][0]=="String" and len(body)>1 {first=body[1]}
+            if len(above["layout"])>0 and (first==null or first[0]!="Expr" or first[2][0]!="Super" or first[2][2]!="init" or not above["whole"]) {return null}
+        }
+        for f in above["layout"] {have.push(f) seen[f]=1}
+        whole=above["whole"]
+    }
+    if init!=null {
+        whole=True
+        for st in init["st"][5][2] {
+            if st[0]=="Return" {break}
+            if not insafe(st,seen) {whole=False break}
+            if inreturns(st) {whole=False break}
+            if st[0]=="Expr" and st[2][0]=="Assign" and st[2][2][0]=="GetAttr" and st[2][2][2][0]=="This" and seen[st[2][2][3]]==null {
+                seen[st[2][2][3]]=1 have.push(st[2][2][3])
+            }
+        }
+    }
+    c["whole"]=whole
+    return have
+}
+func inreturns(node) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if node[0]=="Return" and len(node)==3 {return True}
+    if node[0]=="FuncExpr" or node[0]=="FuncDef" {return False}
+    for child in node {if inreturns(child) {return True}}
+    return False
+}
+// Is `this` only used here to set its fields and to read those that are set?
+func insafe(node,seen) {
+    if typeof(node)!="list" or len(node)==0 {return True}
+    var t=node[0]
+    if t=="This" and len(node)==2 {return False}
+    if t=="Super" {
+        if node[2]!="init" {return False}
+        for a in node[3] {if not insafe(a,seen) {return False}}
+        return True
+    }
+    if t=="GetAttr" and node[2][0]=="This" {return seen[node[3]]!=null}
+    if t=="Assign" and node[2][0]=="GetAttr" and node[2][2][0]=="This" {return insafe(node[3],seen)}
+    if t=="FuncDef" or t=="ClassDef" or t=="FuncExpr" {return not inthis(node)}
+    for child in node {if not insafe(child,seen) {return False}}
+    return True
+}
+func inthis(node) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if node[0]=="This" and len(node)==2 or node[0]=="Super" {return True}
+    for child in node {if inthis(child) {return True}}
+    return False
+}
+func inown(node,out) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var to=null
+    if node[0]=="Assign" and len(node)>3 {to=node[2]} elif node[0]=="PostOp" or node[0]=="PreOp" {to=node[3]}
+    if typeof(to)=="list" and to[0]=="GetAttr" and to[2][0]=="This" {out[to[3]]=1}
+    for child in node {inown(child,out)}
+}
+
+// Going through a function
+// env: {kinds of its variables, weak ones, class, inner function?, top level?}
+func inunit(body,ps,cl,record,inner,top,up=null) {
+    var kinds={} var weak={} var own={} var names={}
+    if not top {
+        g_collect_top_level_decls(body,names) g_collect_var_decls(body,own)
+        for key in names.keys() {
+            // Set without `var`: a variable from further out, if there is one.
+            if own[key]==null and (IN_USER[key]!=null or inouter(key,up)) {continue}
+            kinds[key]=null weak[key]=1
+        }
+        inweak(body,weak)
+        for key2 in weak.keys() {if weak[key2]==1 {weak[key2]="0"} else {weak.remove(key2)}}
+    }
+    var env={"kinds":kinds,"known":{},"weak":weak,"cl":cl,"inner":inner,"top":top,"names":[],"record":record}
+    for key3 in kinds.keys() {env["known"][key3]=1 if weak[key3]!=null {kinds[key3]="0"}}
+    for p in ps {
+        var key4=g_mangle(g_param_name(p[0])) env["known"][key4]=1
+        var said=intype(p[1])
+        kinds[key4]=inner or p[0].starts_with("...")?"V":said
+        env["names"].push(key4)
+    }
+    env["id"]=len(IN_UNITS)
+    if not inner {IN_UNITS.push([body,env])}
+    return env
+}
+func inouter(key,up) {
+    while up!=null {
+        if up["known"][key]!=null {return True}
+        up=up["up"]
+    }
+    return False
+}
+// The kind of a written type, null when there is none.
+func intype(name) {
+    if name==null {return null}
+    if name=="int" {return "I"}
+    if name=="float" {return "F"}
+    if IN_C[name]!=null {return "c:"+name}
+    return "V"
+}
+// A variable that is mentioned outside the rest of the block that declares it
+// may be read as null. weak: 1 for those, 2 for the others.
+func inweak(node,weak) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var total={} incount(node,total)
+    inweakest(node,weak,total)
+}
+func incount(node,out) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    if node[0]=="Var" and len(node)==3 and typeof(node[1])=="int" {var key=g_mangle(node[2]) out[key]=(out[key] ?? 0)+1 return null}
+    for child in node {incount(child,out)}
+}
+func inmention(node,key) {
+    if typeof(node)!="list" or len(node)==0 {return 0}
+    if node[0]=="Var" and len(node)==3 and typeof(node[1])=="int" {return g_mangle(node[2])==key?1:0}
+    var n=0 for child in node {n=n+inmention(child,key)}
+    return n
+}
+func inweakest(node,weak,total) {
+    if typeof(node)!="list" or len(node)==0 {return null}
+    var t=node[0]
+    if (t=="Block" or t=="Multi") and len(node)>=3 and typeof(node[1])=="int" {
+        var i=0 var each=null
+        for st in node[2] {
+            if st[0]=="Expr" and st[2][0]=="Assign" and st[2][2][0]=="Var" {
+                var key=g_mangle(st[2][2][2])
+                if weak[key]==1 {
+                    if each==null {each=[] for one in node[2] {var row={} incount(one,row) each.push(row)}}
+                    var n=0 var j=i
+                    while j<len(each) {n=n+(each[j][key] ?? 0) j=j+1}
+                    // Its own value must not read it either.
+                    if n==total[key] and inmention(st[2][3],key)==0 {weak[key]=2}
+                }
+            }
+            i=i+1
+        }
+    }
+    if t=="CFor" and node[2]!=null and node[2][0]=="Assign" and node[2][2][0]=="Var" {
+        var key2=g_mangle(node[2][2][2])
+        if weak[key2]==1 and inmention(node,key2)==total[key2] and inmention(node[2][3],key2)==0 {weak[key2]=2}
+    }
+    if t=="For" and len(node)==6 {
+        var key3=g_mangle(node[2])
+        if weak[key3]==1 and inmention(node[5],key3)==(total[key3] ?? 0) {weak[key3]=2}
+    }
+    if t=="FuncExpr" or t=="FuncDef" {return null}
+    for child in node {inweakest(child,weak,total)}
+}
+
+func inset(key,kind,env) {
+    if env["known"][key]!=null {
+        if env["inner"] {kind="V"}
+        intell(env["kinds"],key,kind,"u"+str(env["id"])) return null
+    }
+    // An inner function may set a variable of the one around it.
+    var up=env["up"]
+    while up!=null {
+        if up["known"][key]!=null {intell(up["kinds"],key,"V","u"+str(up["id"])) return null}
+        up=up["up"]
+    }
+    if IN_USER[key]!=null {intell(IN_G,key,kind,"g"+key)}
+}
+func inget(key,env) {
+    if env["known"][key]!=null {
+        if env["kinds"][key]!="V" {inread("u"+str(env["id"]))}
+        return env["kinds"][key]
+    }
+    if env["inner"] {return "V"}
+    if IN_USER[key]==null {return "V"}
+    inread("g"+key)
+    // In a function it may be too early for a global.
+    if env["top"] and IN_LATE[key]!=null {return IN_G[key]}
+    return injoin(IN_G[key],"0")
+}
+func inargs(e,env) {
+    var out=[] for a in e {out.push(inx(a,env))}
+    return out
+}
+// Hand the arguments of a call to the function.
+func inpass(record,args,exact) {
+    if record==null {return "V"}
+    var env=record["env"] var i=0
+    for key in env["names"] {
+        if record["said"][i]==null {intell(env["kinds"],key,exact and len(args)==len(env["names"])?args[i]:"V","u"+str(env["id"]))}
+        i=i+1
+    }
+    inread("r"+str(env["id"]))
+    return record["result"]
+}
+func inmethod(cl,method,args,exact) {
+    var owner=infind(cl,method)
+    if owner==null {return "V"}
+    var out=inpass(IN_M[owner+"."+method],args,exact)
+    for other in IN_C.keys() {
+        if other!=cl and inbelow(other,cl) and IN_M[other+"."+method]!=null {out=injoin(out,inpass(IN_M[other+"."+method],args,exact))}
+    }
+    return out
+}
+func infieldset(kind,field,value) {
+    var cl=inclass(kind)
+    if cl!=null {
+        var key=IN_C[cl]["root"]+"."+field
+        if IN_KEPT[key]!=null {intell(IN_FIELD,key,value,"f"+key)}
+        return null
+    }
+    if kind!="V" and kind!=null {return null}
+    for key2 in IN_KEPT.keys() {if key2.ends_with("."+field) {intell(IN_FIELD,key2,value,"f"+key2)}}
+}
+func inassign(to,kind,env) {
+    if to[0]=="Var" {inset(g_mangle(to[2]),kind,env) return null}
+    if to[0]=="GetAttr" {infieldset(inx(to[2],env),to[3],kind) return null}
+    if to[0]=="Index" {
+        var from=inx(to[2],env) var at=inx(to[3],env)
+        if from=="M" or from=="L" or from=="S" or innumber(from) or from==null {return null}
+        if to[3][0]=="String" {infieldset(from,to[3][2],kind) return null}
+        if innumber(at) or at=="B" or at==null {return null}
+        IN_OPEN=True
+        return null
+    }
+    var names={} g_collect_assign_targets(to,names)
+    for key in names.keys() {inset(key,"V",env)}
+}
+func inx(e,env) {
+    if typeof(e)!="list" or len(e)==0 {return "V"}
+    var t=e[0]
+    if t=="Int" {return "I"}
+    if t=="Number" {return cn_whole(e[2])?"I":"F"}
+    if t=="String" {return "S"}
+    if t=="Bool" {return "B"}
+    if t=="Null" {return "0"}
+    if t=="This" {return env["cl"]!=null and not env["inner"]?"C:"+env["cl"]:"V"}
+    if t=="Var" {return inget(g_mangle(e[2]),env)}
+    if t=="Assign" {
+        var kind=inx(e[3],env) inassign(e[2],kind,env)
+        return kind
+    }
+    if t=="PostOp" or t=="PreOp" {
+        var k=inx(e[3],env) var now=k==null or innumber(k)?k:"V"
+        inassign(e[3],now,env)
+        return now
+    }
+    if t=="Unary" {
+        var one=inx(e[3],env)
+        if e[2]=="not" or e[2]=="!" {return "B"}
+        return one==null or innumber(one)?one:"V"
+    }
+    if t=="Binary" {return inbinary(e[2],inx(e[3],env),inx(e[4],env))}
+    if t=="Ternary" {
+        inx(e[2],env) var yes=inx(e[3],env)
+        return injoin(yes,inx(e[4],env))
+    }
+    if t=="List" {inargs(e[2],env) return "L"}
+    if t=="Obj" {for kv in e[2] {inx(kv[1],env)} return "M"}
+    if t=="GetAttr" {
+        var from=inx(e[2],env) var cl=inclass(from)
+        if from==null {return null}
+        if cl!=null {
+            var key=IN_C[cl]["root"]+"."+e[3]
+            if IN_KEPT[key]!=null and IN_C[cl]["layout"].contains(e[3]) {
+                var got=IN_FIELD[key] inread("f"+key)
+                // Asked of null, a field is null.
+                return from[0]=="c"?injoin(got,"0"):got
+            }
+        }
+        return "V"
+    }
+    if t=="Index" {
+        var from2=inx(e[2],env) var at=inx(e[3],env)
+        if (from2=="V" or inclass(from2)!=null) and not innumber(at) and at!=null and at!="B" {
+            // A method may be taken out this way.
+            if e[3][0]=="String" {IN_LOOSE[e[3][2]]=1} else {IN_ANY=True}
+        }
+        return "V"
+    }
+    if t=="Call" or t=="New" {return incall(e,env)}
+    if t=="Super" {
+        var args=inargs(e[3],env) var above=env["cl"]==null?null:IN_C[env["cl"]]["parent"]
+        if above!=null and not env["inner"] {
+            var owner=infind(above,e[2])
+            if owner!=null {return inpass(IN_M[owner+"."+e[2]],args,not g_has_named_pack(e[3]))}
+        } else {inunknown(e[2],args)}
+        return "V"
+    }
+    if t=="FuncExpr" {infound(e,e[2],e[4],env) return "V"}
+    for child in e {if typeof(child)=="list" and len(child)>0 and typeof(child[0])=="string" {inx(child,env)}}
+    return "V"
+}
+func inunknown(method,args) {
+    for name in IN_C.keys() {inpass(IN_M[name+"."+method],args,False)}
+}
+func inbinary(op,a,b) {
+    if ["==","!=","<",">","<=",">=","in"].contains(op) {return "B"}
+    if op=="and" or op=="or" {return a=="B" and b=="B"?"B":"V"}
+    if op=="??" {return a==null?b:(a=="0"?b:injoin(a[0]=="c"?"C"+a.substring(1,len(a)):a,b))}
+    if a==null or b==null {return null}
+    if op=="+" and (a=="S" or b=="S") {return "S"}
+    if not innumber(a) or not innumber(b) {
+        if (op=="-" or op=="*" or op=="/") and (a=="F" or b=="F") and (a=="V" or b=="V") {return "F"}
+        return "V"
+    }
+    if op=="+" or op=="-" or op=="*" or op=="/" {
+        if a=="F" or b=="F" {return "F"}
+        return op!="/" and a=="I" and b=="I"?"I":"N"
+    }
+    return a=="I" and b=="I" and ["%","&","|","^","<<",">>"].contains(op)?"I":"V"
+}
+func incall(e,env) {
+    var c=e[2] var exact=not g_has_named_pack(e[3])
+    var args=inargs(e[3],env)
+    if c[0]=="Var" {
+        var name=c[2] var key=g_mangle(name) var first=len(args)>0?args[0]:null
+        if name=="__int" {return "I"}
+        if name=="__float" {return "F"}
+        if name=="__floats" {return "V"}
+        if name=="__typed" {return IN_C[e[3][2][2]]!=null?"c:"+e[3][2][2]:"V"}
+        if env["known"][key]!=null {return "V"}
+        if IN_F[name]!=null {
+            if IN_F[name]["bad"] {return "V"}
+            return inpass(IN_F[name],args,exact)
+        }
+        if IN_C[name]!=null {
+            var owner=infind(name,"init")
+            if owner!=null {inpass(IN_M[owner+".init"],args,exact)}
+            return "C:"+name
+        }
+        if IN_USER[key]!=null or env["inner"] {return "V"}
+        if name=="str" and len(args)==1 {return "S"}
+        if (name=="len" or name=="floor_int") and len(args)==1 {return "I"}
+        if name=="int" and len(args)==1 {return first==null?null:(innumber(first)?"I":"V")}
+        if name=="float" and len(args)==1 {return "F"}
+        if (name=="sqrt" or name=="sin" or name=="cos") and len(args)==1 {return "F"}
+        if name=="abs" and len(args)==1 {return first==null or innumber(first)?first:"V"}
+        if (name=="min" or name=="max") and len(args)==2 {
+            if first==null or args[1]==null {return null}
+            return innumber(first) and innumber(args[1])?injoin(first,args[1]):"V"
+        }
+        return "V"
+    }
+    if c[0]=="GetAttr" {
+        if c[2][0]=="Var" and IN_MATH[c[2][2]]!=null and env["known"][g_mangle(c[2][2])]==null and not env["inner"] {
+            if ["sqrt","sin","cos","tan","exp","log","floor","ceil"].contains(c[3]) and len(args)==1 {return "F"}
+            if (c[3]=="pow" or c[3]=="atan2") and len(args)==2 {return "F"}
+            return "V"
+        }
+        var from=inx(c[2],env) var cl=inclass(from)
+        if from==null {return null}
+        if cl!=null {return inmethod(cl,c[3],args,exact)}
+        // Somebody's method, perhaps one of these.
+        if from=="V" {for name2 in IN_C.keys() {inpass(IN_M[name2+"."+c[3]],args,exact)}}
+        return "V"
+    }
+    inx(c,env)
+    return "V"
+}
+// A function inside another one: its variables may be anything, but what it
+// calls and sets counts.
+func infound(node,ps,body,env) {
+    var mark=node[len(node)-1]
+    if typeof(mark)!="list" or len(mark)!=2 or mark[0]!="inner" {
+        mark=["inner",len(IN_INNER)] node.push(mark)
+        var mine=inunit(body,ps,null,null,True,False,env)
+        // A change in here concerns the function around it.
+        mine["up"]=env mine["id"]=env["id"]
+        IN_INNER.push([node,mine])
+    }
+    ins(body,IN_INNER[mark[1]][1])
+}
+var IN_INNER=[]      // functions inside others, which carry their number while this runs
+func inclean() {
+    for pair in IN_INNER {pair[0].pop()}
+    IN_INNER=[]
+}
+func ins(s,env) {
+    if s==null or len(s)==0 {return null}
+    var t=s[0]
+    if t=="Block" or t=="Multi" {for one in s[2] {ins(one,env)} return null}
+    if t=="Expr" {inx(s[2],env) return null}
+    if t=="Return" {
+        var kind=s[2]==null?"0":inx(s[2],env)
+        if env["record"]!=null {intell(env["record"],"result",kind,"r"+str(env["id"]))}
+        return null
+    }
+    if t=="IfChain" {for br in s[2] {if br[0]!=null {inx(br[0],env)} ins(br[1],env)} return null}
+    if t=="While" {inx(s[2],env) ins(s[3],env) return null}
+    if t=="DoWhile" {ins(s[2],env) inx(s[3],env) return null}
+    if t=="CFor" {
+        if s[2]!=null {inx(s[2],env)} if s[3]!=null {inx(s[3],env)} if s[4]!=null {inx(s[4],env)}
+        ins(s[5],env) return null
+    }
+    if t=="For" {
+        inx(s[4],env) inset(g_mangle(s[2]),"V",env)
+        if s[3]!=null {inset(g_mangle(s[3]),"V",env)}
+        ins(s[5],env) return null
+    }
+    if t=="ConstDecl" {inset(g_mangle(s[2]),inx(s[3],env),env) return null}
+    if t=="Raise" {inx(s[2],env) return null}
+    if t=="Try" {
+        ins(s[2],env) if s[3]!=null {inset(g_mangle(s[3]),"V",env)}
+        ins(s[4],env) ins(s[5],env) return null
+    }
+    if t=="Switch" {
+        inx(s[2],env)
+        for c in s[3] {
+            if typeof(c[0])=="list" and len(c[0])>0 {if typeof(c[0][0])=="string" {inx(c[0],env)} else {inargs(c[0],env)}}
+            ins(c[1],env)
+        }
+        ins(s[4],env) return null
+    }
+    if t=="FuncDef" {
+        if env["top"] and IN_USER[g_mangle(s[2])]!=null {return null}
+        inset(g_mangle(s[2]),"V",env) infound(s,s[3],s[5],env) return null
+    }
+    if t=="ClassDef" {
+        if env["top"] {
+            for one in s[4][2] {if one[0]!="FuncDef" {ins(one,env)}}
+        }
+        return null
+    }
+}
+
+func inrecord(st,ps,cl,bad) {
+    var said=[] for p in ps {said.push(p[1])}
+    var record={"st":st,"said":said,"result":null,"bad":bad,"env":null}
+    record["env"]=inunit(st[5],ps,cl,record,False,False)
+    if st[6] or not sreturns(cn_strip_marker(st[5])) {record["result"]="0"}
+    if st[6] {record["result"]="V"}
+    var mark=cn_ret_marker(st[5])
+    if mark!=null {record["result"]=intype(mark) record["marked"]=True}
+    // Values that may be missing or come as a list, and calls from outside.
+    if bad or st[4]!=len(st[3]) or st[6] {
+        for key in record["env"]["names"] {if record["env"]["kinds"][key]==null {record["env"]["kinds"][key]="V"}}
+    }
+    return record
+}
+func ingather(node,out) {
+    for st in node[2] {
+        out.push(st)
+        if st[0]=="Block" or st[0]=="Multi" {ingather(st,out)}
+    }
+}
+func innested(node,top) {
+    if typeof(node)!="list" or len(node)==0 {return False}
+    if node[0]=="ClassDef" and len(node)==5 and not top {return True}
+    if node[0]=="ClassDef" {return innested(node[4],False)}
+    if (node[0]=="Block" or node[0]=="Multi") and top and len(node)>2 {
+        for st in node[2] {if innested(st,True) {return True}}
+        return False
+    }
+    for child in node {if innested(child,False) {return True}}
+    return False
+}
+// One attempt. With classes False only functions are looked at.
+func inattempt(ast,classes) {
+    IN_F={} IN_C={} IN_M={} IN_FIELD={} IN_KEPT={} IN_G={} IN_LATE={} IN_UNITS=[] IN_INNER=[]
+    IN_OPEN=False IN_LOOSE={}
+    var top=[] ingather(ast,top)
+    var hidden={} inbinders(ast,hidden,True)
+    var changed={} g_collect_all_mutated(ast,changed)
+    var twice={}
+    for st in top {if st[0]=="FuncDef" or st[0]=="ClassDef" {twice[st[2]]=(twice[st[2]] ?? 0)+1}}
+    for name in IN_MATH.keys() {if changed[g_mangle(name)]!=null {IN_MATH.remove(name)}}
+    // Classes first: a type may name one.
+    if classes {
+        for st in top {
+            if st[0]!="ClassDef" or twice[st[2]]>1 or hidden[st[2]]!=null or changed[g_mangle(st[2])]!=null {continue}
+            IN_C[st[2]]={"st":st,"parent":st[3],"root":st[2],"fixed":len(cdeclared(st))>0,"lost":st[4][0]!="Block","layout":null,"whole":False}
+            if st[4][0]=="Block" {
+                for one in st[4][2] {
+                    if one[0]=="FuncDef" {
+                        if IN_M[st[2]+"."+one[2]]!=null or one[2]=="__fields" {IN_C[st[2]]["lost"]=True}
+                        IN_M[st[2]+"."+one[2]]={"st":one}
+                    }
+                    // Values given in the class itself are not looked into.
+                    elif len(cdeclared(st))==0 {IN_C[st[2]]["lost"]=True}
+                }
+            }
+        }
+        invalues(ast)
+        inchoose()
+    } else {invalues(ast)}
+    for st in top {
+        if st[0]!="FuncDef" {continue}
+        var bad=twice[st[2]]>1 or hidden[st[2]]!=null or changed[g_mangle(st[2])]!=null or M_FUN[g_mangle(st[2])]==null or st[2]=="main"
+        IN_F[st[2]]=inrecord(st,st[3],null,bad)
+    }
+    invalues(ast)
+    for name in IN_F.keys() {
+        if IN_F[name]["bad"] {for key in IN_F[name]["env"]["names"] {if IN_F[name]["env"]["kinds"][key]==null {IN_F[name]["env"]["kinds"][key]="V"}}}
+    }
+    for key in IN_M.keys() {
+        var cl=key.substring(0,key.index_of("."))
+        var method=IN_M[key]["st"]
+        IN_M[key]=inrecord(method,method[3],cl,IN_ANY or IN_LOOSE[method[2]]!=null)
+    }
+    var main=inunit(ast,[],null,null,False,True)
+    inlate(ast)
+    IN_READ={} IN_TODO=[] IN_WAITS={} var i=len(IN_UNITS)-1
+    while i>=0 {intodo(i) i=i-1}
+    // A kind only ever moves up, a few steps at most, so this ends.
+    while len(IN_TODO)>0 {
+        IN_NOW=IN_TODO.pop() IN_WAITS[str(IN_NOW)]=null
+        ins(IN_UNITS[IN_NOW][0],IN_UNITS[IN_NOW][1])
+    }
+    inclean()
+}
+// Which classes can be laid out like declared ones? A family goes together.
+func inchoose() {
+    var again=True
+    while again {
+        again=False
+        for name in IN_C.keys() {
+            var c=IN_C[name] var up=c["parent"]
+            if up!=null and IN_C[up]==null {c["lost"]=True}
+            if up!=null and IN_C[up]!=null {
+                if IN_C[up]["lost"]!=c["lost"] {IN_C[up]["lost"]=True c["lost"]=True again=True}
+                if IN_C[up]["fixed"]!=c["fixed"] {IN_C[up]["fixed"]=True c["fixed"]=True again=True}
+                if c["root"]!=IN_C[up]["root"] {c["root"]=IN_C[up]["root"] again=True}
+            }
+        }
+    }
+    // Parents before their children.
+    var left=IN_C.keys() var done={}
+    while len(left)>0 {
+        var rest=[]
+        for name in left {
+            var c=IN_C[name]
+            if c["parent"]!=null and IN_C[c["parent"]]!=null and done[c["parent"]]==null {rest.push(name) continue}
+            done[name]=1
+            if c["lost"] {continue}
+            if c["fixed"] {
+                c["layout"]=[]
+                for f in cfields(name) {
+                    c["layout"].push(f[0])
+                    var kind=f[1]=="I" or f[1]=="F"?f[1]:"V"
+                    if f[1][0]=="C" and IN_C[f[1].substring(2,len(f[1]))]!=null {kind="c:"+f[1].substring(2,len(f[1]))}
+                    IN_FIELD[c["root"]+"."+f[0]]=kind IN_KEPT[c["root"]+"."+f[0]]=1
+                }
+                continue
+            }
+            c["layout"]=inlayout(name,done)
+            var all={} if c["layout"]!=null {inown(c["st"][4],all)}
+            for f2 in all.keys() {if c["layout"]!=null and not c["layout"].contains(f2) {c["layout"]=null}}
+            for f3 in c["layout"] ?? [] {if infind(name,f3)!=null {c["layout"]=null break}}
+            if c["layout"]==null or len(c["layout"])==0 or len(c["layout"])>60 {c["lost"]=True}
+        }
+        if len(rest)==len(left) {for name2 in rest {IN_C[name2]["lost"]=True} break}
+        left=rest
+    }
+    // One that cannot takes its family along.
+    var roots={}
+    for name in IN_C.keys() {if IN_C[name]["lost"] {roots[IN_C[name]["root"]]=1}}
+    for name in IN_C.keys() {
+        if roots[IN_C[name]["root"]]==null {
+            if not IN_C[name]["fixed"] {for f in IN_C[name]["layout"] {IN_KEPT[IN_C[name]["root"]+"."+f]=1}}
+            continue
+        }
+        for key in IN_M.keys() {if key.starts_with(name+".") {IN_M.remove(key)}}
+        IN_C.remove(name)
+    }
+}
+// Globals that have their value before anything at the top level reads them.
+func inlate(ast) {
+    var weak={}
+    for key in IN_USER.keys() {weak[key]=1}
+    inweak(ast,weak)
+    var total={} var direct={}
+    for st in ast[2] {
+        if st[0]=="Expr" and st[2][0]=="Assign" and st[2][2][0]=="Var" and direct[g_mangle(st[2][2][2])]==null {direct[g_mangle(st[2][2][2])]=1 IN_LATE[g_mangle(st[2][2][2])]=1}
+        elif st[0]!="FuncDef" and st[0]!="ClassDef" and st[0]!="Import" {
+            var seen={} incount(st,seen)
+            for key2 in seen.keys() {if direct[key2]==null {direct[key2]=2}}
+        }
+    }
+}
+func inprogram(ast) {
+    if M_LIB or METAL or S_DISABLE or A32 or RV or WASM or innested(ast,True) {return null}
+    IN_USER={} g_collect_top_level_decls(ast,IN_USER) IN_ANY=False IN_MATH={}
+    for st in ast[2] {if st[0]=="Import" and st[2]=="math" {IN_MATH[st[3] ?? st[2]]=1}}
+    // What cannot be ruled out only shows once the kinds are known. Then it
+    // starts over, with less.
+    inattempt(ast,True)
+    if IN_ANY and len(IN_C)>0 {inattempt(ast,True)}
+    if IN_OPEN and len(IN_C)>0 {inattempt(ast,False)}
+    for name in IN_F.keys() {inwrite(IN_F[name])}
+    for key in IN_M.keys() {inwrite(IN_M[key])}
+    for name in IN_C.keys() {
+        var c=IN_C[name]
+        if c["fixed"] {continue}
+        var above=c["parent"]==null?[]:IN_C[c["parent"]]["layout"] var at=0 var st=c["st"]
+        for f in c["layout"] {
+            if above.contains(f) {continue}
+            var type=inname(IN_FIELD[c["root"]+"."+f]) ?? "any"
+            st[4][2].insert(at,["Expr",st[1],["Assign",st[1],["Var",st[1],f],p_typed(type,f,null,st[1]),"field",type,True]])
+            at=at+1
+        }
+    }
+}
+// The type a kind is written as, null when it says nothing.
+func inname(kind) {
+    if kind=="I" {return "int"}
+    if kind=="F" {return "float"}
+    return inclass(kind)
+}
+func inwrite(record) {
+    var st=record["st"] var i=0
+    if record["bad"] or st[6] or st[4]!=len(st[3]) {return null}
+    // Sums that begin as whole numbers and go on as decimals do better without.
+    if record["env"]["cl"]==null and not irsuited(st[5]) {return null}
+    for p in st[3] {
+        if p[1]==null and not p[0].starts_with("...") {
+            var type=inname(record["env"]["kinds"][record["env"]["names"][i]])
+            if type!=null {p[1]=type}
+        }
+        i=i+1
+    }
+    if record["marked"]==null and st[2]!="init" {
+        var gives=inname(record["result"])
+        if gives!=null {st[5][2].insert(0,["Expr",st[1],["String",st[1],"__dgn_ret:"+gives]])}
+    }
+}

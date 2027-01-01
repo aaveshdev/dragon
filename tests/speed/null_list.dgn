@@ -1,0 +1,8 @@
+// A very large pre-sized list, untouched except for sparse writes.
+func sparse(n: int) {
+    var all = fill_list(n, null)
+    all[n-1] = 7
+    sleep(0.1) // allow RSS sampling; CPU timing excludes the sleep
+    showln(len(all), all[0], all[n-1])
+}
+sparse(10000000)

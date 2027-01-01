@@ -510,7 +510,8 @@ func wideInt(v,name) {
 func wideObject(v,name,c,want) {
     if v==0 {return v}
     if (v & 7)==0 and c!=0 {
-        if load(v)==want and load(v+40)==c {return v}
+        if want==12 {if load(v)==c {return v}}
+        elif load(v)==want and load(v+40)==c {return v}
     }
     return toObject(v,name,c)
 }

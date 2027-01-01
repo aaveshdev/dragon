@@ -1,9 +1,9 @@
 release/
-dragon.old
-dragon.next
+build/
+/dragon
+/dragon.exe
+/dragon.old*
+/dragon.next*
 *.log
 __pycache__/
-build/
 tests/speed/saved.json
-dragon
-install.sh

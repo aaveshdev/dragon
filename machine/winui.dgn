@@ -139,7 +139,7 @@ func desktop() {
     var docs=m_os_cwd(0,0)
     uiInit(cstr(docs),"{\"width\":800,\"height\":600,\"pixelRatio\":1,\"textScale\":1,\"brightness\":\"light\",\"locale\":\"en_US\"}")
     W_instance=C_GetModuleHandleW(0) W_font=C_GetStockObject(17)
-    var wc=alloc(72) var clsName=winWide(string("DragonDirectWindow"))
+    var wc=alloc(72) var clsName=winWide(string("DragonBasicWindow"))
     store(wc+8,code("r:winProc")) store(wc+24,W_instance)
     store(wc+40,C_LoadCursorW(0,32512)) store(wc+48,6) store(wc+64,clsName)
     if C_RegisterClassW(wc)==0 {fail("window class registration failed")}
