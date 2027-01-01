@@ -361,27 +361,6 @@ python3 tools/release.py           # The above, the other compilers, and the arc
 The first time, `rebuild.py` downloads the release it is built with. After that it uses `./dragon`, and keeps the one before as
 `dragon.old`. On Linux x86-64 the compiler builds itself in about 20 seconds.
 
-### Making a release
-
-Set the version in `machine/cli.dgn` and `install.sh`, commit, and push a tag with the same number:
-
-```bash
-git tag v1.9.1
-git push origin v1.9.1
-```
-
-The workflow in `.github/workflows/release.yml` builds and tests the compilers, links the two for macOS on a Mac, packs all six
-systems, installs and uses every archive on its own system, and publishes them:
-
-| System | Files |
-| --- | --- |
-| Linux x86-64, ARM64 | `.tar.gz` and `.zip` |
-| macOS Intel, Apple silicon | `.tar.gz` and `.zip` |
-| Windows x86-64, ARM64 | `.zip` |
-| All | `install.sh`, `SHA256SUMS.txt` |
-
-Started by hand under Actions, it leaves the archives there to download, and makes a draft release when asked to.
-
 ## Project structure
 
 ```
