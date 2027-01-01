@@ -74,7 +74,7 @@ try { raise "something went wrong" } catch (e) { showln("caught:", e) }
 On Linux and macOS:
 
 ```bash
-curl -fsSL https://dragon-lang.org/install.sh | bash
+curl -fsSL https://dragon-lang.org/install | bash
 ```
 
 It goes to `~/.dragon`. On Windows, unpack the archive and add its folder to `PATH`; keep the `app` folder next to
