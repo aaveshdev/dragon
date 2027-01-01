@@ -742,7 +742,7 @@ class Emu:
         self.wr(buf, full + b'\0')
         return buf
 
-    def c_getpid(self):
+    def c_GetCurrentProcessId(self):
         return 4242
 
     def c_MoveFileExA(self):

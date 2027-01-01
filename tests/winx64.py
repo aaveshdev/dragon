@@ -351,6 +351,9 @@ class Emu:
             n += 1
         self.ret(n)
 
+    def api_GetCurrentProcessId(self):
+        self.ret(4242)
+
     def api_strspn(self):
         a, allowed = self.cstr(self.arg(0)), self.cstr(self.arg(1))
         self.ret(len(a) - len(a.lstrip(allowed)))

@@ -110,7 +110,7 @@ func winPublish(a,n) {
         size=length(v) data=alloc(size) var i=0
         while i<size {poke(data+i,un(load(load(v+24)+i*8))) i=i+1}
     } else {data=cstr(v) size=C_strlen(data)}
-    var tmp=cat(cat(path,string(".tmp")),winDigits(C__getpid()))
+    var tmp=cat(cat(path,string(".tmp")),winDigits(C_GetCurrentProcessId()))
     var f=C_fopen(cstr(tmp),"wb")
     if f==0 {return 2}
     var ok=1
@@ -132,7 +132,7 @@ func winPrivateDir(a,n) {
     if base!=0 {dir=fromC(base)}
     var k=0
     while k<200 {
-        var name=cat(cat(cat(dir,string("/dragon.")),winDigits(C__getpid())),cat(string("."),winDigits(k)))
+        var name=cat(cat(cat(dir,string("/dragon.")),winDigits(C_GetCurrentProcessId())),cat(string("."),winDigits(k)))
         if C_mkdir(cstr(name))==0 {return name}
         k=k+1
     }

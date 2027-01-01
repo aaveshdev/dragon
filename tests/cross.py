@@ -65,6 +65,8 @@ def pe(b,cpu=0x8664,sub=3):
             assert '.so' not in name and not name.startswith('pthread')
             names.add(name);slot+=8
         t+=20
+    # msvcrt.dll of Windows on ARM does not have these
+    assert cpu!=0xaa64 or not names & {'_getpid','_setjmp','longjmp'},names
     d=u(b,264)
     return names,({z(b,u(b,u(b,d+32)+i*4)) for i in range(u(b,d+24))} if d else set())
 def apple(b,cpu,platform):
